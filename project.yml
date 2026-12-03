@@ -1,0 +1,27 @@
+# XcodeGen spec — generates an Xcode project for the iOS app.
+# `xcodegen generate` (after `brew install xcodegen`) produces MFXApp.xcodeproj.
+# Until then, `swift build` / `swift test` work from the repo root.
+name: MFXApp
+options:
+  bundleIdPrefix: com.mfx
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MFXApp:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/MFXApp
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp
+      MARKETING_VERSION: 0.1.0
+      CURRENT_PROJECT_VERSION: 1
+  MFXAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests/MFXAppTests
+    dependencies:
+      - target: MFXApp
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp.tests

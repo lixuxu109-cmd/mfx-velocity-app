@@ -1,0 +1,13 @@
+# Build artifacts
+.build/
+DerivedData/
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# Misc
+*.moved-aside
