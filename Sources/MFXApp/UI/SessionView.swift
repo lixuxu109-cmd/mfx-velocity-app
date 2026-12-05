@@ -1,4 +1,5 @@
 import SwiftUI
+import MFXCore
 
 /// Session history: rep table + CSV export.
 struct SessionView: View {

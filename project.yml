@@ -7,11 +7,22 @@ options:
   deploymentTarget:
     iOS: "16.0"
 targets:
+  MFXCore:
+    type: framework
+    platform: iOS
+    sources:
+      - Sources/MFXCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.core
+      MARKETING_VERSION: 0.1.0
+      CURRENT_PROJECT_VERSION: 1
   MFXApp:
     type: application
     platform: iOS
     sources:
       - Sources/MFXApp
+    dependencies:
+      - target: MFXCore
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp
       MARKETING_VERSION: 0.1.0
@@ -22,6 +33,6 @@ targets:
     sources:
       - Tests/MFXAppTests
     dependencies:
-      - target: MFXApp
+      - target: MFXCore
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp.tests

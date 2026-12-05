@@ -1,4 +1,5 @@
 import SwiftUI
+import MFXCore
 
 /// Main training screen: connection controls + live velocity/distance readout.
 struct TrainingView: View {

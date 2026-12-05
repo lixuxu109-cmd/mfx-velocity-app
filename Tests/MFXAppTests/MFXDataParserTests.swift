@@ -1,5 +1,5 @@
 import XCTest
-@testable import MFXApp
+@testable import MFXCore
 
 final class MFXDataParserTests: XCTestCase {
 
