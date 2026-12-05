@@ -7,7 +7,7 @@ import Foundation
 /// conventions. Once the device is available, run the sniffing session
 /// (see REVERSE_ENGINEERING.md) and replace this implementation with the
 /// confirmed frame format. The rest of the app is untouched.
-protocol MFXDataParser: AnyObject {
+public protocol MFXDataParser: AnyObject {
     /// Parse one raw notification payload.
     /// Returns nil when the payload is a header/keep-alive frame with no sample.
     func parse(_ data: Data) -> (velocity: VelocityReading, distance: DistanceReading)?
@@ -15,11 +15,13 @@ protocol MFXDataParser: AnyObject {
 
 /// Placeholder parser: expects little-endian doubles for velocity (m/s)
 /// and cumulative displacement (m) at offsets 0 and 8.
-final class MFXPlaceholderParser: MFXDataParser {
+public final class MFXPlaceholderParser: MFXDataParser {
     /// Frames shorter than this are treated as headers, not samples.
     private let minFrameLength = 16
 
-    func parse(_ data: Data) -> (velocity: VelocityReading, distance: DistanceReading)? {
+    public init() {}
+
+    public func parse(_ data: Data) -> (velocity: VelocityReading, distance: DistanceReading)? {
         guard data.count >= minFrameLength else { return nil }
         let velocity = data.withUnsafeBytes { raw -> Double in
             raw.load(fromByteOffset: 0, as: Double.self)

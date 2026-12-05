@@ -27,7 +27,21 @@
    - double 试探：8 字节 little-endian 直读 vs 定点数（scale = 100/1000）
    - distance 可能是累计位移或相对 rep 起点
 6. 抓 30 秒空闲 + 30 秒连续动作的 sniffer 流量，确认采样率与帧结构
-7. 把结论写回 `MFXServiceUUIDs`（`Sources/MFXApp/Bluetooth/MFXBLEClient.swift`）和新的 `MFXDataParser` 实现，替换占位解析器
+7. 把结论写回 `MFXServiceUUIDs`（`Sources/MFXCore/Bluetooth/MFXBLEClient.swift`）和新的 `MFXDataParser` 实现，替换占位解析器
+
+## 步骤 0：本仓库探针（可选，macOS）
+
+`MFXScanTool`（`Sources/MFXScanTool`）是本仓库自带的采集探针：扫描 → 连接 → 枚举 GATT →
+订阅全部 notify 特征 → hex 打印并把原始帧落盘 `.bin`。用它先拿到 GATT 树和原始帧，
+再决定是否需要 nRF Sniffer 抓链路层：
+
+```bash
+swift build --target MFXScanTool
+.build/out/Products/Debug/MFXScanTool --connect MFX --duration 60 --out cap.bin
+```
+
+注意：CLI 由宿主进程拉起时蓝牙 TCC 权限归属宿主，需先在
+**系统设置 > 隐私与安全性 > 蓝牙** 放行。
 
 ## 已知线索
 

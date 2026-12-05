@@ -9,7 +9,8 @@ let package = Package(
     ],
     products: [
         .library(name: "MFXCore", targets: ["MFXCore"]),
-        .executable(name: "MFXApp", targets: ["MFXApp"])
+        .executable(name: "MFXApp", targets: ["MFXApp"]),
+        .executable(name: "MFXScanTool", targets: ["MFXScanTool"])
     ],
     targets: [
         // Core layer: BLE client, data parser, session recorder, models.
@@ -24,6 +25,13 @@ let package = Package(
             name: "MFXApp",
             dependencies: ["MFXCore"],
             path: "Sources/MFXApp"
+        ),
+        // Hardware probe tool: scan / connect / dump GATT tree / capture
+        // raw notification frames for protocol reverse engineering.
+        // macOS-only (needs CoreBluetooth host access for testing).
+        .executableTarget(
+            name: "MFXScanTool",
+            path: "Sources/MFXScanTool"
         ),
         .testTarget(
             name: "MFXAppTests",

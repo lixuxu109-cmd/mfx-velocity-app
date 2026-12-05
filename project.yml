@@ -36,3 +36,12 @@ targets:
       - target: MFXCore
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp.tests
+  MFXScanTool:
+    type: tool
+    platform: macOS
+    sources:
+      - Sources/MFXScanTool
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.scantool
+      MARKETING_VERSION: 0.1.0
+      CURRENT_PROJECT_VERSION: 1

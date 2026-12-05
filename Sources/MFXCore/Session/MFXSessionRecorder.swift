@@ -5,20 +5,20 @@ import Foundation
 /// Rep detection policy: a rep starts when displacement leaves the rest
 /// position and ends when the bar returns to it (displacement ≈ 0).
 /// Peak/mean velocity and total distance are computed per rep.
-final class MFXSessionRecorder: ObservableObject {
+public final class MFXSessionRecorder: ObservableObject {
 
     private let bleClient: MFXBLEClient
     private let parser: MFXDataParser
 
     /// Live velocity samples (append-only, capped for UI performance).
-    private(set) var liveVelocity: [VelocityReading] = []
+    public private(set) var liveVelocity: [VelocityReading] = []
     /// Live displacement samples.
-    private(set) var liveDistance: [DistanceReading] = []
+    public private(set) var liveDistance: [DistanceReading] = []
     /// Completed reps (published so the session list updates live).
-    @Published private(set) var reps: [RepSummary] = []
+    @Published public private(set) var reps: [RepSummary] = []
 
     /// Emits on every ingested velocity sample; UI subscribes for live updates.
-    var velocityStream: AsyncStream<VelocityReading>!
+    public var velocityStream: AsyncStream<VelocityReading>!
     private var velocityContinuation: AsyncStream<VelocityReading>.Continuation!
 
     /// Current rep being tracked; nil between reps.
@@ -27,7 +27,7 @@ final class MFXSessionRecorder: ObservableObject {
     private var currentRepDisplacement: [DistanceReading] = []
     private var repIndex = 0
 
-    init(bleClient: MFXBLEClient, parser: MFXDataParser = MFXPlaceholderParser()) {
+    public init(bleClient: MFXBLEClient, parser: MFXDataParser = MFXPlaceholderParser()) {
         self.bleClient = bleClient
         self.parser = parser
         let (stream, continuation) = AsyncStream.makeStream(of: VelocityReading.self)
@@ -106,7 +106,7 @@ final class MFXSessionRecorder: ObservableObject {
     /// Export the whole session to CSV and return the file URL.
     /// Columns: rep, timestamp, peak_velocity_mps, mean_velocity_mps,
     /// distance_m, duration_s.
-    func exportCSV(to directory: URL) throws -> URL {
+    public func exportCSV(to directory: URL) throws -> URL {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         var lines = ["rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s"]

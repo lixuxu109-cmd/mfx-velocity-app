@@ -40,6 +40,23 @@ swift build --target MFXCore
 
 UI 层（SwiftUI）依赖 `@State` 宏插件，仅完整版 Xcode 可编译，故整包构建走 Xcode 侧。
 
+**硬件联调（macOS CLI 探针）：**
+
+`MFXScanTool` 是最小可用的 BLE 探针（仅 macOS，Foundation + CoreBluetooth），用于连接
+真机做协议逆向的数据采集：扫描外设 → 连接 → 枚举全部 GATT 服务与特征 → 订阅所有 notify
+特征 → 十六进制打印并把原始通知帧落盘为 `.bin`。
+
+```bash
+swift build --target MFXScanTool
+.build/out/Products/Debug/MFXScanTool                  # 扫描 8 秒，打印设备表
+.build/out/Products/Debug/MFXScanTool --connect 0     # 连接表中 0 号设备，抓帧 30 秒
+.build/out/Products/Debug/MFXScanTool --connect MFX --duration 60 --out cap.bin
+```
+
+抓到帧后按 [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) 步骤 5 做协议逆向。注意：CLI
+进程由宿主（Harness）拉起时，TCC 蓝牙权限归属于宿主 App，需先在
+**系统设置 > 隐私与安全性 > 蓝牙** 中允许宿主进程，否则扫描会卡在未授权状态。
+
 **Xcode（iOS 真机/模拟器）：**
 
 ```bash

@@ -3,7 +3,7 @@ import CoreBluetooth
 
 /// Known/rumored service UUIDs for the MFX device.
 /// These are placeholders until reverse engineering confirms the real ones.
-enum MFXServiceUUIDs {
+public enum MFXServiceUUIDs {
     /// Main data service — to be confirmed via nRF Connect sniffing.
     static let dataService: CBUUID = CBUUID(string: "0000FFF0-0000-1000-8000-00805F9B34FB")
     /// Velocity/distance data characteristic — to be confirmed.
@@ -11,7 +11,7 @@ enum MFXServiceUUIDs {
 }
 
 /// Errors that can occur during BLE operations.
-enum MFXBLEError: Error, LocalizedError {
+public enum MFXBLEError: Error, LocalizedError {
     case bluetoothUnavailable
     case scanningFailed(Error)
     case connectionFailed(Error)
@@ -20,7 +20,7 @@ enum MFXBLEError: Error, LocalizedError {
     case notificationSetupFailed
     case deviceDisconnectedUnexpectedly
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .bluetoothUnavailable: return "蓝牙不可用，请检查设备蓝牙开关。"
         case .scanningFailed(let e): return "扫描失败：\(e.localizedDescription)"
@@ -34,7 +34,7 @@ enum MFXBLEError: Error, LocalizedError {
 }
 
 /// State of the BLE connection to the MFX device.
-enum MFXConnectionState: Equatable {
+public enum MFXConnectionState: Equatable {
     case idle
     case scanning
     case connecting
@@ -46,12 +46,12 @@ enum MFXConnectionState: Equatable {
 
 /// Central manager wrapper: scan → connect → discover → subscribe.
 /// Emits raw data packets via `onRawData` once subscribed.
-final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+public final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
-    @Published private(set) var connectionState: MFXConnectionState = .idle
+    @Published public private(set) var connectionState: MFXConnectionState = .idle
 
     /// Raw notification payloads from the device. Parsed downstream by `MFXDataParser`.
-    var onRawData: ((Data) -> Void)?
+    public var onRawData: ((Data) -> Void)?
 
     private var centralManager: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -61,14 +61,14 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
     /// First peripheral seen during the current scan — fallback when no name matches.
     private var firstDiscoveredPeripheral: CBPeripheral?
 
-    override init() {
+    public override init() {
         super.init()
         centralManager = CBCentralManager(delegate: self, queue: nil)
     }
 
     // MARK: - Scanning
 
-    func startScan(seconds: Double = 8) {
+    public func startScan(seconds: Double = 8) {
         guard centralManager.state == .poweredOn else {
             connectionState = .error(MFXBLEError.bluetoothUnavailable.localizedDescription)
             return
@@ -92,7 +92,7 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
     /// Scan and connect to the first peripheral whose name contains "MFX" (case-insensitive).
     /// Falls back to the first discovered peripheral if no name match appears.
-    func connectFirstDevice(timeout: Double = 10) {
+    public func connectFirstDevice(timeout: Double = 10) {
         startScan(seconds: timeout)
         pendingScanCompletion = { [weak self] peripheral in
             self?.connect(peripheral)
@@ -100,20 +100,20 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
     }
 
     /// Stop scanning and connect to the given peripheral.
-    func connect(_ peripheral: CBPeripheral) {
+    public func connect(_ peripheral: CBPeripheral) {
         connectionState = .connecting
         centralManager.connect(peripheral, options: nil)
     }
 
     // MARK: - CoreBluetooth delegates
 
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state != .poweredOn {
             connectionState = .error(MFXBLEError.bluetoothUnavailable.localizedDescription)
         }
     }
 
-    func centralManager(_ central: CBCentralManager,
+    public func centralManager(_ central: CBCentralManager,
                         didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any],
                         rssi RSSI: NSNumber) {
@@ -131,20 +131,21 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
         }
     }
 
-    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         connectionState = .discoveringServices
         peripheral.delegate = self
         peripheral.discoverServices([MFXServiceUUIDs.dataService])
     }
 
-    func centralManager(_ central: CBCentralManager,
+    public func centralManager(_ central: CBCentralManager,
                         didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
         connectionState = .error(error?.localizedDescription
-                                 ?? MFXBLEError.connectionFailed(NSError()).localizedDescription)
+                                 ?? MFXBLEError.connectionFailed(
+                                        NSError(domain: "MFXBLE", code: -1)).localizedDescription)
     }
 
-    func centralManager(_ central: CBCentralManager,
+    public func centralManager(_ central: CBCentralManager,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
         connectionState = .disconnected
@@ -153,7 +154,7 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
     // MARK: - Peripheral delegates
 
-    func peripheral(_ peripheral: CBPeripheral,
+    public func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverServices error: Error?) {
         if let error = error {
             connectionState = .error(error.localizedDescription)
@@ -174,7 +175,7 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
         peripheral.discoverCharacteristics([MFXServiceUUIDs.velocityCharacteristic], for: dataService)
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
+    public func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         if let error = error {
@@ -194,7 +195,7 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
         peripheral.setNotifyValue(true, for: target)
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
+    public func peripheral(_ peripheral: CBPeripheral,
                     didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
         if let error = error {
@@ -204,7 +205,7 @@ final class MFXBLEClient: NSObject, ObservableObject, CBCentralManagerDelegate, 
         connectionState = .subscribed
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
+    public func peripheral(_ peripheral: CBPeripheral,
                     didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         if let error = error {
