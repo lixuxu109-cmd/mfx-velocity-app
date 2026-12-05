@@ -85,7 +85,7 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         print("""
         📋 发现 \(self.peripherals.count) 个外设：
 
-        #  名称                        设备 UUID                              RSSI
+        #  名称                          设备 UUID
         \(table())
         """)
         if let connectArg {
@@ -276,8 +276,13 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     private func table() -> String {
         peripherals.enumerated().map { index, p in
-            String(format: "%-2d %-28.28s %-36s %4d",
-                   index, displayName(p), p.identifier.uuidString, 0)
+            // 注意：不要 String(format: "%s", someSwiftString) —— Swift String
+            // 会被桥接成 NSString 对象指针，%s 按 C 指针解引用会段错误。
+            let name = String(displayName(p).prefix(28))
+                .padding(toLength: 28, withPad: " ", startingAt: 0)
+            let uuid = p.identifier.uuidString
+                .padding(toLength: 36, withPad: " ", startingAt: 0)
+            return "\(index)  \(name)  \(uuid)"
         }.joined(separator: "\n")
     }
 
@@ -319,21 +324,29 @@ extension Array {
 // MARK: - CLI
 
 private func parseArgs() -> (scan: Double, connect: String?, duration: Double, out: String) {
-    let args = Dictionary(uniqueKeysWithValues:
-        CommandLine.arguments.dropFirst().enumerated().compactMap { i, a in
-            a.hasPrefix("--") && i + 1 < CommandLine.arguments.count
-                ? (a, CommandLine.arguments[i + 1])
-                : nil
-        })
+    // 注意：本机 Swift 6.4 运行时 ArraySlice 的整数下标（s[i]）会越界崩溃，
+    // 必须先物化成 Array 再按下标访问。
+    let args = Array(CommandLine.arguments.dropFirst())
+    var pairs: [(String, String)] = []
+    var i = 0
+    while i < args.count {
+        if args[i].hasPrefix("--") && i + 1 < args.count {
+            pairs.append((args[i], args[i + 1]))
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    let dict = Dictionary(uniqueKeysWithValues: pairs)
     let now = Date()
     let f = DateFormatter()
     f.dateFormat = "yyyyMMdd_HHmmss"
     let stamp = f.string(from: now)
     return (
-        scan: Double(args["--scan"] ?? "8") ?? 8,
-        connect: args["--connect"],
-        duration: Double(args["--duration"] ?? "30") ?? 30,
-        out: args["--out"] ?? "mfx_capture_\(stamp).bin"
+        scan: Double(dict["--scan"] ?? "8") ?? 8,
+        connect: dict["--connect"],
+        duration: Double(dict["--duration"] ?? "30") ?? 30,
+        out: dict["--out"] ?? "mfx_capture_\(stamp).bin"
     )
 }
 
