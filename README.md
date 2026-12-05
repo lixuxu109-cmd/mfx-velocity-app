@@ -23,14 +23,22 @@ MFXBLEClient ──raw Data──▶ MFXDataParser ──▶ MFXSessionRecorder 
 - `MFXSessionRecorder`：动作检测（位移回到起点即完成一组）、峰值/均值统计、CSV 导出。
 - UI：训练页（大号等宽速度读数 + 位移 + 最近动作流）、记录页（历史 + 导出）。
 
+**Target 划分**：`MFXCore`（library：BLE 客户端、解析器、录制器、模型，仅 Foundation +
+CoreBluetooth，无 Xcode 也可编译测试）；`MFXApp`（executable：SwiftUI UI 层，依赖
+`MFXCore`）。
+
 ## 构建
 
-**命令行（CI / 快速验证）：**
+**命令行（CI / 核心层验证）：**
+
+核心层（BLE 客户端、解析器、动作检测、CSV 导出）拆为独立的 `MFXCore` library target，
+只依赖 Foundation + CoreBluetooth，在无 Xcode 的 Swift 工具链上即可编译验证：
 
 ```bash
-swift build
-swift test
+swift build --target MFXCore
 ```
+
+UI 层（SwiftUI）依赖 `@State` 宏插件，仅完整版 Xcode 可编译，故整包构建走 Xcode 侧。
 
 **Xcode（iOS 真机/模拟器）：**
 
@@ -42,11 +50,8 @@ open MFXApp.xcodeproj
 
 ## 测试
 
-```bash
-swift test
-```
-
-覆盖：解析器（占位帧格式、头部帧过滤、零值）、动作检测（单组/多组索引/距离累计）、CSV 往返。
+XCTest 测试位于 `Tests/MFXAppTests`（依赖 `MFXCore`），在 Xcode 中运行 `swift test` 或
+⌘U。本机无 Xcode 时，核心层逻辑改用独立可执行程序跑相同断言验证。
 
 ## 状态
 

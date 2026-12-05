@@ -1,4 +1,5 @@
 import SwiftUI
+import MFXCore
 
 /// Root navigation: training view (live feedback) and session view (history + export).
 struct RootView: View {

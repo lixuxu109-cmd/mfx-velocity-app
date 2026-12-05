@@ -1,5 +1,5 @@
 import XCTest
-@testable import MFXApp
+@testable import MFXCore
 
 /// Feeds synthetic frames through the real client → recorder pipeline.
 final class MFXSessionRecorderTests: XCTestCase {
@@ -78,7 +78,7 @@ final class MFXSessionRecorderTests: XCTestCase {
 
         let url = try recorder.exportCSV(to: dir)
         let content = try String(contentsOf: url, encoding: .utf8)
-        let lines = content.components(separator: "\n")
+        let lines = content.components(separatedBy: "\n")
 
         XCTAssertEqual(lines.first, "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s")
         XCTAssertEqual(lines.count, 3) // header + 2 reps
