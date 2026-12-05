@@ -11,3 +11,6 @@ xcuserdata/
 
 # Misc
 *.moved-aside
+
+# Local verification binaries
+verify_bin
