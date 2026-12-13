@@ -18,7 +18,6 @@ struct MFXApp: App {
             RootView()
                 .environmentObject(bleClient)
                 .environmentObject(session)
-                .preferredColorScheme(.dark)
         }
     }
 }

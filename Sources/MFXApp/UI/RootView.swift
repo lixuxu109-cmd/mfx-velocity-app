@@ -2,7 +2,9 @@ import SwiftUI
 import MFXCore
 import OSLog
 
-/// Root navigation: live training feedback and the completed session.
+/// Root navigation: live training (instrument, dark) and the session log
+/// (paper, light). The two screens deliberately live in different colour
+/// schemes — the window follows the active tab so the status bar stays legible.
 struct RootView: View {
     private static let lifecycleLog = Logger(subsystem: "com.mfx.velocityapp", category: "lifecycle")
 
@@ -29,7 +31,8 @@ struct RootView: View {
                 .tabItem { Label("记录", systemImage: "list.clipboard") }
                 .tag(Tab.session)
         }
-        .tint(Theme.accent)
+        .tint(tab == .training ? Instrument.accent : Paper.red)
+        .preferredColorScheme(tab == .training ? .dark : .light)
         .task {
             // The demo stream starts only once the first frame is on screen:
             // starting it in App.init would feed frames while SwiftUI is still
@@ -51,6 +54,5 @@ struct RootView_Previews: PreviewProvider {
         return RootView()
             .environmentObject(client)
             .environmentObject(recorder)
-            .preferredColorScheme(.dark)
     }
 }

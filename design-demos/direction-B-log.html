@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MFX · 方向 B · 训练日志</title>
+<style>
+  :root{
+    --paper:#F6F1E6; --paper2:#EFE8D8; --ink:#17150F; --ink2:#3B372B;
+    --dim:#726B58; --dim2:#9B927C; --line:#D6CBB4; --rule:#2B2619;
+    --red:#B3351E;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  html,body{background:#DCD4C2; font-family:-apple-system,"SF Pro Text","PingFang SC",sans-serif; color:var(--ink);}
+  .board{padding:56px 64px 64px;}
+  .board-head{display:flex; align-items:baseline; gap:18px; margin-bottom:34px; color:#6B6353;}
+  .board-head h1{font-size:19px; font-weight:600; letter-spacing:.02em; color:#221F17; font-family:"Songti SC",Georgia,serif;}
+  .board-head .k{font-size:12px; letter-spacing:.14em;}
+  .board-head .note{font-size:12px; margin-left:auto;}
+  .row{display:flex; gap:56px; align-items:flex-start;}
+  .col{display:flex; flex-direction:column; gap:12px;}
+  .cap{font-size:12px; color:#7A7261; letter-spacing:.02em;}
+  .cap b{color:#2A2619; font-weight:600;}
+
+  .device{width:402px; height:874px; background:#24211A; border-radius:56px; padding:11px;
+    box-shadow:0 40px 80px rgba(60,50,30,.35), inset 0 0 0 1px rgba(255,255,255,.10);}
+  .screen{width:380px; height:852px; border-radius:46px; overflow:hidden; position:relative;
+    background:var(--paper); display:flex; flex-direction:column;
+    background-image:linear-gradient(rgba(214,203,180,.35) 1px, transparent 1px);
+    background-size:100% 26px; background-position:0 0;}
+  .island{position:absolute; top:12px; left:50%; transform:translateX(-50%); width:112px; height:30px;
+    background:#000; border-radius:20px; z-index:5;}
+  .status{display:flex; justify-content:space-between; padding:16px 26px 0; font-size:12px; font-weight:600;}
+  .batt{width:20px; height:10px; border:1px solid rgba(23,21,15,.55); border-radius:3px; position:relative;}
+  .batt:after{content:""; position:absolute; inset:1.5px; width:12px; background:var(--ink); border-radius:1px;}
+
+  .mast{display:flex; align-items:baseline; padding:20px 24px 8px; gap:10px;}
+  .mast .logo{font-family:"Songti SC",Georgia,serif; font-size:17px; font-weight:700; letter-spacing:.14em;}
+  .mast .sec{font-family:"Songti SC",Georgia,serif; font-size:12px; color:var(--dim);}
+  .mast .date{margin-left:auto; font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim);}
+  .thickrule{height:2px; background:var(--rule); margin:0 24px;}
+  .thinrule{height:1px; background:var(--line); margin:0 24px;}
+
+  .hero{padding:22px 24px 0;}
+  .hero .eyebrow{font-family:"Songti SC",Georgia,serif; font-size:12px; color:var(--dim); font-style:italic;}
+  .hero .num{display:flex; align-items:flex-end; gap:10px; margin-top:4px;}
+  .hero .num b{font-family:Georgia,"Songti SC",serif; font-size:104px; font-weight:700; line-height:.86;
+    letter-spacing:-.02em; color:var(--ink);}
+  .hero .num span{font-family:"Songti SC",Georgia,serif; font-size:15px; color:var(--dim); padding-bottom:13px;}
+  .hero .zone{display:flex; align-items:baseline; gap:8px; margin-top:8px;}
+  .hero .zone em{font-family:"Songti SC",Georgia,serif; font-size:13px; font-style:normal; color:var(--red);}
+  .hero .zone i{font-family:Georgia,serif; font-size:11px; color:var(--dim); font-style:normal;}
+
+  .ledger{margin:18px 24px 0; display:grid; grid-template-columns:1fr 1fr; gap:0;
+    border-top:1px solid var(--rule); border-bottom:1px solid var(--rule);}
+  .cell{padding:11px 0 11px 0; display:flex; align-items:baseline; gap:8px;}
+  .cell:nth-child(odd){border-right:1px solid var(--line); padding-right:14px;}
+  .cell:nth-child(even){padding-left:16px;}
+  .cell .k{font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim); width:44px;}
+  .cell .v{font-family:Georgia,serif; font-size:21px; font-weight:600; letter-spacing:.01em;}
+  .cell .v small{font-family:"Songti SC",Georgia,serif; font-size:10px; color:var(--dim); font-weight:400;}
+
+  .romlined{margin:14px 24px 0;}
+  .romlined .top{display:flex; justify-content:space-between; align-items:baseline; font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim);}
+  .romlined .top b{font-family:Georgia,serif; font-size:15px; color:var(--ink); font-weight:600;}
+  .track{position:relative; height:10px; margin-top:8px; border-top:1px solid var(--line); border-bottom:1px solid var(--line);}
+  .fill{position:absolute; top:2px; bottom:2px; left:0; width:44%; background:var(--ink); opacity:.85;}
+  .track .tick{position:absolute; top:0; bottom:0; width:1px; background:var(--line);}
+
+  .sparklabel{display:flex; justify-content:space-between; margin:14px 24px 0;
+    font-family:"Songti SC",Georgia,serif; font-size:10px; color:var(--dim);}
+  .spark{display:flex; align-items:flex-end; gap:3px; height:40px; margin:6px 24px 0;
+    border-bottom:1px solid var(--line); padding-bottom:5px;}
+  .spark b{flex:1; background:var(--ink); opacity:.8;}
+  .spark b.ecc{background:#BFB49A; opacity:1;}
+  .spark b.rest{background:var(--line);}
+
+  .section{margin:18px 24px 0;}
+  .section .shead{display:flex; justify-content:space-between; align-items:baseline;}
+  .section .shead h2{font-family:"Songti SC",Georgia,serif; font-size:14px; font-weight:700; letter-spacing:.06em;}
+  .section .shead span{font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim);}
+  .entry{display:flex; align-items:baseline; gap:8px; padding:9px 0 7px; border-top:1px solid var(--line);}
+  .entry:first-of-type{margin-top:6px;}
+  .entry .no{font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim); width:52px;}
+  .entry .lead{flex:1; border-bottom:1px dotted var(--dim2); transform:translateY(-3px);}
+  .entry .v{font-family:Georgia,serif; font-size:14px; font-weight:600; letter-spacing:.01em;}
+  .entry .v small{font-family:"Songti SC",Georgia,serif; font-size:9.5px; color:var(--dim); font-weight:400; margin-left:2px;}
+  .entry .tag{font-family:"Songti SC",Georgia,serif; font-size:9.5px; color:var(--red); width:34px; text-align:right;}
+
+  .marginalia{margin:14px 24px 0; display:flex; gap:8px; align-items:flex-start;
+    border-left:2px solid var(--red); padding-left:10px;}
+  .marginalia p{font-family:"Songti SC",Georgia,serif; font-size:11px; line-height:1.6; color:var(--ink2);}
+
+  .editorial-foot{margin-top:auto; padding:16px 24px 26px;}
+  .footrule{height:1px; background:var(--rule); margin-bottom:12px;}
+  .tabs{display:flex; gap:22px; font-family:"Songti SC",Georgia,serif; font-size:12px; color:var(--dim);}
+  .tabs .on{color:var(--ink); border-bottom:2px solid var(--red); padding-bottom:4px;}
+  .homebar{position:absolute; bottom:8px; left:50%; transform:translateX(-50%); width:120px; height:4px;
+    background:rgba(23,21,15,.28); border-radius:2px;}
+
+  /* 记录页 */
+  .sheet-head{padding:20px 24px 10px;}
+  .sheet-head h1{font-family:"Songti SC",Georgia,serif; font-size:22px; font-weight:700; letter-spacing:.08em;}
+  .sheet-head .meta{display:flex; gap:12px; margin-top:4px; font-family:"Songti SC",Georgia,serif; font-size:11px; color:var(--dim);}
+  .totals{display:flex; margin:0 24px; border-top:2px solid var(--rule); border-bottom:1px solid var(--rule);}
+  .totals div{flex:1; padding:12px 0; display:flex; flex-direction:column; gap:2px;}
+  .totals div+div{border-left:1px solid var(--line); padding-left:14px;}
+  .totals .v{font-family:Georgia,serif; font-size:24px; font-weight:700; letter-spacing:.01em;}
+  .totals .k{font-family:"Songti SC",Georgia,serif; font-size:10px; color:var(--dim);}
+  .table{margin:16px 24px 0;}
+  .table .tr{display:flex; align-items:baseline; padding:8px 0; border-bottom:1px solid var(--line); font-family:Georgia,serif; font-size:12px;}
+  .table .tr.head{border-bottom:1px solid var(--rule); font-family:"Songti SC",Georgia,serif; font-size:10px; color:var(--dim); padding-bottom:6px;}
+  .table .tr .c0{width:46px;} .table .tr .c1{width:74px; text-align:right;} .table .tr .c2{width:74px; text-align:right;}
+  .table .tr .c3{width:64px; text-align:right;} .table .tr .c4{flex:1; text-align:right;}
+  .table .tr .c2 b{font-weight:700;}
+  .table .tr .z{width:26px; font-size:9px; text-align:center; color:var(--red);}
+  .distbar{margin:16px 24px 0;}
+  .distbar .top{display:flex; justify-content:space-between; font-family:"Songti SC",Georgia,serif;
+    font-size:10px; color:var(--dim); margin-bottom:6px;}
+  .distbar .stack{display:flex; height:12px; gap:2px;}
+  .distbar .stack i{display:block;}
+  .distbar .lg{display:flex; gap:12px; margin-top:6px; font-family:"Songti SC",Georgia,serif;
+    font-size:9px; color:var(--dim);}
+  .distbar .lg em{display:inline-block; width:7px; height:7px; margin-right:3px;}
+  .stamp{margin:18px 24px 0; border:1px solid var(--rule); padding:11px; text-align:center;
+    font-family:"Songti SC",Georgia,serif; font-size:12px; letter-spacing:.16em; color:var(--ink);}
+  .footsum{margin-top:auto; padding:0 24px 12px;}
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="board-head">
+    <span class="k">方向 B</span>
+    <h1>训练日志 · The Log</h1>
+    <span class="note">暖纸 · 墨黑 · 朱红批注 · 衬线数字 · 账簿式表格</span>
+  </div>
+
+  <div class="row">
+    <!-- 训练页 -->
+    <div class="col">
+      <div class="cap"><b>训练</b> · 把「杠速」写成一行读数，纸面记录让训练有据可查</div>
+      <div class="device"><div class="screen">
+        <div class="island"></div>
+        <div class="status"><span>15:24</span><div class="batt"></div></div>
+
+        <div class="mast">
+          <span class="logo">MFX</span>
+          <span class="sec">速度训练</span>
+          <span class="date">10 月 12 日 周六</span>
+        </div>
+        <div class="thickrule"></div>
+
+        <div class="hero">
+          <div class="eyebrow">此刻杠速</div>
+          <div class="num"><b>0.66</b><span>米 / 秒</span></div>
+          <div class="zone"><em>加速力量区</em><i>0.50 – 0.75 米/秒 · 目标增肌</i></div>
+        </div>
+
+        <div class="ledger">
+          <div class="cell"><span class="k">峰值</span><span class="v">0.80<small> m/s</small></span></div>
+          <div class="cell"><span class="k">均值</span><span class="v">0.48<small> m/s</small></span></div>
+          <div class="cell"><span class="k">组数</span><span class="v">08</span></div>
+          <div class="cell"><span class="k">本组</span><span class="v">2.22<small> s</small></span></div>
+        </div>
+
+        <div class="romlined">
+          <div class="top"><span>位移 · 本组行程</span><b>0.28 m</b></div>
+          <div class="track">
+            <div class="fill"></div>
+            <div class="tick" style="left:25%"></div><div class="tick" style="left:50%"></div>
+            <div class="tick" style="left:75%"></div><div class="tick" style="left:100%"></div>
+          </div>
+        </div>
+
+        <div class="sparklabel"><span>本组速度波形</span><span>峰值 0.79 m/s</span></div>
+        <div class="spark">
+          <b class="rest" style="height:3px"></b><b class="rest" style="height:3px"></b>
+          <b class="ecc" style="height:12px"></b><b class="ecc" style="height:20px"></b><b class="ecc" style="height:26px"></b>
+          <b style="height:30px"></b><b style="height:37px"></b><b style="height:33px"></b><b style="height:24px"></b>
+          <b style="height:17px"></b><b style="height:11px"></b><b class="rest" style="height:3px"></b>
+          <b class="rest" style="height:3px"></b>
+        </div>
+
+        <div class="section">
+          <div class="shead"><h2>动作记录</h2><span>共 8 组 · 15:02 起</span></div>
+          <div class="entry"><span class="no">第 8 组</span><span class="lead"></span><span class="v">0.78<small>峰</small></span><span class="v">0.48<small>均</small></span><span class="v">0.55<small>m</small></span><span class="tag">加速</span></div>
+          <div class="entry"><span class="no">第 7 组</span><span class="lead"></span><span class="v">0.80<small>峰</small></span><span class="v">0.49<small>均</small></span><span class="v">0.55<small>m</small></span><span class="tag">加速</span></div>
+          <div class="entry"><span class="no">第 6 组</span><span class="lead"></span><span class="v">0.77<small>峰</small></span><span class="v">0.47<small>均</small></span><span class="v">0.54<small>m</small></span><span class="tag">加速</span></div>
+        </div>
+
+        <div class="marginalia">
+          <p>本组均值落在 0.48–0.50，比上周同一负重快 0.03 米/秒；若下一组低于 0.45，按疲劳处理，减 5% 负重。</p>
+        </div>
+
+        <div class="footsum">
+          <div class="section" style="margin:0">
+            <div class="shead"><h2>本场小结</h2><span>15:02 – 15:18</span></div>
+            <div class="entry"><span class="no">共 8 组</span><span class="lead"></span><span class="v">峰值 0.80<small>m/s</small></span><span class="v">平均 0.48<small>m/s</small></span><span class="v">幅度 4.4<small>m</small></span></div>
+          </div>
+        </div>
+
+        <div class="editorial-foot">
+          <div class="footrule"></div>
+          <div class="tabs"><span class="on">训练</span><span>记录</span></div>
+        </div>
+        <div class="homebar"></div>
+      </div></div>
+    </div>
+
+    <!-- 记录页 -->
+    <div class="col">
+      <div class="cap"><b>记录</b> · 一页账簿：每组一行，强度分区直接写在页脚</div>
+      <div class="device"><div class="screen">
+        <div class="island"></div>
+        <div class="status"><span>15:24</span><div class="batt"></div></div>
+
+        <div class="sheet-head">
+          <h1>训练记录</h1>
+          <div class="meta"><span>深蹲 · 8 组</span><span>15:02 – 15:18</span><span>MFX</span></div>
+        </div>
+
+        <div class="totals">
+          <div><span class="v">08</span><span class="k">组数</span></div>
+          <div><span class="v">0.80</span><span class="k">最高峰值 m/s</span></div>
+          <div><span class="v">4.4</span><span class="k">总幅度 m</span></div>
+        </div>
+
+        <div class="table">
+          <div class="tr head"><span class="c0">组</span><span class="z"></span><span class="c1">峰值</span><span class="c2">均值</span><span class="c3">幅度</span><span class="c4">时长</span></div>
+          <div class="tr"><span class="c0">08</span><span class="z">加</span><span class="c1">0.78</span><span class="c2"><b>0.48</b></span><span class="c3">0.55</span><span class="c4">2.22</span></div>
+          <div class="tr"><span class="c0">07</span><span class="z">加</span><span class="c1">0.80</span><span class="c2"><b>0.49</b></span><span class="c3">0.55</span><span class="c4">2.24</span></div>
+          <div class="tr"><span class="c0">06</span><span class="z">加</span><span class="c1">0.77</span><span class="c2"><b>0.47</b></span><span class="c3">0.54</span><span class="c4">2.20</span></div>
+          <div class="tr"><span class="c0">05</span><span class="z">加</span><span class="c1">0.79</span><span class="c2"><b>0.48</b></span><span class="c3">0.55</span><span class="c4">2.21</span></div>
+          <div class="tr"><span class="c0">04</span><span class="z">力</span><span class="c1">0.72</span><span class="c2"><b>0.44</b></span><span class="c3">0.55</span><span class="c4">2.31</span></div>
+          <div class="tr"><span class="c0">03</span><span class="z">力</span><span class="c1">0.70</span><span class="c2"><b>0.43</b></span><span class="c3">0.54</span><span class="c4">2.34</span></div>
+        </div>
+
+        <div class="distbar">
+          <div class="top"><span>强度分区 · 按均值速度</span><span>8 组</span></div>
+          <div class="stack">
+            <i style="flex:1;background:#8E8570"></i><i style="flex:2;background:#B0A487"></i>
+            <i style="flex:4;background:#17150F"></i><i style="flex:1;background:#B3351E"></i>
+          </div>
+          <div class="lg">
+            <span><em style="background:#8E8570"></em>力量 1</span>
+            <span><em style="background:#B0A487"></em>增肌 2</span>
+            <span><em style="background:#17150F"></em>加速力量 4</span>
+            <span><em style="background:#B3351E"></em>速度力量 1</span>
+          </div>
+        </div>
+
+        <div class="marginalia" style="margin-top:16px">
+          <p>8 组中 5 组落在「加速力量区」，后 2 组速度下滑 0.05–0.08 米/秒，属正常疲劳曲线；下次同负重可从 0.50 起。</p>
+        </div>
+
+        <div class="stamp">导出 CSV · 8 组</div>
+
+        <div class="footsum">
+          <p style="font-family:'Songti SC',Georgia,serif; font-size:10px; color:var(--dim2); line-height:1.7; border-top:1px solid var(--line); padding-top:10px">
+            记录来自 MFX 传感器；CSV 导出后可继续在表格软件中做周/月对比。
+          </p>
+        </div>
+
+        <div class="editorial-foot">
+          <div class="footrule"></div>
+          <div class="tabs"><span>训练</span><span class="on">记录</span></div>
+        </div>
+        <div class="homebar"></div>
+      </div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

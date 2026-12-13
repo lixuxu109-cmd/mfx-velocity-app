@@ -5,7 +5,11 @@ import MFXCore
 import UIKit
 #endif
 
-/// Session history: one card per rep plus CSV export / share.
+/// Direction B · 训练日志 — the completed session as a page of a training log.
+///
+/// Warm paper, ink numerals, a ruled ledger of every rep, the velocity-zone
+/// distribution written into the margin, and a coach-style note computed from
+/// the session instead of decorative copy.
 struct SessionView: View {
     @EnvironmentObject private var session: MFXSessionRecorder
 
@@ -13,193 +17,359 @@ struct SessionView: View {
     @State private var isSharing = false
     @State private var errorMessage: String?
 
-    private static let timeFormatter: DateFormatter = {
+    private static let clock: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        formatter.dateFormat = "HH:mm"
         return formatter
     }()
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.floor.ignoresSafeArea()
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M 月 d 日 EEEE"
+        return formatter
+    }()
 
-                if session.reps.isEmpty {
+    private var reps: [RepSummary] { session.reps }
+
+    private var peakOfSession: Double {
+        reps.map(\.peakVelocity).max() ?? 0
+    }
+
+    private var totalRangeOfMotion: Double {
+        reps.reduce(0) { $0 + $1.distance }
+    }
+
+    private var timeRangeText: String {
+        guard let first = reps.first, let last = reps.last else { return "—" }
+        return "\(Self.clock.string(from: first.startTime)) – \(Self.clock.string(from: last.endTime))"
+    }
+
+    private var zoneCounts: [(zone: VelocityZone, count: Int)] {
+        VelocityZone.allCases.map { zone in
+            (zone, reps.filter { VelocityZone.zone(for: $0.meanVelocity) == zone }.count)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { _ in
+            ScrollView {
+                if reps.isEmpty {
                     emptyState
                 } else {
-                    repList
+                    journal
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text("训练记录")
-                        .font(.headline.weight(.semibold))
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: export) {
-                        Image(systemName: "square.and.arrow.up")
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .disabled(session.reps.isEmpty)
-                    .accessibilityLabel("导出 CSV")
-                }
+            .scrollIndicators(.hidden)
+        }
+        .background {
+            ZStack {
+                Paper.bg
+                RuledPaper()
+                    .opacity(0.55)
             }
-            .sheet(isPresented: $isSharing) {
-                if let url = exportedURL {
-                    ShareSheet(items: [url])
-                }
-            }
-            .alert("导出失败", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $isSharing) {
+            if let url = exportedURL {
+                ShareSheet(items: [url])
             }
         }
+        .alert("导出失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    // MARK: - Journal
+
+    private var journal: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            totals
+            ledger
+            zoneDistribution
+            marginNote
+            exportStamp
+            footnote
+        }
+        .padding(.bottom, 104) // clears the floating tab bar
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("训练记录")
+                    .font(Typeface.paperChinese(24, weight: .bold))
+                    .tracking(2)
+                    .foregroundStyle(Paper.ink)
+                Spacer()
+                Text(Self.dayFormatter.string(from: Date()))
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim2)
+            }
+
+            Text("本次训练 · \(reps.count) 组 · \(timeRangeText)")
+                .font(Typeface.paperChinese(11))
+                .foregroundStyle(Paper.dim)
+
+            Rectangle()
+                .fill(Paper.rule)
+                .frame(height: 2)
+                .padding(.top, 8)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+    }
+
+    private var totals: some View {
+        HStack(spacing: 0) {
+            totalCell(String(format: "%02d", reps.count), "组数")
+            verticalRule
+            totalCell(String(format: "%.2f", peakOfSession), "最高峰值 m/s")
+            verticalRule
+            totalCell(String(format: "%.1f", totalRangeOfMotion), "总幅度 m")
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func totalCell(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(Typeface.paperNumber(28))
+                .foregroundStyle(Paper.ink)
+            Text(label)
+                .font(Typeface.paperChinese(10))
+                .foregroundStyle(Paper.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
+    }
+
+    private var verticalRule: some View {
+        Rectangle().fill(Paper.line).frame(width: 1, height: 40)
+    }
+
+    // MARK: - Ledger
+
+    private var ledger: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ledgerHeader("组", width: 34, alignment: .leading)
+                ledgerHeader("", width: 26, alignment: .center)
+                ledgerHeader("峰值", width: nil, alignment: .trailing)
+                ledgerHeader("均值", width: 62, alignment: .trailing)
+                ledgerHeader("幅度", width: 56, alignment: .trailing)
+                ledgerHeader("时长", width: 50, alignment: .trailing)
+            }
+            .padding(.vertical, 8)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Paper.rule).frame(height: 1)
+            }
+
+            ForEach(reps) { rep in
+                ledgerRow(rep)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+    }
+
+    private func ledgerHeader(_ text: String, width: CGFloat?, alignment: Alignment) -> some View {
+        Text(text)
+            .font(Typeface.paperChinese(9))
+            .foregroundStyle(Paper.dim2)
+            .frame(width: width, alignment: alignment)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+    }
+
+    private func ledgerRow(_ rep: RepSummary) -> some View {
+        let zone = VelocityZone.zone(for: rep.meanVelocity)
+        return HStack(spacing: 0) {
+            Text(String(format: "%02d", rep.index))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.ink)
+                .frame(width: 34, alignment: .leading)
+
+            Text(zone.shortLabel)
+                .font(Typeface.paperChinese(9))
+                .foregroundStyle(Paper.red)
+                .frame(width: 26, alignment: .center)
+
+            Text(String(format: "%.2f", rep.peakVelocity))
+                .font(Typeface.paperNumber(13))
+                .foregroundStyle(Paper.ink)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+
+            Text(String(format: "%.2f", rep.meanVelocity))
+                .font(Typeface.paperNumber(13))
+                .foregroundStyle(Paper.ink)
+                .frame(width: 62, alignment: .trailing)
+
+            Text(String(format: "%.2f", rep.distance))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.dim)
+                .frame(width: 56, alignment: .trailing)
+
+            Text(String(format: "%.2f", rep.duration))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.dim2)
+                .frame(width: 50, alignment: .trailing)
+        }
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+    }
+
+    // MARK: - Zone distribution
+
+    private var zoneDistribution: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("强度分区 · 按均值速度")
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim)
+                Spacer()
+                Text("\(reps.count) 组")
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim2)
+            }
+
+            GeometryReader { geometry in
+                HStack(spacing: 2) {
+                    ForEach(zoneCounts, id: \.zone.id) { entry in
+                        if entry.count > 0 {
+                            Rectangle()
+                                .fill(zoneColor(entry.zone))
+                                .frame(
+                                    width: max(
+                                        3,
+                                        geometry.size.width
+                                            * CGFloat(entry.count)
+                                            / CGFloat(max(reps.count, 1))
+                                    )
+                                )
+                        }
+                    }
+                }
+            }
+            .frame(height: 11)
+
+            HStack(spacing: 12) {
+                ForEach(zoneCounts, id: \.zone.id) { entry in
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(zoneColor(entry.zone))
+                            .frame(width: 7, height: 7)
+                        Text("\(entry.zone.label) \(entry.count)")
+                            .font(Typeface.paperChinese(9))
+                            .foregroundStyle(entry.count > 0 ? Paper.dim : Paper.dim2.opacity(0.6))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+    }
+
+    private func zoneColor(_ zone: VelocityZone) -> Color {
+        switch zone {
+        case .maximumStrength: return Paper.dim
+        case .accelerative: return Paper.dim2
+        case .strengthSpeed: return Paper.ink
+        case .speedStrength: return Paper.red
+        case .speed: return Paper.red.opacity(0.65)
+        }
+    }
+
+    // MARK: - Note + export
+
+    private var marginNote: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Rectangle()
+                .fill(Paper.red)
+                .frame(width: 2)
+            Text(sessionNote)
+                .font(Typeface.paperChinese(11))
+                .lineSpacing(4)
+                .foregroundStyle(Paper.ink2)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+    }
+
+    /// Coach-style note computed from the reps that were actually recorded.
+    private var sessionNote: String {
+        guard let fastest = reps.max(by: { $0.peakVelocity < $1.peakVelocity }),
+              let last = reps.last else { return "" }
+
+        let dominant = zoneCounts.max(by: { $0.count < $1.count })
+        let dominantText = dominant.map { "\($0.count) 组落在\($0.zone.label)区" } ?? ""
+        let drop = fastest.peakVelocity - last.peakVelocity
+        let dropText = drop > 0.03
+            ? String(format: "最后一组比最快一组慢 %.2f m/s，注意疲劳。", drop)
+            : "组间速度稳定，可以继续加 2.5–5 kg。"
+
+        return "本场最快峰值 \(String(format: "%.2f", fastest.peakVelocity)) m/s（第 \(fastest.index) 组）；\(dominantText)。\(dropText)"
+    }
+
+    private var exportStamp: some View {
+        Button(action: export) {
+            Text("导出 CSV · \(reps.count) 组")
+                .font(Typeface.paperChinese(12, weight: .bold))
+                .tracking(3)
+                .foregroundStyle(Paper.ink)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .overlay(
+                    Rectangle().stroke(Paper.rule, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 24)
+        .padding(.top, 20)
+    }
+
+    private var footnote: some View {
+        Text("记录来自 MFX 传感器；CSV 导出后可继续在表格软件中做周/月对比。")
+            .font(Typeface.paperChinese(10))
+            .foregroundStyle(Paper.dim2)
+            .padding(.horizontal, 24)
+            .padding(.top, 14)
     }
 
     // MARK: - Empty state
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "list.clipboard")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(Theme.accent.opacity(0.55))
+        VStack(alignment: .leading, spacing: 12) {
+            Text("训练记录")
+                .font(Typeface.paperChinese(24, weight: .bold))
+                .tracking(2)
+                .foregroundStyle(Paper.ink)
+
+            Rectangle().fill(Paper.rule).frame(height: 2).padding(.top, 6)
+
             Text("还没有训练记录")
-                .font(.headline)
+                .font(Typeface.paperChinese(18, weight: .bold))
+                .foregroundStyle(Paper.ink)
+                .padding(.top, 10)
+
             Text("在「训练」页连接设备或打开模拟数据，\n完成的每一组动作都会记录在这里。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-        }
-        .padding(32)
-    }
-
-    // MARK: - Rep list
-
-    private var repList: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                summaryHeader
-
-                ForEach(session.reps) { rep in
-                    repCard(rep)
-                }
-
-                if let url = exportedURL {
-                    HStack(spacing: 8) {
-                        Image(systemName: "doc.text")
-                        Text("已导出 \(url.lastPathComponent)")
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 6)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .padding(.bottom, 96) // clears the floating tab bar
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private var summaryHeader: some View {
-        HStack(spacing: 0) {
-            stat("组数", "\(session.reps.count)", accent: true)
-            divider
-            stat("最高峰值", String(format: "%.2f m/s", session.peakVelocity))
-            divider
-            stat("总幅度", String(format: "%.2f m", session.reps.map(\.distance).reduce(0, +)))
-        }
-        .padding(.vertical, 14)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
-        )
-        .padding(.bottom, 4)
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1, height: 28)
-    }
-
-    private func stat(_ label: String, _ value: String, accent: Bool = false) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.system(size: 17, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(accent ? Theme.accent : .primary)
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func repCard(_ rep: RepSummary) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("#\(rep.index)")
-                    .font(.system(size: 15, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(Theme.accent)
-                Text(Self.timeFormatter.string(from: rep.startTime))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Text(String(format: "%.2f m", rep.distance))
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-            }
-
-            HStack(spacing: 0) {
-                statCell("峰值速度", String(format: "%.2f", rep.peakVelocity), unit: "m/s", accent: true)
-                statCell("均值速度", String(format: "%.2f", rep.meanVelocity), unit: "m/s")
-                statCell("时长", String(format: "%.2f", rep.duration), unit: "s")
-            }
-
-            // Peak-velocity bar: quick visual comparison between reps.
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.hairline)
-                    Capsule()
-                        .fill(Theme.accent.opacity(0.75))
-                        .frame(width: geometry.size.width * min(rep.peakVelocity / 1.5, 1.0))
-                }
-            }
-            .frame(height: 4)
-        }
-        .padding(14)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
-        )
-    }
-
-    private func statCell(_ label: String, _ value: String, unit: String, accent: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value)
-                    .font(.system(size: 18, weight: .bold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(accent ? Theme.accent : .primary)
-                Text(unit)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
+                .font(Typeface.paperChinese(12))
+                .lineSpacing(5)
+                .foregroundStyle(Paper.dim)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
     }
 
     // MARK: - Export
@@ -240,6 +410,22 @@ struct SessionView_Previews: PreviewProvider {
         return SessionView()
             .environmentObject(client)
             .environmentObject(recorder)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(.light)
+    }
+}
+
+/// Faint ruled lines under the journal, like a training notebook page.
+struct RuledPaper: View {
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            var y: CGFloat = 0
+            while y < size.height {
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+                y += 26
+            }
+            context.stroke(path, with: .color(Paper.line.opacity(0.5)), lineWidth: 0.5)
+        }
     }
 }

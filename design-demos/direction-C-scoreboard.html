@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MFX · 方向 C · 场边记分牌</title>
+<style>
+  :root{
+    --bg:#060606; --ink:#FFFFFF; --dim:rgba(255,255,255,.55); --dim2:rgba(255,255,255,.30);
+    --line:rgba(255,255,255,.14); --line2:rgba(255,255,255,.08);
+    --volt:#FF4D1C; --panel:#0D0D0D;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  html,body{background:#0A0A0A; color:#fff; font-family:-apple-system,"SF Pro Text","PingFang SC",sans-serif;}
+  .board{padding:56px 64px 64px;}
+  .board-head{display:flex; align-items:baseline; gap:18px; margin-bottom:34px; color:#8A8A8A;}
+  .board-head h1{font-size:19px; font-weight:700; letter-spacing:.02em; color:#F2F2F2;}
+  .board-head .k{font-size:12px; letter-spacing:.16em; color:#FF6A3D;}
+  .board-head .note{font-size:12px; margin-left:auto;}
+  .row{display:flex; gap:56px; align-items:flex-start;}
+  .col{display:flex; flex-direction:column; gap:12px;}
+  .cap{font-size:12px; color:#8A8A8A;}
+  .cap b{color:#E6E6E6; font-weight:600;}
+
+  .device{width:402px; height:874px; background:#000; border-radius:56px; padding:11px;
+    box-shadow:0 40px 80px rgba(0,0,0,.7), inset 0 0 0 1px rgba(255,255,255,.12);}
+  .screen{width:380px; height:852px; border-radius:46px; overflow:hidden; position:relative;
+    background:var(--bg); display:flex; flex-direction:column; color:var(--ink);}
+  .island{position:absolute; top:12px; left:50%; transform:translateX(-50%); width:112px; height:30px;
+    background:#000; border-radius:20px; z-index:5;}
+  .status{display:flex; justify-content:space-between; padding:16px 26px 0; font-size:12px; font-weight:700;}
+  .batt{width:20px; height:10px; border:1px solid rgba(255,255,255,.6); border-radius:3px; position:relative;}
+  .batt:after{content:""; position:absolute; inset:1.5px; width:12px; background:#fff; border-radius:1px;}
+
+  .top{display:flex; align-items:center; padding:18px 22px 12px; gap:10px;}
+  .top .mark{font-size:15px; font-weight:900; letter-spacing:.10em;}
+  .top .live{margin-left:auto; display:flex; align-items:center; gap:6px; font-size:11px; font-weight:700;
+    color:var(--volt); letter-spacing:.08em;}
+  .top .live i{width:7px; height:7px; background:var(--volt); border-radius:50%;}
+
+  .score{display:flex; margin:0 16px; border-top:2px solid var(--line); border-bottom:1px solid var(--line);}
+  .score div{flex:1; padding:12px 14px; display:flex; flex-direction:column; gap:3px;}
+  .score div+div{border-left:1px solid var(--line2);}
+  .score .k{font-size:9.5px; letter-spacing:.20em; color:var(--dim2); font-weight:700;}
+  .score .v{font-family:"SF Mono",ui-monospace,Menlo,monospace; font-size:26px; font-weight:800; letter-spacing:-.02em;}
+
+  .hero{padding:24px 22px 0; display:flex; flex-direction:column;}
+  .hero .eyebrow{font-size:10px; letter-spacing:.24em; color:var(--dim2); font-weight:700;}
+  .hero .num{display:flex; align-items:flex-end; gap:6px; margin-top:2px;}
+  .hero .num{position:relative;}
+  .hero .num b{font-family:-apple-system,"SF Pro Display","PingFang SC",sans-serif; font-size:150px;
+    font-weight:800; line-height:.82; letter-spacing:-.06em; color:#fff; font-variant-numeric:tabular-nums;}
+  .hero .num .u{font-family:"SF Mono",ui-monospace,monospace; font-size:15px; font-weight:700;
+    color:var(--volt); padding-bottom:14px; margin-left:8px;}
+
+  .zoneline{display:flex; align-items:center; gap:10px; margin:16px 22px 0;}
+  .lights{display:flex; gap:5px;}
+  .lights i{width:26px; height:9px; background:rgba(255,255,255,.13); border-radius:1px;}
+  .lights i.on{background:var(--volt);}
+  .zoneline .name{font-size:13px; font-weight:800; letter-spacing:.04em;}
+  .zoneline .rng{font-family:"SF Mono",ui-monospace,monospace; font-size:10.5px; color:var(--dim2); margin-left:auto;}
+
+  .rom{margin:18px 22px 0;}
+  .rom .top{display:flex; justify-content:space-between; align-items:baseline; font-size:10px;
+    letter-spacing:.18em; color:var(--dim2); font-weight:700;}
+  .rom .top b{font-family:"SF Mono",ui-monospace,monospace; font-size:20px; letter-spacing:-.02em; color:#fff;}
+  .rom .track{position:relative; height:22px; margin-top:8px; background:var(--panel);
+    border:1px solid var(--line2);}
+  .rom .fill{position:absolute; top:0; bottom:0; left:0; width:40%; background:var(--volt);}
+  .rom .ticks{position:absolute; inset:0; display:flex; justify-content:space-between;}
+  .rom .ticks span{width:1px; background:rgba(255,255,255,.10); height:100%;}
+
+  .reps{margin:20px 22px 0;}
+  .reps .head{display:flex; justify-content:space-between; font-size:10px; letter-spacing:.20em;
+    color:var(--dim2); font-weight:700; padding-bottom:6px; border-bottom:1px solid var(--line);}
+  .rep{display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--line2);}
+  .rep .idx{font-family:"SF Mono",ui-monospace,monospace; font-size:11px; font-weight:700; color:var(--volt); width:24px;}
+  .rep .v{font-family:"SF Mono",ui-monospace,monospace; font-size:17px; font-weight:800; letter-spacing:-.01em;}
+  .rep .v.small{font-size:13px; color:var(--dim); font-weight:600;}
+  .rep .lead{flex:1; height:1px; background:var(--line2);}
+  .rep .tag{font-size:9.5px; font-weight:800; color:var(--volt); letter-spacing:.08em;}
+
+  .trace{margin:22px 22px 0;}
+  .trace .tl{display:flex; justify-content:space-between; font-size:9.5px; letter-spacing:.18em;
+    color:var(--dim2); font-weight:700; margin-bottom:8px;}
+  .trace .bars{display:flex; align-items:flex-end; gap:2px; height:46px;}
+  .trace .bars b{flex:1; background:rgba(255,255,255,.14);}
+  .trace .bars b.on{background:var(--volt);}
+
+  .note{margin:20px 22px 0; padding-top:14px; border-top:1px solid var(--line2);
+    font-family:"SF Mono",ui-monospace,monospace; font-size:11px; line-height:1.7; color:var(--dim);}
+  .note b{color:#fff;}
+
+  .bottom{margin-top:auto; padding:12px 16px 22px;}
+  .tabs{display:flex; gap:1px; background:var(--line2); border:1px solid var(--line2);}
+  .tab{flex:1; text-align:center; padding:13px 0; font-size:11px; font-weight:800; letter-spacing:.16em;
+    color:var(--dim2); background:#0B0B0B;}
+  .tab.on{background:var(--volt); color:#000;}
+  .homebar{position:absolute; bottom:8px; left:50%; transform:translateX(-50%); width:120px; height:4px;
+    background:rgba(255,255,255,.4); border-radius:2px;}
+
+  /* 记录页 */
+  .rec-head{padding:20px 22px 0; display:flex; align-items:baseline; justify-content:space-between;}
+  .rec-head h1{font-size:24px; font-weight:900; letter-spacing:-.01em;}
+  .rec-head span{font-family:"SF Mono",ui-monospace,monospace; font-size:11px; color:var(--dim2);}
+  .bigtotal{display:flex; margin:18px 16px 0; border-top:2px solid var(--line); border-bottom:1px solid var(--line);}
+  .bigtotal div{flex:1; padding:16px; display:flex; flex-direction:column; gap:4px;}
+  .bigtotal div+div{border-left:1px solid var(--line2);}
+  .bigtotal .v{font-family:"SF Mono",ui-monospace,monospace; font-size:34px; font-weight:900; letter-spacing:-.03em; color:var(--volt);}
+  .bigtotal .k{font-size:9px; letter-spacing:.18em; color:var(--dim2); font-weight:700;}
+  .zones{margin:20px 22px 0;}
+  .zones .rowz{display:flex; align-items:center; gap:10px; padding:7px 0;}
+  .zones .rowz .nm{font-size:11px; font-weight:700; color:var(--dim); width:64px;}
+  .zones .rowz .bar{flex:1; height:8px; background:var(--panel); position:relative;}
+  .zones .rowz .bar i{position:absolute; inset:0 0 0 0; background:#2A2A2A;}
+  .zones .rowz .bar i.fill{background:var(--volt);}
+  .zones .rowz .ct{font-family:"SF Mono",ui-monospace,monospace; font-size:11px; color:var(--dim2); width:34px; text-align:right;}
+  .rectable{margin:20px 22px 0;}
+  .rectable .h{display:flex; font-size:9px; letter-spacing:.18em; color:var(--dim2); font-weight:700;
+    padding-bottom:6px; border-bottom:1px solid var(--line);}
+  .rectable .h span:nth-child(1){width:40px;}
+  .rectable .h span:nth-child(2){flex:1; text-align:right;}
+  .rectable .h span:nth-child(3){width:76px; text-align:right;}
+  .rectable .h span:nth-child(4){width:66px; text-align:right;}
+  .rectable .r{display:flex; padding:8px 0; border-bottom:1px solid var(--line2);
+    font-family:"SF Mono",ui-monospace,monospace; font-size:13px;}
+  .rectable .r .i{width:40px; color:var(--volt); font-weight:700;}
+  .rectable .r .p{flex:1; text-align:right; font-weight:700;}
+  .rectable .r .m{width:76px; text-align:right; color:var(--dim);}
+  .rectable .r .d{width:66px; text-align:right; color:var(--dim2);}
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="board-head">
+    <span class="k">方向 C</span>
+    <h1>场边记分牌 · Scoreboard</h1>
+    <span class="note">纯黑 · 电光橙 · 巨型数字 · 灯格分区 · 零装饰</span>
+  </div>
+
+  <div class="row">
+    <!-- 训练页 -->
+    <div class="col">
+      <div class="cap"><b>训练</b> · 像看记分牌一样看速度：只留数字、分区灯和组数</div>
+      <div class="device"><div class="screen">
+        <div class="island"></div>
+        <div class="status"><span>15:24</span><div class="batt"></div></div>
+
+        <div class="top">
+          <span class="mark">MFX</span>
+          <span class="live"><i></i>记录中</span>
+        </div>
+
+        <div class="score">
+          <div><span class="k">组</span><span class="v">08</span></div>
+          <div><span class="k">峰值</span><span class="v">0.80</span></div>
+          <div><span class="k">本组</span><span class="v">2.2<span style="font-size:12px;color:var(--dim2)">s</span></span></div>
+        </div>
+
+        <div class="hero">
+          <span class="eyebrow">瞬时速度</span>
+          <div class="num"><b>0.66</b><span class="u">m/s</span></div>
+        </div>
+
+        <div class="zoneline">
+          <div class="lights"><i></i><i></i><i class="on"></i><i></i><i></i></div>
+          <span class="name">加速力量</span>
+          <span class="rng">0.50–0.75</span>
+        </div>
+
+        <div class="rom">
+          <div class="top"><span>位移</span><b>0.28 m</b></div>
+          <div class="track"><div class="fill"></div>
+            <div class="ticks"><span></span><span></span><span></span><span></span><span></span></div>
+          </div>
+        </div>
+
+        <div class="reps">
+          <div class="head"><span>最近动作</span><span>共 8 组</span></div>
+          <div class="rep"><span class="idx">08</span><span class="v">0.78</span><span class="v small">0.48</span><span class="lead"></span><span class="v small">0.55m</span><span class="tag">加速</span></div>
+          <div class="rep"><span class="idx">07</span><span class="v">0.80</span><span class="v small">0.49</span><span class="lead"></span><span class="v small">0.55m</span><span class="tag">加速</span></div>
+          <div class="rep"><span class="idx">06</span><span class="v">0.77</span><span class="v small">0.47</span><span class="lead"></span><span class="v small">0.54m</span><span class="tag">加速</span></div>
+        </div>
+
+        <div class="trace">
+          <div class="tl"><span>本组速度波形</span><span>峰值 0.79</span></div>
+          <div class="bars">
+            <b style="height:4px"></b><b style="height:4px"></b><b style="height:12px"></b>
+            <b style="height:22px"></b><b style="height:30px"></b><b class="on" style="height:40px"></b>
+            <b class="on" style="height:46px"></b><b class="on" style="height:34px"></b><b class="on" style="height:24px"></b>
+            <b style="height:16px"></b><b style="height:9px"></b><b style="height:4px"></b>
+          </div>
+        </div>
+
+        <div class="bottom">
+          <div class="tabs">
+            <div class="tab on">训练</div>
+            <div class="tab">记录</div>
+          </div>
+        </div>
+        <div class="homebar"></div>
+      </div></div>
+    </div>
+
+    <!-- 记录页 -->
+    <div class="col">
+      <div class="cap"><b>记录</b> · 训练结束后的记分卡：总量、分区灯、逐组读数</div>
+      <div class="device"><div class="screen">
+        <div class="island"></div>
+        <div class="status"><span>15:24</span><div class="batt"></div></div>
+
+        <div class="rec-head"><h1>本场</h1><span>深蹲 · 15:02–15:18</span></div>
+
+        <div class="bigtotal">
+          <div><span class="v">08</span><span class="k">组</span></div>
+          <div><span class="v">0.80</span><span class="k">峰值</span></div>
+          <div><span class="v">4.4</span><span class="k">幅度 m</span></div>
+        </div>
+
+        <div class="zones">
+          <div class="rowz"><span class="nm">力量</span><span class="bar"><i class="fill" style="width:14%"></i></span><span class="ct">1</span></div>
+          <div class="rowz"><span class="nm">增肌</span><span class="bar"><i class="fill" style="width:28%"></i></span><span class="ct">2</span></div>
+          <div class="rowz"><span class="nm">加速力量</span><span class="bar"><i class="fill" style="width:56%"></i></span><span class="ct">4</span></div>
+          <div class="rowz"><span class="nm">速度力量</span><span class="bar"><i class="fill" style="width:18%"></i></span><span class="ct">1</span></div>
+        </div>
+
+        <div class="rectable">
+          <div class="h"><span>组</span><span>峰值 m/s</span><span>幅度 m</span><span>时长 s</span></div>
+          <div class="r"><span class="i">08</span><span class="p">0.78</span><span class="m">0.55</span><span class="d">2.22</span></div>
+          <div class="r"><span class="i">07</span><span class="p">0.80</span><span class="m">0.55</span><span class="d">2.24</span></div>
+          <div class="r"><span class="i">06</span><span class="p">0.77</span><span class="m">0.54</span><span class="d">2.20</span></div>
+          <div class="r"><span class="i">05</span><span class="p">0.79</span><span class="m">0.55</span><span class="d">2.21</span></div>
+          <div class="r"><span class="i">04</span><span class="p">0.72</span><span class="m">0.55</span><span class="d">2.31</span></div>
+        </div>
+
+        <div class="note">
+          最快 <b>0.80</b> · 平均 <b>0.77</b> · 最大滑落 <b>0.08 m/s</b><br>
+          后两组速度下滑，接近本场下限；下次同负重从 0.50 起。
+        </div>
+
+        <div class="bottom">
+          <div class="tabs">
+            <div class="tab">训练</div>
+            <div class="tab on">记录</div>
+          </div>
+        </div>
+        <div class="homebar"></div>
+      </div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
