@@ -18,11 +18,16 @@ open MFXApp.xcodeproj
 - **打开记录页**：Run 参数再加 `-mfx-tab-session`（截图/演示用）。
 - **真机**：连上 iPhone，签名后运行；首次扫描前需允许蓝牙权限（Info.plist 已声明 `NSBluetoothAlwaysUsageDescription`）。
 
+**硬件连接流程**：连接设备 → 设备列表选 MFX（名称匹配的排最前并标 `MFX`）→ 握手/订阅 → 已连接；
+状态下方 **GATT 诊断** 可查看服务树（服务/可订阅特征/厂商服务/已收帧数）。传感器不推数据时，
+先在设备上开始一次测量再重连；断开后支持免扫描「重连上次设备」。详见 [docs/SENSOR-BACKENDS.md](docs/SENSOR-BACKENDS.md)。
+
 工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成（`brew install xcodegen && xcodegen generate`）。生成结果已提交，日常改代码不需要重新生成；改了 target / 文件目录结构后再跑一次即可。
 
 ## 功能
 
-- 扫描并连接 MFX 设备（一键连接，自动按名称识别）
+- 扫描并连接 MFX 设备（列表选择 + 下次免扫描重连，按名称识别排前）
+- 连接后 **GATT 诊断**：服务/可订阅特征/厂商服务/已收帧数，判断设备是否进入推流状态
 - 实时速度读数（m/s，区分**向心 / 离心**）与位移（m）＋ 实时速度波形
 - 自动动作（rep）检测：峰值速度、平均向心速度、动作幅度（ROM）、时长
 - 训练记录列表 + CSV 导出（系统分享面板）
@@ -56,7 +61,7 @@ xcodebuild -project MFXApp.xcodeproj -scheme MFXApp \
 swift run VerifyCore
 ```
 
-12 个 XCTest / 22 条 VerifyCore 断言全部通过：解析、单次/多次动作、静止噪声不触发、静止停留判定、速度尖峰过滤、模拟回放两整组、CSV 表头与行数。
+17 个 XCTest / 22 条 VerifyCore 断言全部通过：解析、单次/多次动作、静止噪声不触发、静止停留判定、速度尖峰过滤、模拟回放两整组、CSV 表头与行数、设备名匹配与 GATT 模型。
 
 ## 硬件联调（macOS CLI 探针）
 
@@ -72,8 +77,7 @@ swift build --target MFXScanTool
 ## 状态
 
 - ✅ Xcode 工程 + iOS App：训练页 / 记录页 / CSV 导出 / 模拟回放，模拟器与真机可运行
-- ✅ Core 层 BLE 连接、订阅、动作检测、导出（XCTest 覆盖）
+- ✅ Core 层 BLE 连接、设备选择、GATT 诊断、上次设备重连、动作检测、导出（XCTest 覆盖）
+- ✅ 传感器路线已定：**MFX 硬件优先**；Push Band 无公开 SDK/协议、没有可复用现成方案，暂不引入（见 [docs/SENSOR-BACKENDS.md](docs/SENSOR-BACKENDS.md)）
 - ⏳ 待真机：MFX BLE 厂商服务与帧格式（现有结论：只暴露 Apple 标准 GATT，需在设备上触发测量后复测；见 REVERSE_ENGINEERING.md）
-- ⏳ 决策卡（A/B/C/D）仍待你拍板：继续逆向 / 换 Push Band / 力板+Vicon / 足底压力板
-
 历史决策材料见 [DECISION_CARDS.md](DECISION_CARDS.md)、[DECISION_CARD_FINAL.md](DECISION_CARD_FINAL.md)。

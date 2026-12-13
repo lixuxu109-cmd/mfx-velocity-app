@@ -34,6 +34,10 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     @Published public private(set) var state: MFXConnectionState = .idle
     /// Peripherals discovered during the latest scan.
     @Published public private(set) var devices: [MFXDiscoveredDevice] = []
+    /// GATT tree of the connected peripheral (empty until services are found).
+    @Published public private(set) var gattServices: [MFXGATTService] = []
+    /// Name of the peripheral that is (or was last) connected.
+    @Published public private(set) var lastConnectedDeviceName: String?
     /// Raw notification frames received in this app run.
     @Published public private(set) var frameCount: Int = 0
     /// Timestamp of the most recent frame (nil before the first one).
@@ -44,6 +48,9 @@ public final class MFXBLEClient: NSObject, ObservableObject {
 
     /// Name fragments used to pick the MFX device out of a crowded scan.
     public static let nameHints = ["mfx", "move factor", "movefactor", "mfx-sport", "vbt"]
+
+    /// `UserDefaults` key remembering the last connected peripheral.
+    public static let lastDeviceDefaultsKey = "com.mfx.lastConnectedDeviceID"
 
     private var central: CBCentralManager?
     private var activePeripheral: CBPeripheral?
@@ -56,6 +63,8 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     private var scanTimeoutWorkItem: DispatchWorkItem?
     private var pendingScan = false
     private var pendingScanTimeout: TimeInterval = 8
+    /// Peripheral to reconnect once the Bluetooth stack reports poweredOn.
+    private var pendingReconnect: UUID?
 
     public override init() {
         super.init()
@@ -123,12 +132,68 @@ public final class MFXBLEClient: NSObject, ObservableObject {
 
     /// One-tap flow: scan, then connect to the first device found.
     public func connectFirstDevice() {
-        if let device = devices.first {
+        // Prefer a peripheral whose name looks like an MFX sensor; fall back to
+        // the first device in range so a mis-named unit can still be reached.
+        let ranked = devices.sorted { lhs, rhs in
+            let lhsScore = Self.looksLikeMFX(lhs.name) ? 0 : 1
+            let rhsScore = Self.looksLikeMFX(rhs.name) ? 0 : 1
+            if lhsScore != rhsScore { return lhsScore < rhsScore }
+            return lhs.rssi > rhs.rssi
+        }
+        if let device = ranked.first {
             connect(device)
             return
         }
         autoConnectOnDiscovery = true
         startScan()
+    }
+
+    // MARK: - Known-device reconnect
+
+    /// Last peripheral identifier this app connected to (persisted).
+    public static var lastDeviceID: UUID? {
+        guard let raw = UserDefaults.standard.string(forKey: lastDeviceDefaultsKey) else {
+            return nil
+        }
+        return UUID(uuidString: raw)
+    }
+
+    /// True when a previous connection is remembered and could be retried.
+    public var canReconnectLastDevice: Bool {
+        Self.lastDeviceID != nil
+    }
+
+    /// Retry the last connected peripheral without scanning (much faster than
+    /// a full scan when the sensor simply went to sleep).
+    /// Returns false when there is no remembered device or it is not nearby.
+    @discardableResult
+    public func reconnectLastDevice() -> Bool {
+        guard let id = Self.lastDeviceID else { return false }
+        let central = ensureCentral()
+        guard central.state == .poweredOn else {
+            pendingReconnect = id
+            return true
+        }
+        return connectKnown(id, on: central)
+    }
+
+    private func connectKnown(_ id: UUID, on central: CBCentralManager) -> Bool {
+        guard let peripheral = central.retrievePeripherals(withIdentifiers: [id]).first else {
+            return false
+        }
+        cancelScanTimeout()
+        central.stopScan()
+        activePeripheral = peripheral
+        peripheral.delegate = self
+        state = .connecting(name: peripheral.name ?? "上次连接的设备")
+        central.connect(peripheral, options: nil)
+        return true
+    }
+
+    /// Loose match of a peripheral name against the known MFX name fragments.
+    public static func looksLikeMFX(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return nameHints.contains { lower.contains($0) }
     }
 
     /// Connect to a specific peripheral from the scan list.
@@ -145,6 +210,8 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     /// Tear the link down and go back to idle.
     public func disconnect() {
         cancelScanTimeout()
+        autoConnectOnDiscovery = false
+        pendingReconnect = nil
         if let peripheral = activePeripheral, peripheral.state != .disconnected {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -207,6 +274,10 @@ extension MFXBLEClient: CBCentralManagerDelegate {
             pendingScan = false
             return
         }
+        if let id = pendingReconnect {
+            pendingReconnect = nil
+            if connectKnown(id, on: central) { return }
+        }
         if pendingScan {
             beginScan(on: central)
         }
@@ -228,7 +299,9 @@ extension MFXBLEClient: CBCentralManagerDelegate {
         discoveredPeripherals[peripheral.identifier] = peripheral
         upsert(device: device)
 
-        if autoConnectOnDiscovery {
+        // Auto-connect only to something that looks like an MFX unit; anything
+        // else waits for the user to pick it in the device list.
+        if autoConnectOnDiscovery, Self.looksLikeMFX(name) {
             autoConnectOnDiscovery = false
             connect(device)
         }
@@ -236,6 +309,12 @@ extension MFXBLEClient: CBCentralManagerDelegate {
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         state = .discoveringServices
+        gattServices.removeAll()
+        lastConnectedDeviceName = peripheral.name
+        UserDefaults.standard.set(
+            peripheral.identifier.uuidString,
+            forKey: Self.lastDeviceDefaultsKey
+        )
         peripheral.delegate = self
         if let services = peripheral.services, !services.isEmpty {
             beginSubscribing(services, on: peripheral)
@@ -282,6 +361,7 @@ extension MFXBLEClient: CBPeripheralDelegate {
             state = .failed("设备没有暴露任何 GATT 服务。请在传感器上开始一次测量后重试。")
             return
         }
+        gattServices = services.map { MFXGATTService(uuid: $0.uuid.uuidString) }
         beginSubscribing(services, on: peripheral)
     }
 
@@ -291,6 +371,23 @@ extension MFXBLEClient: CBPeripheralDelegate {
         error: Error?
     ) {
         pendingServiceDiscoveries -= 1
+
+        let discovered = (service.characteristics ?? []).map { characteristic -> MFXGATTCharacteristic in
+            var properties: [String] = []
+            let flags = characteristic.properties
+            if flags.contains(.read) { properties.append("read") }
+            if flags.contains(.write) { properties.append("write") }
+            if flags.contains(.writeWithoutResponse) { properties.append("write-no-resp") }
+            if flags.contains(.notify) { properties.append("notify") }
+            if flags.contains(.indicate) { properties.append("indicate") }
+            return MFXGATTCharacteristic(
+                uuid: characteristic.uuid.uuidString,
+                properties: properties
+            )
+        }
+        if let index = gattServices.firstIndex(where: { $0.uuid == service.uuid.uuidString }) {
+            gattServices[index].characteristics = discovered
+        }
 
         if let characteristics = service.characteristics {
             for characteristic in characteristics

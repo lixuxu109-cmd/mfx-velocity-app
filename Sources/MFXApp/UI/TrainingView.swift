@@ -8,6 +8,9 @@ struct TrainingView: View {
     @EnvironmentObject private var bleClient: MFXBLEClient
     @EnvironmentObject private var session: MFXSessionRecorder
 
+    @State private var showDevicePicker = false
+    @State private var showGATTInspector = false
+
     /// Short phase label derived from the current velocity and displacement.
     private var phase: (label: String, symbol: String, color: Color) {
         if session.liveVelocity > 0.03 {
@@ -24,6 +27,24 @@ struct TrainingView: View {
             content
         }
         .background(Theme.floor.ignoresSafeArea())
+        .onAppear {
+            // Screenshot / demo hook: open the device list straight away.
+            if ProcessInfo.processInfo.arguments.contains("-mfx-show-picker") {
+                showDevicePicker = true
+            }
+        }
+        .sheet(isPresented: $showDevicePicker) {
+            DevicePickerSheet(client: bleClient)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showGATTInspector) {
+            GATTInspectorSheet(
+                services: bleClient.gattServices,
+                deviceName: bleClient.lastConnectedDeviceName,
+                frameCount: bleClient.frameCount
+            )
+            .preferredColorScheme(.dark)
+        }
     }
 
     private var content: some View {
@@ -35,6 +56,12 @@ struct TrainingView: View {
             connectionBar
                 .padding(.top, 14)
                 .padding(.horizontal, 20)
+
+            if !bleClient.gattServices.isEmpty || bleClient.state.isLive {
+                diagnosticsRow
+                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
+            }
 
             Spacer(minLength: 12)
 
@@ -114,6 +141,30 @@ struct TrainingView: View {
         .background(Theme.surface, in: Capsule())
     }
 
+    /// Compact GATT summary; tap for the full service/characteristic dump.
+    private var diagnosticsRow: some View {
+        let notifyCount = bleClient.gattServices.reduce(0) { $0 + $1.notifiableCount }
+        let vendorCount = bleClient.gattServices.filter { !$0.isStandardAppleService }.count
+        return Button {
+            showGATTInspector = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("GATT \(bleClient.gattServices.count) 服务 · \(notifyCount) 可订阅 · \(vendorCount) 厂商服务")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var connectButton: some View {
         let busy = bleClient.state.isBusy
@@ -121,7 +172,7 @@ struct TrainingView: View {
             if bleClient.state.isLive {
                 bleClient.disconnect()
             } else {
-                bleClient.connectFirstDevice()
+                showDevicePicker = true
             }
         } label: {
             HStack(spacing: 6) {
@@ -157,7 +208,7 @@ struct TrainingView: View {
         case .subscribing:
             return ("订阅数据流…", .yellow)
         case .ready:
-            return ("已连接 · \(bleClient.frameCount) 帧", Theme.accent)
+            return ("已连接", Theme.accent)
         case .disconnected:
             return ("已断开", .gray)
         case .failed(let message):
@@ -308,7 +359,7 @@ struct TrainingView: View {
             }
 
             if session.reps.isEmpty {
-                Text(session.isSimulating ? "正在采集，第一组完成后会显示在这里…" : "等待第一组动作数据…")
+                Text(emptyFeedHint)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,6 +370,16 @@ struct TrainingView: View {
                 }
             }
         }
+    }
+
+    private var emptyFeedHint: String {
+        if session.isSimulating {
+            return "正在采集，第一组完成后会显示在这里…"
+        }
+        if bleClient.state.isLive, bleClient.frameCount == 0 {
+            return "已订阅数据特征，但还没收到帧——请在传感器上开始一次测量后重试。"
+        }
+        return "等待第一组动作数据…"
     }
 
     private func repRow(_ rep: RepSummary) -> some View {

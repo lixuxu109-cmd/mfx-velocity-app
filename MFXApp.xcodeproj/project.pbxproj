@@ -7,12 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		02FA3B1C98379BBB4B614608 /* MFXDeviceMatchingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DEDA3837D4267EFEACBC905 /* MFXDeviceMatchingTests.swift */; };
 		053228ECB2A4557D1D2E55BB /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A8573BFF7F30F3431CECABC /* Theme.swift */; };
 		075000D9E6FACDAEA9448419 /* MFXSessionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DB1EA1B8CD89437D2E04F85 /* MFXSessionRecorder.swift */; };
 		14C91E3AA68B799F13AB894A /* MFXDataParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11EEA433764A76295034F72 /* MFXDataParserTests.swift */; };
+		1BEA5F1DF71D332A26F665A8 /* DeviceSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0E34F63298F32F28F83DA8 /* DeviceSheets.swift */; };
 		31A059723988B1CF1D698D08 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF2EB5C44746EA535E91B5CA /* SessionView.swift */; };
 		32CB6AB6DFFACA9C0EA230D7 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A29F286CD400A88572B9A34E /* RootView.swift */; };
 		68E74251BD9C5704FAAEA377 /* Readings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924679A2BE51296DAB5324B7 /* Readings.swift */; };
+		6C28449AE2F7EBE0FAEEBC97 /* GATTInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DDF369724CCC725C2EF56E /* GATTInfo.swift */; };
 		72DA2EA76CEFB444FB494B58 /* MFXCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D07F9381E564AB71631929D8 /* MFXCore.framework */; };
 		73BF16BD809F7BC223A86309 /* MFXDataParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42BE8DB009389735BEA2652E /* MFXDataParser.swift */; };
 		96BCE717A628798154129216 /* MFXDemoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4834BF405D95D5632FF8A65 /* MFXDemoPlayback.swift */; };
@@ -69,10 +72,12 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		22DDF369724CCC725C2EF56E /* GATTInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GATTInfo.swift; sourceTree = "<group>"; };
 		300FCA85B291D15120E682B6 /* MFXAppTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MFXAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3A8573BFF7F30F3431CECABC /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		42BE8DB009389735BEA2652E /* MFXDataParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDataParser.swift; sourceTree = "<group>"; };
 		4772BC25B6269D961200BB1E /* MFXSessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXSessionRecorderTests.swift; sourceTree = "<group>"; };
+		4DEDA3837D4267EFEACBC905 /* MFXDeviceMatchingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDeviceMatchingTests.swift; sourceTree = "<group>"; };
 		8DB1EA1B8CD89437D2E04F85 /* MFXSessionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXSessionRecorder.swift; sourceTree = "<group>"; };
 		924679A2BE51296DAB5324B7 /* Readings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Readings.swift; sourceTree = "<group>"; };
 		A29F286CD400A88572B9A34E /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -84,6 +89,7 @@
 		F11EEA433764A76295034F72 /* MFXDataParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDataParserTests.swift; sourceTree = "<group>"; };
 		F98B1F5358A7BD96E1D90A28 /* MFXConnectionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXConnectionState.swift; sourceTree = "<group>"; };
 		FBEB9CFE8889ABFB71144531 /* MFXApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MFXApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FF0E34F63298F32F28F83DA8 /* DeviceSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSheets.swift; sourceTree = "<group>"; };
 		FF2EB5C44746EA535E91B5CA /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -137,6 +143,7 @@
 			isa = PBXGroup;
 			children = (
 				F11EEA433764A76295034F72 /* MFXDataParserTests.swift */,
+				4DEDA3837D4267EFEACBC905 /* MFXDeviceMatchingTests.swift */,
 				4772BC25B6269D961200BB1E /* MFXSessionRecorderTests.swift */,
 			);
 			path = MFXAppTests;
@@ -155,6 +162,7 @@
 		99F5C2ABD16EC21029BDA906 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				FF0E34F63298F32F28F83DA8 /* DeviceSheets.swift */,
 				A29F286CD400A88572B9A34E /* RootView.swift */,
 				FF2EB5C44746EA535E91B5CA /* SessionView.swift */,
 				3A8573BFF7F30F3431CECABC /* Theme.swift */,
@@ -201,6 +209,7 @@
 		DF9178E23CF6AE353D1B371A /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				22DDF369724CCC725C2EF56E /* GATTInfo.swift */,
 				924679A2BE51296DAB5324B7 /* Readings.swift */,
 			);
 			path = Models;
@@ -323,6 +332,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6C28449AE2F7EBE0FAEEBC97 /* GATTInfo.swift in Sources */,
 				A536E334507FFE4188FF28DE /* MFXBLEClient.swift in Sources */,
 				DE7A4E03A048B2951CD8DED2 /* MFXConnectionState.swift in Sources */,
 				73BF16BD809F7BC223A86309 /* MFXDataParser.swift in Sources */,
@@ -337,6 +347,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				14C91E3AA68B799F13AB894A /* MFXDataParserTests.swift in Sources */,
+				02FA3B1C98379BBB4B614608 /* MFXDeviceMatchingTests.swift in Sources */,
 				F1ACCF13554EC069BA2C257E /* MFXSessionRecorderTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -345,6 +356,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1BEA5F1DF71D332A26F665A8 /* DeviceSheets.swift in Sources */,
 				D55EDDD86D441F76F025C3C9 /* MFXApp.swift in Sources */,
 				32CB6AB6DFFACA9C0EA230D7 /* RootView.swift in Sources */,
 				31A059723988B1CF1D698D08 /* SessionView.swift in Sources */,
