@@ -1,21 +1,47 @@
-# XcodeGen spec — generates an Xcode project for the iOS app.
-# `xcodegen generate` (after `brew install xcodegen`) produces MFXApp.xcodeproj.
-# Until then, `swift build` / `swift test` work from the repo root.
+# XcodeGen spec — generates the Xcode project for the iOS app.
+#
+#   xcodegen generate        # produces MFXApp.xcodeproj
+#   open MFXApp.xcodeproj    # run on an iPhone simulator / device
+#
+# The SwiftPM package (Package.swift) is kept in parallel for CLI builds of
+# the core layer (`swift build --target MFXCore`) and the macOS probe tools.
 name: MFXApp
 options:
   bundleIdPrefix: com.mfx
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    CLANG_ENABLE_MODULES: YES
+
 targets:
+  # Core layer: BLE client, frame parser, session recorder, models.
   MFXCore:
     type: framework
     platform: iOS
     sources:
       - Sources/MFXCore
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.core
-      MARKETING_VERSION: 0.1.0
-      CURRENT_PROJECT_VERSION: 1
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mfx.core
+        PRODUCT_NAME: MFXCore
+        MARKETING_VERSION: 0.2.0
+        CURRENT_PROJECT_VERSION: 1
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MFXCore
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+
+  # iOS app: SwiftUI training screen + session history + CSV export.
   MFXApp:
     type: application
     platform: iOS
@@ -23,10 +49,25 @@ targets:
       - Sources/MFXApp
     dependencies:
       - target: MFXCore
+        embed: true
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp
-      MARKETING_VERSION: 0.1.0
-      CURRENT_PROJECT_VERSION: 1
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp
+        PRODUCT_NAME: MFX
+        MARKETING_VERSION: 0.2.0
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MFX
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "连接 Move FactorX 传感器，实时读取杠铃速度与位移。"
+        INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: "连接 Move FactorX 传感器，实时读取杠铃速度与位移。"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+  # XCTest bundle for the core layer (parser + rep detection + CSV).
   MFXAppTests:
     type: bundle.unit-test
     platform: iOS
@@ -35,13 +76,26 @@ targets:
     dependencies:
       - target: MFXCore
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp.tests
-  MFXScanTool:
-    type: tool
-    platform: macOS
-    sources:
-      - Sources/MFXScanTool
-    settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.mfx.scantool
-      MARKETING_VERSION: 0.1.0
-      CURRENT_PROJECT_VERSION: 1
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mfx.velocityapp.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  MFXApp:
+    build:
+      targets:
+        MFXApp: all
+        MFXAppTests: [test]
+    run:
+      config: Debug
+      gatherCoverageData: false
+    test:
+      config: Debug
+      targets:
+        - MFXAppTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

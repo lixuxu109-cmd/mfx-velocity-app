@@ -7,9 +7,10 @@ struct MFXApp: App {
     @StateObject private var session: MFXSessionRecorder
 
     init() {
-        let bleClient = MFXBLEClient()
-        _bleClient = StateObject(wrappedValue: bleClient)
-        _session = StateObject(wrappedValue: MFXSessionRecorder(bleClient: bleClient))
+        let client = MFXBLEClient()
+        let recorder = MFXSessionRecorder(bleClient: client)
+        _bleClient = StateObject(wrappedValue: client)
+        _session = StateObject(wrappedValue: recorder)
     }
 
     var body: some Scene {
@@ -17,6 +18,7 @@ struct MFXApp: App {
             RootView()
                 .environmentObject(bleClient)
                 .environmentObject(session)
+                .preferredColorScheme(.dark)
         }
     }
 }

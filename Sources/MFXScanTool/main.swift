@@ -22,6 +22,8 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private var pendingServices = 0
     private var notifyTotal = 0
     private var subscribedCount = 0
+    private var readableChars: [CBCharacteristic] = []  // 可读特征，抓帧期间周期性重读
+    private var writableChars: [CBCharacteristic] = []  // 可写特征全集（含不可读的）
     private var captureHandle: FileHandle?
     private var captureURL: URL?
     private var frames = 0
@@ -32,6 +34,8 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private let scanSeconds: Double
     private let connectArg: String?
     private let captureSeconds: Double
+    private let pollInterval: Double
+    private let writeSpec: String?
     private let outPath: String
 
     private static let timeFormatter: DateFormatter = {
@@ -40,10 +44,12 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         return f
     }()
 
-    init(scanSeconds: Double, connectArg: String?, captureSeconds: Double, outPath: String) {
+    init(scanSeconds: Double, connectArg: String?, captureSeconds: Double, pollInterval: Double, writeSpec: String?, outPath: String) {
         self.scanSeconds = scanSeconds
         self.connectArg = connectArg
         self.captureSeconds = captureSeconds
+        self.pollInterval = pollInterval
+        self.writeSpec = writeSpec
         self.outPath = outPath
         super.init()
         central = CBCentralManager(delegate: self, queue: .main)
@@ -125,7 +131,48 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             exit(1)
         }
         print("📥 订阅完成，开始抓帧 \(Int(captureSeconds)) 秒 → \(outPath)（Ctrl+C 提前结束）")
+        // 激活写：连接后按序写入候选命令（推测官方 App 靠写命令激活数据流）
+        if let spec = writeSpec, let peripheral = target {
+            let writePairs = spec.split(separator: ",").compactMap { pair -> (CBCharacteristic, Data)? in
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { return nil }
+                let data = Data(kv[1].unicodeScalars.compactMap { UInt8(String($0), radix: 16) })
+                let short = String(kv[0]).uppercased()
+                guard let char = writableChars.first(where: {
+                    $0.uuid.uuidString.uppercased().hasPrefix(short)
+                }) ?? readableChars.first(where: {
+                    $0.uuid.uuidString.uppercased().hasPrefix("9949" + short)
+                }) else {
+                    print("⚠️ --write：找不到特征 \(short)，跳过。")
+                    return nil
+                }
+                return (char, data)
+            }
+            var delay: Double = 0
+            for (char, data) in writePairs {
+                let hex = data.map { String(format: "%02x", $0) }.joined()
+                schedule(delay) {
+                    print("✍️ [\(Int(Date().timeIntervalSince1970))] 写入 \(char.uuid) ← \(hex)")
+                    peripheral.writeValue(data, for: char, type: .withResponse)
+                }
+                delay += 4
+            }
+        }
         schedule(captureSeconds) { [weak self] in self?.finishCapture() }
+        // read 轮询模式：每 pollInterval 秒重读所有可读特征
+        if !readableChars.isEmpty {
+            let poll = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
+                guard let self, let peripheral = self.target, peripheral.state == .connected else { return }
+                for char in self.readableChars { peripheral.readValue(for: char) }
+            }
+            timers.append(poll)
+            // 心跳：每 5 秒报一次活着的抓帧进度
+            let hb = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                guard let self, self.phase == .capturing else { return }
+                print("⏱ \(Self.timeFormatter.string(from: Date())) 抓帧中… 已 \(self.frames) 帧 / \(self.bytesWritten) 字节")
+            }
+            timers.append(hb)
+        }
     }
 
     private func finishCapture() {
@@ -215,22 +262,48 @@ final class Probe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         \(characteristicTable(chars))
         """)
         var notifyChars: [CBCharacteristic] = []
-        for char in chars where char.properties.contains(.notify) {
-            notifyChars.append(char)
+        var readChars: [CBCharacteristic] = []
+        for char in chars where char.properties.contains(.read) { readChars.append(char) }
+        for char in chars where char.properties.contains(.notify) ||
+            char.properties.contains(.indicate) { notifyChars.append(char) }
+        writableChars.append(contentsOf: chars.filter {
+            $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse)
+        })
+        readableChars.append(contentsOf: readChars)
+        // 立即读一次所有可读特征（数据可能走 read 而非 notify）
+        for char in readChars { peripheral.readValue(for: char) }
+        if notifyChars.isEmpty && readChars.isEmpty {
+            print("⚠️ 该服务既无 notify 也无可读特征。")
+            pendingServices -= 1
+            if pendingServices == 0 { bail("没有任何 notify 或可读特征，无法抓帧。") }
+            return;
         }
         if notifyChars.isEmpty {
-            print("⚠️ 该服务没有 notify 特征（若全设备如此，设备可能走 read 轮询，需要扩展工具）。")
-            pendingServices -= 1
-            if pendingServices == 0 { bail("没有任何 notify 特征，无法抓帧。") }
-            return
+            print("ℹ️ 该服务无可 notify 特征，依赖 read 轮询（已读一次）。")
         }
         notifyTotal += notifyChars.count
         for char in notifyChars {
             peripheral.setNotifyValue(true, for: char)
         }
         pendingServices -= 1
-        if pendingServices == 0 && notifyTotal > 0 {
-            // 订阅确认在 didUpdateNotificationStateFor 里到达
+        if pendingServices == 0 && phase == .discovering {
+            if notifyTotal > 0 {
+                // 订阅确认在 didUpdateNotificationStateFor 里到达
+            } else if !readableChars.isEmpty {
+                beginCapture()  // 无 notify：靠 read 轮询
+            } else {
+                bail("没有任何 notify 或可读特征，无法抓帧。")
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didWriteValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        if let error {
+            print("⚠️ 写入 \(characteristic.uuid) 失败：\(error.localizedDescription)")
+        } else {
+            print("✍️✅ 写入确认 \(characteristic.uuid)")
         }
     }
 
@@ -323,7 +396,7 @@ extension Array {
 
 // MARK: - CLI
 
-private func parseArgs() -> (scan: Double, connect: String?, duration: Double, out: String) {
+private func parseArgs() -> (scan: Double, connect: String?, duration: Double, poll: Double, write: String?, out: String) {
     // 注意：本机 Swift 6.4 运行时 ArraySlice 的整数下标（s[i]）会越界崩溃，
     // 必须先物化成 Array 再按下标访问。
     let args = Array(CommandLine.arguments.dropFirst())
@@ -346,11 +419,13 @@ private func parseArgs() -> (scan: Double, connect: String?, duration: Double, o
         scan: Double(dict["--scan"] ?? "8") ?? 8,
         connect: dict["--connect"],
         duration: Double(dict["--duration"] ?? "30") ?? 30,
+        poll: Double(dict["--poll"] ?? "2") ?? 2,
+        write: dict["--write"],
         out: dict["--out"] ?? "mfx_capture_\(stamp).bin"
     )
 }
 
-let (scan, connect, duration, out) = parseArgs()
-let probe = Probe(scanSeconds: scan, connectArg: connect, captureSeconds: duration, outPath: out)
+let (scan, connect, duration, poll, write, out) = parseArgs()
+let probe = Probe(scanSeconds: scan, connectArg: connect, captureSeconds: duration, pollInterval: poll, writeSpec: write, outPath: out)
 probe.start()
 RunLoop.main.run()

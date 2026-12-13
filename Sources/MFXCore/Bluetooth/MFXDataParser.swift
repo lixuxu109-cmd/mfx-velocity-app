@@ -24,10 +24,10 @@ public final class MFXPlaceholderParser: MFXDataParser {
     public func parse(_ data: Data) -> (velocity: VelocityReading, distance: DistanceReading)? {
         guard data.count >= minFrameLength else { return nil }
         let velocity = data.withUnsafeBytes { raw -> Double in
-            raw.load(fromByteOffset: 0, as: Double.self)
+            raw.loadUnaligned(fromByteOffset: 0, as: Double.self)
         }
         let displacement = data.withUnsafeBytes { raw -> Double in
-            raw.load(fromByteOffset: 8, as: Double.self)
+            raw.loadUnaligned(fromByteOffset: 8, as: Double.self)
         }
         let now = Date()
         return (

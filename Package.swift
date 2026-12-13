@@ -9,8 +9,8 @@ let package = Package(
     ],
     products: [
         .library(name: "MFXCore", targets: ["MFXCore"]),
-        .executable(name: "MFXApp", targets: ["MFXApp"]),
-        .executable(name: "MFXScanTool", targets: ["MFXScanTool"])
+        .executable(name: "MFXScanTool", targets: ["MFXScanTool"]),
+        .executable(name: "VerifyCore", targets: ["VerifyCore"])
     ],
     targets: [
         // Core layer: BLE client, data parser, session recorder, models.
@@ -21,17 +21,22 @@ let package = Package(
             name: "MFXCore",
             path: "Sources/MFXCore"
         ),
-        .executableTarget(
-            name: "MFXApp",
-            dependencies: ["MFXCore"],
-            path: "Sources/MFXApp"
-        ),
+        // The SwiftUI app itself is built by the Xcode project generated from
+        // project.yml (`xcodegen generate` → MFXApp.xcodeproj), because it
+        // needs the iOS SDK and the SwiftUI preview/macro support in Xcode.
         // Hardware probe tool: scan / connect / dump GATT tree / capture
         // raw notification frames for protocol reverse engineering.
         // macOS-only (needs CoreBluetooth host access for testing).
         .executableTarget(
             name: "MFXScanTool",
             path: "Sources/MFXScanTool"
+        ),
+        // Standalone test runner for the core layer, works without Xcode.
+        // Mirrors the XCTest test logic in Tests/MFXAppTests/MFXSessionRecorderTests.swift.
+        .executableTarget(
+            name: "VerifyCore",
+            dependencies: ["MFXCore"],
+            path: "Sources/VerifyCore"
         ),
         .testTarget(
             name: "MFXAppTests",

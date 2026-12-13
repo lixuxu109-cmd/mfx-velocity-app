@@ -14,3 +14,7 @@ xcuserdata/
 
 # Local verification binaries
 verify_bin
+
+# Reverse-engineering captures (raw BLE logs, machine-specific)
+cap_*.bin
+cap_*.log

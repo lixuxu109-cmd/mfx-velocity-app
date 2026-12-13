@@ -4,10 +4,7 @@ import XCTest
 final class MFXDataParserTests: XCTestCase {
 
     private func frame(velocity: Double, displacement: Double) -> Data {
-        var data = Data()
-        withUnsafeBytes(of: velocity) { data.append(contentsOf: $0) }
-        withUnsafeBytes(of: displacement) { data.append(contentsOf: $0) }
-        return data
+        MFXDemoPlayback.frame(velocity: velocity, displacement: displacement)
     }
 
     func testParsesLittleEndianDoubles() {
