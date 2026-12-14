@@ -88,9 +88,12 @@ public final class MFXDemoPlayback {
         // Signs follow the sensor convention: positive `vertical` acceleration
         // projects onto downward (eccentric) motion, so the drop is positive
         // here and the drive is negative.
-        return shock(0.00, 0.14, 16000)      // drop: builds downward velocity
-            + shock(0.58, 0.18, -20000)      // drive: brake, then reverse upward
-            + shock(1.42, 0.16, 7500)       // stop at the top
+        // Long enough (0.20–0.28 s) that the shape survives 15–35 Hz sampling:
+        // a short shock gets averaged away at low frame rates and the demo then
+        // reports a different rep than the same waveform at 25 Hz.
+        return shock(0.00, 0.22, 15000)      // drop: builds downward velocity
+            + shock(0.55, 0.28, -19000)      // drive: brake, then reverse upward
+            + shock(1.30, 0.30, 9000)        // stop at the top
     }
 
     /// One (X, Y, Z) sample in LSB for a given time, in device-fixed axes: only

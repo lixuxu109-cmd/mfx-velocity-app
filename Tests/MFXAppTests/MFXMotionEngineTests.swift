@@ -19,8 +19,8 @@ final class MFXMotionEngineTests: XCTestCase {
     /// stale copy in `Tools/extract_reps.js`, which predates the anchor-window
     /// and per-rep sensitivity fixes.
     private let goldenReps: [(t0: Double, distance: Double, meanVelocity: Double)] = [
-        (40.862, 0.5718, 0.7164),
-        (50.081, 0.7909, 0.4936)
+        (40.862, 0.6470, 1.2515),
+        (50.081, 0.7225, 0.5782)
     ]
 
     func testReplaysRealCaptureIntoTheSameReps() {

@@ -131,6 +131,11 @@ public final class MFXMotionEngine {
     public var highPassTimeConstant: Double = 1.0
     /// Zero-velocity decay time constant, seconds.
     public var zeroVelocityTimeConstant: Double = 2.0
+    /// After this much continuous quiet the velocity is hard-zeroed. The plain
+    /// exponential decay is too slow: a few tenths of a m/s of integration
+    /// residual survive the settle window and integrate into a phantom
+    /// displacement (0.2–0.4 m), which also dilutes the mean velocity.
+    public var hardZeroQuietTime: Double = 0.25
     /// Packets of gravity learning before reps can trigger.
     public var calibrationPackets = 30
     /// Quiet time required before a movement can trigger, seconds.
@@ -180,6 +185,8 @@ public final class MFXMotionEngine {
     private var driftBaseline: Double = 0
     private var integratedVelocity: Double = 0
     private var integratedPosition: Double = 0
+    /// Continuous quiet time inside the rep (drives the hard zero-velocity update).
+    private var stillSeconds: Double = 0
     private var repPhase = 0
     private var repStart: TimeInterval = 0
     private var repWindowStart: TimeInterval = 0
@@ -292,6 +299,7 @@ public final class MFXMotionEngine {
             repStart = time
             repWindowStart = previousTime > 0 ? previousTime : time
             repQuietSeconds = 0
+            stillSeconds = 0
             driftBaseline = 0
             integratedVelocity = 0
             integratedPosition = 0
@@ -325,10 +333,17 @@ public final class MFXMotionEngine {
         integratedPosition += integratedVelocity * dt
 
         if abs(linear) <= quietThreshold {
-            // Zero-velocity update while the bar sits still.
-            integratedVelocity *= exp(-dt / zeroVelocityTimeConstant)
+            // Zero-velocity update while the bar sits still: decay first, then
+            // clamp to zero once it has clearly stopped.
+            stillSeconds += dt
+            if stillSeconds >= hardZeroQuietTime {
+                integratedVelocity = 0
+            } else {
+                integratedVelocity *= exp(-dt / zeroVelocityTimeConstant)
+            }
             repQuietSeconds += dt
         } else {
+            stillSeconds = 0
             repQuietSeconds = 0
         }
 
@@ -352,6 +367,7 @@ public final class MFXMotionEngine {
         repBuffer = []
         repPhase = 0
         repQuietSeconds = 0
+        stillSeconds = 0
         smoothedAcceleration = 0
         quietSeconds = 0
         isArmed = false
@@ -415,23 +431,42 @@ public final class MFXMotionEngine {
             value - (first + (lastPosition - first) * Double(index) / span)
         }
 
-        // Lowest point = descent→drive turn (first velocity zero crossing).
+        // Concentric phase = the biggest rise of the position curve (the
+        // ascending limb). Two shapes must both work:
+        //   * top → bottom → top (the descent crossed the trigger threshold),
+        //   * bottom → top → bottom (it did not; the window starts at the drive).
+        // Anchoring on "the first upward velocity zero crossing" mis-fires on
+        // the second shape (the leading 0→positive sample looks like a bottom)
+        // and averages the return + settle tail into the mean velocity.
+        // Taking the global maximum mis-fires on the first shape when the
+        // window starts at the top (the maximum is sample 0). The maximum
+        // draw-up between any valley and a later summit is the one definition
+        // that gives the real ascending limb in both cases.
+        var valleyIndex = 0
         var bottom = 0
-        for index in 1..<velocities.count where velocities[index] > 0 && velocities[index - 1] <= 0 {
-            bottom = index - 1
-            break
-        }
-        if bottom + 1 >= velocities.count {
-            bottom = 0
-            for index in 1..<detrended.count where detrended[index] < detrended[bottom] {
-                bottom = index
+        var summit = 0
+        var bestRise = 0.0
+        for index in 1..<detrended.count {
+            if detrended[index] < detrended[valleyIndex] { valleyIndex = index }
+            guard valleyIndex < index else { continue }
+            let rise = detrended[index] - detrended[valleyIndex]
+            if rise > bestRise {
+                bestRise = rise
+                bottom = valleyIndex
+                summit = index
             }
+        }
+        if summit <= bottom {
+            // No rise at all (monotonic record): fall back to every positive
+            // sample rather than reporting a zero rep.
+            bottom = 0
+            summit = detrended.count - 1
         }
 
         var velocitySum = 0.0
         var velocitySamples = 0
         var peak = 0.0
-        for index in (bottom + 1)..<velocities.count where velocities[index] > 0 {
+        for index in (bottom + 1)...summit where velocities[index] > 0 {
             velocitySum += velocities[index]
             velocitySamples += 1
             peak = max(peak, velocities[index])
@@ -497,6 +532,7 @@ public final class MFXMotionEngine {
         repStart = 0
         repWindowStart = 0
         repQuietSeconds = 0
+        stillSeconds = 0
         sensitivity = 0.1
         restingMagnitudes = []
         repBuffer = []
