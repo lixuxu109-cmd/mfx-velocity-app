@@ -36,10 +36,17 @@ public struct RepSummary: Identifiable, Sendable {
     public let meanVelocity: Double
     public let distance: Double
     public let duration: Double
+    /// Velocity/acceleration trace of the rep, kept for the review screen.
+    public let waveform: [MFXRepSample]
+    /// Descent→drive cycles inside the rep. 1 = one movement; ≥2 would have
+    /// been rejected as merged by the engine, so a recorded rep should be 1.
+    public let descentDriveCycles: Int
 
     public init(index: Int, startTime: Date, endTime: Date,
                 peakVelocity: Double, meanVelocity: Double,
-                distance: Double, duration: Double) {
+                distance: Double, duration: Double,
+                waveform: [MFXRepSample] = [],
+                descentDriveCycles: Int = 1) {
         self.index = index
         self.startTime = startTime
         self.endTime = endTime
@@ -47,5 +54,7 @@ public struct RepSummary: Identifiable, Sendable {
         self.meanVelocity = meanVelocity
         self.distance = distance
         self.duration = duration
+        self.waveform = waveform
+        self.descentDriveCycles = descentDriveCycles
     }
 }

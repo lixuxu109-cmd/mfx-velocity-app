@@ -85,9 +85,12 @@ public final class MFXDemoPlayback {
             guard u >= start, u < start + duration else { return 0 }
             return amplitude * sin((u - start) / duration * Double.pi)
         }
-        return shock(0.00, 0.14, -24000)     // drop: builds downward velocity
-            + shock(0.58, 0.18, 26000)       // drive: brake, then reverse upward
-            + shock(1.42, 0.16, -12000)      // stop at the top
+        // Signs follow the sensor convention: positive `vertical` acceleration
+        // projects onto downward (eccentric) motion, so the drop is positive
+        // here and the drive is negative.
+        return shock(0.00, 0.14, 16000)      // drop: builds downward velocity
+            + shock(0.58, 0.18, -20000)      // drive: brake, then reverse upward
+            + shock(1.42, 0.16, 7500)       // stop at the top
     }
 
     /// One (X, Y, Z) sample in LSB for a given time, in device-fixed axes: only

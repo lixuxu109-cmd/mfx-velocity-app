@@ -45,12 +45,22 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var isCapturingRep = false
     /// Why the most recent movement was thrown away (diagnostic hint).
     @Published public private(set) var lastDiscardMessage: String?
+    /// Where the automatic CSV archive is written. Defaults to
+    /// `<Documents>/sessions`; tests point it at a temporary directory.
+    public var archiveBaseDirectory: URL = MFXSessionArchive.appDocumentsDirectory
+    /// Most recent auto-archived session file (nil before the first rep).
+    @Published public private(set) var lastArchiveURL: URL?
+    /// Set when the auto-archive could not be written.
+    @Published public private(set) var archiveError: String?
 
     // MARK: Private state
 
     private var playback: MFXDemoPlayback?
     private var timeOrigin: TimeInterval?
     private var originDate = Date()
+    /// Wall-clock start of the current session; names the archive file.
+    private var sessionStartedAt = Date()
+    private var backgroundObservers: [NSObjectProtocol] = []
 
     /// Time source for incoming frames. Defaults to the wall clock; replay
     /// tools and tests substitute a deterministic clock so a capture can be
@@ -67,10 +77,33 @@ public final class MFXSessionRecorder: ObservableObject {
         bleClient.onFrame = { [weak self] uuid, data in
             self?.ingest(uuid: uuid, data: data)
         }
+        observeAppLifecycle()
     }
 
     deinit {
         playback?.stop()
+        for observer in backgroundObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// Archive the session when the app leaves the foreground, so a session is
+    /// already on disk even if iOS kills the process later.
+    private func observeAppLifecycle() {
+        let names = [
+            Notification.Name("UIApplicationDidEnterBackgroundNotification"),
+            Notification.Name("UIApplicationWillTerminateNotification")
+        ]
+        for name in names {
+            let observer = NotificationCenter.default.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.archiveSession()
+            }
+            backgroundObservers.append(observer)
+        }
     }
 
     // MARK: - Frame ingestion
@@ -89,6 +122,7 @@ public final class MFXSessionRecorder: ObservableObject {
         if timeOrigin == nil {
             timeOrigin = now
             originDate = Date()
+            sessionStartedAt = originDate
         }
         let relative = now - (timeOrigin ?? now)
 
@@ -117,13 +151,32 @@ public final class MFXSessionRecorder: ObservableObject {
             peakVelocity: record.peakVelocity,
             meanVelocity: record.meanVelocity,
             distance: record.distance,
-            duration: record.duration
+            duration: record.duration,
+            waveform: record.waveform,
+            descentDriveCycles: record.descentDriveCycles
         )
         reps.append(summary)
         lastDiscardMessage = nil
         peakVelocity = max(peakVelocity, record.peakVelocity)
         liveDisplacement = record.distance
         liveVelocity = 0
+        archiveSession()
+    }
+
+    /// Write the current session to `<Documents>/sessions/` (no-op before the
+    /// first rep). Runs after every rep and when the app goes to background.
+    public func archiveSession() {
+        guard !reps.isEmpty else { return }
+        do {
+            lastArchiveURL = try MFXSessionArchive.save(
+                reps,
+                startedAt: sessionStartedAt,
+                in: archiveBaseDirectory
+            )
+            archiveError = nil
+        } catch {
+            archiveError = error.localizedDescription
+        }
     }
 
     // MARK: - Demo playback
@@ -163,6 +216,9 @@ public final class MFXSessionRecorder: ObservableObject {
         recentVelocities.removeAll()
         timeOrigin = nil
         originDate = Date()
+        sessionStartedAt = originDate
+        lastArchiveURL = nil
+        archiveError = nil
         isCalibrated = false
         isArmed = false
         isCapturingRep = false
@@ -174,18 +230,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Columns: rep, timestamp, peak_velocity_mps, mean_velocity_mps,
     /// distance_m, duration_s.
     public func exportCSV(to directory: URL) throws -> URL {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-
-        var lines = ["rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s"]
-        for rep in reps {
-            lines.append(
-                "\(rep.index),\(formatter.string(from: rep.startTime)),"
-                + "\(rep.peakVelocity),\(rep.meanVelocity),\(rep.distance),\(rep.duration)"
-            )
-        }
-
-        let data = Data(lines.joined(separator: "\n").utf8)
+        let data = Data(MFXSessionArchive.csvText(for: reps).utf8)
         let fileURL = directory.appendingPathComponent(
             "mfx_session_\(Int(Date().timeIntervalSince1970)).csv"
         )

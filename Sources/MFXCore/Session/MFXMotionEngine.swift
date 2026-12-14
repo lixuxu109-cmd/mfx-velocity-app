@@ -1,5 +1,23 @@
 import Foundation
 
+/// One sample of a rep's waveform, kept for the post-session review screen.
+public struct MFXRepSample: Equatable, Sendable, Identifiable {
+    public let id: Int
+    /// Seconds since the start of the detection window (first sample = 0).
+    public let timeOffset: TimeInterval
+    /// Bar velocity in m/s (signed: + concentric).
+    public let velocity: Double
+    /// Linear acceleration in m/s².
+    public let acceleration: Double
+
+    public init(id: Int, timeOffset: TimeInterval, velocity: Double, acceleration: Double) {
+        self.id = id
+        self.timeOffset = timeOffset
+        self.velocity = velocity
+        self.acceleration = acceleration
+    }
+}
+
 /// One completed rep, as measured by `MFXMotionEngine`.
 ///
 /// Times are relative to the engine's time base (the caller feeds sample
@@ -19,6 +37,12 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     public let peakVelocity: Double
     /// Packets that contributed to the rep window.
     public let sampleCount: Int
+    /// Velocity/acceleration trace of the rep (oldest first), for the review UI.
+    public let waveform: [MFXRepSample]
+    /// Descent→drive cycles found inside the window. 1 = a single rep;
+    /// 2 or more would have been discarded as merged, so a kept rep should be 1
+    /// (0 when the movement never crossed the velocity gate).
+    public let descentDriveCycles: Int
 
     public var id: Int { index }
     public var duration: TimeInterval { max(0, endTime - startTime) }
@@ -30,7 +54,9 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         meanVelocity: Double,
         distance: Double,
         peakVelocity: Double,
-        sampleCount: Int
+        sampleCount: Int,
+        waveform: [MFXRepSample] = [],
+        descentDriveCycles: Int = 1
     ) {
         self.index = index
         self.startTime = startTime
@@ -39,6 +65,8 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         self.distance = distance
         self.peakVelocity = peakVelocity
         self.sampleCount = sampleCount
+        self.waveform = waveform
+        self.descentDriveCycles = descentDriveCycles
     }
 }
 
@@ -418,6 +446,19 @@ public final class MFXMotionEngine {
         }
         let rangeOfMotion = highest - lowest
 
+        // Keep the trace for the review screen: sample times relative to the
+        // trigger, velocity as integrated (already ZUPT-decayed), acceleration
+        // converted from LSB to m/s².
+        let accelerationScale = sensitivity * Self.gravityToMetresPerSecondSquared
+        let waveform = buffer.enumerated().map { offset, sample in
+            MFXRepSample(
+                id: offset,
+                timeOffset: sample.t - repWindowStart,
+                velocity: sample.v,
+                acceleration: sample.a * accelerationScale
+            )
+        }
+
         repCount += 1
         if let currentGravity = gravity {
             restDirection = currentGravity
@@ -432,7 +473,9 @@ public final class MFXMotionEngine {
             meanVelocity: meanVelocity,
             distance: rangeOfMotion,
             peakVelocity: peak,
-            sampleCount: count
+            sampleCount: count,
+            waveform: waveform,
+            descentDriveCycles: mergeCycles
         )
         onRep?(record)
     }

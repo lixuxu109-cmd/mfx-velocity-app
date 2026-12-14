@@ -16,6 +16,8 @@ struct SessionView: View {
     @State private var exportedURL: URL?
     @State private var isSharing = false
     @State private var errorMessage: String?
+    /// Rep opened from the ledger → wave-form review sheet.
+    @State private var selectedRep: RepSummary?
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -75,6 +77,18 @@ struct SessionView: View {
                 ShareSheet(items: [url])
             }
         }
+        .sheet(item: $selectedRep) { rep in
+            RepDetailSheet(rep: rep)
+        }
+        .onChange(of: session.reps.count) { _, count in
+            // Screenshot hook: open the newest rep's trace once a second rep
+            // has landed, so the review sheet can be captured headlessly.
+            guard ProcessInfo.processInfo.arguments.contains("-mfx-show-rep-detail"),
+                  count >= 2, selectedRep == nil,
+                  let newest = session.reps.last
+            else { return }
+            selectedRep = newest
+        }
         .alert("导出失败", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -95,6 +109,7 @@ struct SessionView: View {
             zoneDistribution
             marginNote
             exportStamp
+            archiveNote
             footnote
         }
         .padding(.bottom, 104) // clears the floating tab bar
@@ -175,8 +190,19 @@ struct SessionView: View {
             }
 
             ForEach(reps) { rep in
-                ledgerRow(rep)
+                Button {
+                    selectedRep = rep
+                } label: {
+                    ledgerRow(rep)
+                }
+                .buttonStyle(.plain)
             }
+
+            Text("点任一组查看速度曲线与循环次数")
+                .font(Typeface.paperChinese(9))
+                .foregroundStyle(Paper.dim2)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 6)
         }
         .padding(.horizontal, 24)
         .padding(.top, 16)
@@ -338,8 +364,27 @@ struct SessionView: View {
         .padding(.top, 20)
     }
 
+    /// Live status of the automatic archive: every rep is written to
+    /// Documents/sessions, so a session survives the app being killed.
+    private var archiveNote: some View {
+        Group {
+            if let url = session.lastArchiveURL {
+                Text("已自动存档 · \(url.lastPathComponent)")
+            } else if let error = session.archiveError {
+                Text("自动存档失败：\(error)")
+            } else {
+                Text("完成第一组后会自动存档到 App 文稿")
+            }
+        }
+        .font(Typeface.paperChinese(9))
+        .foregroundStyle(session.archiveError == nil ? Paper.dim2 : Paper.red)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, 24)
+        .padding(.top, 8)
+    }
+
     private var footnote: some View {
-        Text("记录来自 MFX 传感器；CSV 导出后可继续在表格软件中做周/月对比。")
+        Text("记录来自 MFX 传感器；每完成一组都会自动写入 App 文稿（sessions/），CSV 导出后可继续在表格软件中做周/月对比。")
             .font(Typeface.paperChinese(10))
             .foregroundStyle(Paper.dim2)
             .padding(.horizontal, 24)

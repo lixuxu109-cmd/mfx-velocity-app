@@ -51,6 +51,8 @@ final class MFXMotionEngineTests: XCTestCase {
                            "rep \(index + 1) mean concentric velocity")
             XCTAssertGreaterThan(record.duration, 0.5)
             XCTAssertGreaterThan(record.sampleCount, 10)
+            XCTAssertGreaterThan(record.waveform.count, 10)
+            XCTAssertEqual(record.descentDriveCycles, 1)
         }
     }
 
@@ -115,6 +117,37 @@ final class MFXMotionEngineTests: XCTestCase {
         XCTAssertLessThan(rep.distance, 1.2)
         XCTAssertGreaterThan(rep.meanVelocity, 0.05)
         XCTAssertGreaterThan(rep.peakVelocity, rep.meanVelocity)
+    }
+
+    func testRepKeepsTraceAndCycleCount() {
+        let engine = MFXMotionEngine()
+        var records: [MFXRepRecord] = []
+        engine.onRep = { records.append($0) }
+
+        for sample in squatPackets(cycles: 1) {
+            engine.ingest(sample.packet, at: sample.time)
+        }
+
+        guard let rep = records.first else {
+            XCTFail("no rep produced")
+            return
+        }
+        XCTAssertGreaterThanOrEqual(rep.waveform.count, 12)
+        XCTAssertEqual(rep.waveform.first?.timeOffset ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(rep.waveform.first?.velocity ?? -1, 0, accuracy: 0.0001)
+
+        // Trace is chronological and its peak is the rep's peak velocity.
+        let times = rep.waveform.map(\.timeOffset)
+        XCTAssertEqual(times, times.sorted())
+        let tracePeak = rep.waveform.map(\.velocity).max() ?? 0
+        XCTAssertEqual(tracePeak, rep.peakVelocity, accuracy: 0.0001)
+
+        // A single squat = one descent→drive cycle.
+        XCTAssertEqual(rep.descentDriveCycles, 1)
+        // Acceleration is stored in m/s²: a squat's turnaround is well under 3 g.
+        let maxAcceleration = rep.waveform.map { abs($0.acceleration) }.max() ?? 0
+        XCTAssertGreaterThan(maxAcceleration, 0.1)
+        XCTAssertLessThan(maxAcceleration, 30)
     }
 
     func testTwoSyntheticRepsAreCountedSeparately() {

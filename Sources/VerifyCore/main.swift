@@ -208,6 +208,59 @@ runBlock("recorder-reset", {
     assert(!r.isCalibrated, "recorder-reset", "calibration")
 })
 
+runBlock("rep-trace", {
+    let engine = MFXMotionEngine()
+    var records: [MFXRepRecord] = []
+    engine.onRep = { records.append($0) }
+    let step = 1.0 / 25.0
+    var t = 0.0
+    var counter: UInt16 = 0
+    while t < MFXDemoPlayback.cycle + 1.0 {
+        let sample = MFXDemoPlayback.sample(at: t)
+        counter &+= 1
+        engine.ingest(MFXProtocol.AccelerometerPacket(
+            counter: counter, x: sample.x, y: sample.y, z: sample.z
+        ), at: t)
+        t += step
+    }
+    guard let rep = records.first else {
+        assert(false, "rep-trace", "no-rep")
+        return
+    }
+    assert(rep.waveform.count >= 12, "rep-trace", "samples")
+    assert(ne(rep.waveform.first?.timeOffset ?? -1, 0, 0.0001), "rep-trace", "starts-at-zero")
+    let times = rep.waveform.map(\.timeOffset)
+    assert(times == times.sorted(), "rep-trace", "chronological")
+    assert(ne(rep.waveform.map(\.velocity).max() ?? 0, rep.peakVelocity, 0.0001), "rep-trace", "peak")
+    assert(rep.descentDriveCycles == 1, "rep-trace", "cycles")
+    assert((rep.waveform.map { abs($0.acceleration) }.max() ?? 0) < 30, "rep-trace", "accel-scale")
+})
+
+runBlock("recorder-archive", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mfx-verify-archive-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    do {
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    } catch {
+        assert(false, "recorder-archive", "mkdir \(error)")
+        return
+    }
+    r.archiveBaseDirectory = base
+    feedDemo(MFXDemoPlayback.cycle + 2.0, into: r)
+
+    guard let url = r.lastArchiveURL else {
+        assert(false, "recorder-archive", "no-url")
+        return
+    }
+    assert(url.path.contains("sessions/"), "recorder-archive", "directory")
+    let rows = (try? String(contentsOf: url, encoding: .utf8).split(separator: "\n")) ?? []
+    assert(rows.count == r.reps.count + 1, "recorder-archive", "rows")
+    assert(rows.first.map(String.init) == MFXSessionArchive.csvHeader, "recorder-archive", "header")
+})
+
 runBlock("recorder-csv", {
     let r = makeRecorder()
     useDeterministicClock(r)

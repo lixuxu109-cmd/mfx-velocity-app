@@ -9,6 +9,8 @@ final class MFXSessionRecorderTests: XCTestCase {
     private var recorder: MFXSessionRecorder!
     /// Deterministic frame clock, advanced by the feed helpers.
     private var fakeTime: TimeInterval = 0
+    /// Archive target for this test (never the app's real Documents folder).
+    private var archiveBase: URL!
 
     override func setUp() {
         super.setUp()
@@ -16,12 +18,18 @@ final class MFXSessionRecorderTests: XCTestCase {
         recorder = MFXSessionRecorder(bleClient: bleClient)
         fakeTime = 0
         recorder.clock = { [weak self] in self?.fakeTime ?? 0 }
+        archiveBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-recorder-archive-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: archiveBase, withIntermediateDirectories: true)
+        recorder.archiveBaseDirectory = archiveBase
     }
 
     override func tearDown() {
         recorder.stopSimulation()
+        if let archiveBase { try? FileManager.default.removeItem(at: archiveBase) }
         recorder = nil
         bleClient = nil
+        archiveBase = nil
         super.tearDown()
     }
 
@@ -127,6 +135,32 @@ final class MFXSessionRecorderTests: XCTestCase {
         feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
         XCTAssertGreaterThan(recorder.peakVelocity, 0)
         XCTAssertEqual(recorder.reps.count, 1)
+    }
+
+    // MARK: - Auto archive
+
+    func testRepAutoArchivesSessionCSV() throws {
+        XCTAssertNil(recorder.lastArchiveURL)
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+
+        let url = try XCTUnwrap(recorder.lastArchiveURL, "a rep should archive the session")
+        XCTAssertNil(recorder.archiveError)
+        XCTAssertTrue(url.path.contains("sessions/"))
+        let lines = try String(contentsOf: url, encoding: .utf8)
+            .split(separator: "\n")
+        XCTAssertEqual(lines.count, recorder.reps.count + 1)
+        XCTAssertEqual(lines.first, Substring(MFXSessionArchive.csvHeader))
+    }
+
+    func testArchiveKeepsOneFileForTheSession() throws {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        let first = try XCTUnwrap(recorder.lastArchiveURL)
+        feedDemo(seconds: MFXDemoPlayback.cycle * 2)
+
+        let second = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertEqual(first, second, "the session keeps one file as reps accumulate")
+        let rows = try String(contentsOf: second, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(rows.count, recorder.reps.count + 1)
     }
 
     // MARK: - CSV
