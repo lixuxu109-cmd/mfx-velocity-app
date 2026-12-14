@@ -228,7 +228,7 @@ struct TrainingView: View {
                 .foregroundStyle(Instrument.dim2)
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(String(format: "%.2f", abs(session.liveVelocity)))
+                Text(String(format: "%.3f", abs(session.liveVelocity)))
                     .font(Typeface.instrumentNumber(100))
                     .monospacedDigit()
                     .foregroundStyle(session.liveVelocity < -0.02 ? Instrument.ecc : Instrument.accent)
@@ -266,7 +266,7 @@ struct TrainingView: View {
 
     private var statStrip: some View {
         HStack(spacing: 0) {
-            statCell("峰值", String(format: "%.2f", session.peakVelocity), unit: "m/s")
+            statCell("峰值", String(format: "%.3f", session.peakVelocity), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
             statCell("均值", String(format: "%.2f", sessionMeanVelocity), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
@@ -309,7 +309,7 @@ struct TrainingView: View {
                     .tracking(0.8)
                     .foregroundStyle(Instrument.dim2)
                 Spacer()
-                Text(String(format: "%.2f", abs(session.liveDisplacement)))
+                Text(String(format: "%.3f", abs(session.liveDisplacement)))
                     .font(Typeface.instrumentMono(16))
                     .foregroundStyle(Instrument.ink)
                 Text("m")
@@ -428,10 +428,10 @@ struct TrainingView: View {
                 .frame(width: 24, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(format: "%.2f · %.2f m/s", rep.peakVelocity, rep.meanVelocity))
+                Text(String(format: "%.3f · %.3f m/s", rep.peakVelocity, rep.meanVelocity))
                     .font(Typeface.instrumentMono(13, weight: .medium))
                     .foregroundStyle(Instrument.ink)
-                Text(String(format: "幅度 %.2f m · %.2f s", rep.distance, rep.duration))
+                Text(String(format: "幅度 %.3f m · %.2f s", rep.distance, rep.duration))
                     .font(Typeface.instrumentMono(10, weight: .regular))
                     .foregroundStyle(Instrument.dim2)
             }

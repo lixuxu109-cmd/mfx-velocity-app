@@ -90,14 +90,14 @@ struct RepDetailSheet: View {
     private var stats: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                statCell(String(format: "%.2f", rep.peakVelocity), "峰值 m/s")
+                statCell(String(format: "%.3f", rep.peakVelocity), "峰值 m/s")
                 verticalRule
-                statCell(String(format: "%.2f", rep.meanVelocity), "均值 m/s")
+                statCell(String(format: "%.3f", rep.meanVelocity), "均值 m/s")
             }
             HStack(spacing: 0) {
-                statCell(String(format: "%.2f", rep.distance), "幅度 m")
+                statCell(String(format: "%.3f", rep.distance), "幅度 m")
                 verticalRule
-                statCell(String(format: "%.2f", rep.duration), "时长 s")
+                statCell(String(format: "%.3f", rep.duration), "时长 s")
             }
         }
         .padding(.top, 6)

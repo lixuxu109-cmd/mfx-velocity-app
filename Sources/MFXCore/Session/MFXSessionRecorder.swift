@@ -48,6 +48,10 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Where the automatic CSV archive is written. Defaults to
     /// `<Documents>/sessions`; tests point it at a temporary directory.
     public var archiveBaseDirectory: URL = MFXSessionArchive.appDocumentsDirectory
+    /// Per-unit travel calibration (scale applied to velocity and displacement).
+    @Published public private(set) var calibration: MFXCalibration
+    /// Where the per-device calibration is stored (tests inject a scratch store).
+    public var calibrationDefaults: UserDefaults = .standard
     /// Most recent auto-archived session file (nil before the first rep).
     @Published public private(set) var lastArchiveURL: URL?
     /// Set when the auto-archive could not be written.
@@ -56,6 +60,8 @@ public final class MFXSessionRecorder: ObservableObject {
     // MARK: Private state
 
     private var playback: MFXDemoPlayback?
+    /// Device whose calibration is currently loaded.
+    private var calibrationDevice: String?
     private var timeOrigin: TimeInterval?
     private var originDate = Date()
     /// Wall-clock start of the current session; names the archive file.
@@ -70,6 +76,9 @@ public final class MFXSessionRecorder: ObservableObject {
     public init(bleClient: MFXBLEClient) {
         self.bleClient = bleClient
         self.engine = MFXMotionEngine()
+        self.calibration = MFXCalibrationStore.load(device: nil, defaults: .standard)
+        engine.scale = calibration.scale
+        engine.scale = calibration.scale
         engine.onRep = { [weak self] record in self?.handleRep(record) }
         engine.onDiscard = { [weak self] reason in
             self?.lastDiscardMessage = reason.message
@@ -116,6 +125,10 @@ public final class MFXSessionRecorder: ObservableObject {
 
     private func ingest(uuid: String, data: Data) {
         guard MFXProtocol.isAccelerometer(uuid) else { return }
+        loadCalibrationIfNeeded()
+        // Detection runs on the packet-level sample: the 3 samples a packet
+        // carries are averaged here (66–100 Hz integration inside the engine
+        // must not change when a rep triggers — that is validated behaviour).
         guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
 
         let now = clock()
@@ -180,6 +193,110 @@ public final class MFXSessionRecorder: ObservableObject {
         } catch {
             archiveError = error.localizedDescription
         }
+    }
+
+    // MARK: - Calibration
+
+    /// Median travel of the current session — the reference number a tape
+    /// measurement is compared against.
+    public var medianDistance: Double? {
+        let values = reps.map(\.distance).sorted()
+        guard !values.isEmpty else { return nil }
+        return values[values.count / 2]
+    }
+
+    /// Reload when the connected device changes (one calibration per unit).
+    private func loadCalibrationIfNeeded() {
+        let device = bleClient.lastConnectedDeviceName
+        guard device != calibrationDevice else { return }
+        calibrationDevice = device
+        calibration = MFXCalibrationStore.load(device: device, defaults: calibrationDefaults)
+        engine.scale = calibration.scale
+    }
+
+    /// Calibrate the travel scale against a tape-measured distance.
+    ///
+    /// `measured` defaults to the session's median travel. The factor is
+    /// persisted per device, applied immediately to the engine **and** to the
+    /// reps already recorded in this session, so the ledger and the next rep
+    /// are on the calibrated scale.
+    @discardableResult
+    public func calibrate(trueDistance: Double, measured: Double? = nil) -> MFXCalibration? {
+        loadCalibrationIfNeeded()
+        guard trueDistance > 0 else { return nil }
+        guard let measured = measured ?? medianDistance, measured > 0.001 else { return nil }
+
+        let factor = trueDistance / measured
+        let oldScale = engine.scale > 0 ? engine.scale : 1
+        let correction = factor / oldScale
+
+        // Rescale what the session already recorded.
+        reps = reps.map { rep in
+            RepSummary(
+                index: rep.index,
+                startTime: rep.startTime,
+                endTime: rep.endTime,
+                peakVelocity: rep.peakVelocity * correction,
+                meanVelocity: rep.meanVelocity * correction,
+                distance: rep.distance * correction,
+                duration: rep.duration,
+                waveform: rep.waveform.map {
+                    MFXRepSample(
+                        id: $0.id,
+                        timeOffset: $0.timeOffset,
+                        velocity: $0.velocity * correction,
+                        acceleration: $0.acceleration * correction
+                    )
+                },
+                descentDriveCycles: rep.descentDriveCycles
+            )
+        }
+        peakVelocity *= correction
+        liveDisplacement *= correction
+
+        engine.scale = factor
+        calibration = MFXCalibration(
+            scale: factor,
+            trueDistance: trueDistance,
+            measuredDistance: measured,
+            calibratedAt: Date(),
+            sampleCount: reps.count
+        )
+        MFXCalibrationStore.save(calibration, device: calibrationDevice, defaults: calibrationDefaults)
+        archiveSession()
+        return calibration
+    }
+
+    /// Back to the as-measured scale.
+    public func resetCalibration() {
+        loadCalibrationIfNeeded()
+        let oldScale = engine.scale > 0 ? engine.scale : 1
+        let correction = 1 / oldScale
+        reps = reps.map { rep in
+            RepSummary(
+                index: rep.index,
+                startTime: rep.startTime,
+                endTime: rep.endTime,
+                peakVelocity: rep.peakVelocity * correction,
+                meanVelocity: rep.meanVelocity * correction,
+                distance: rep.distance * correction,
+                duration: rep.duration,
+                waveform: rep.waveform.map {
+                    MFXRepSample(
+                        id: $0.id,
+                        timeOffset: $0.timeOffset,
+                        velocity: $0.velocity * correction,
+                        acceleration: $0.acceleration * correction
+                    )
+                },
+                descentDriveCycles: rep.descentDriveCycles
+            )
+        }
+        peakVelocity *= correction
+
+        engine.scale = 1
+        calibration = MFXCalibration()
+        MFXCalibrationStore.reset(device: calibrationDevice, defaults: calibrationDefaults)
     }
 
     // MARK: - Demo playback

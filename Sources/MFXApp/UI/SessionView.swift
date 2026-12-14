@@ -18,6 +18,7 @@ struct SessionView: View {
     @State private var errorMessage: String?
     /// Rep opened from the ledger → wave-form review sheet.
     @State private var selectedRep: RepSummary?
+    @State private var showCalibration = false
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -80,6 +81,9 @@ struct SessionView: View {
         .sheet(item: $selectedRep) { rep in
             RepDetailSheet(rep: rep)
         }
+        .sheet(isPresented: $showCalibration) {
+            CalibrationSheet(session: session)
+        }
         .onChange(of: session.reps.count) { _, count in
             // Screenshot hook: open the newest rep's trace once a second rep
             // has landed, so the review sheet can be captured headlessly.
@@ -109,6 +113,7 @@ struct SessionView: View {
             zoneDistribution
             marginNote
             exportStamp
+            calibrationStamp
             archiveNote
             footnote
         }
@@ -145,9 +150,9 @@ struct SessionView: View {
         HStack(spacing: 0) {
             totalCell(String(format: "%02d", reps.count), "组数")
             verticalRule
-            totalCell(String(format: "%.2f", peakOfSession), "最高峰值 m/s")
+            totalCell(String(format: "%.3f", peakOfSession), "最高峰值 m/s")
             verticalRule
-            totalCell(String(format: "%.1f", totalRangeOfMotion), "总幅度 m")
+            totalCell(String(format: "%.3f", totalRangeOfMotion), "总幅度 m")
         }
         .overlay(alignment: .bottom) {
             Rectangle().fill(Paper.line).frame(height: 1)
@@ -229,17 +234,17 @@ struct SessionView: View {
                 .foregroundStyle(Paper.red)
                 .frame(width: 26, alignment: .center)
 
-            Text(String(format: "%.2f", rep.peakVelocity))
+            Text(String(format: "%.3f", rep.peakVelocity))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
-            Text(String(format: "%.2f", rep.meanVelocity))
+            Text(String(format: "%.3f", rep.meanVelocity))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(width: 62, alignment: .trailing)
 
-            Text(String(format: "%.2f", rep.distance))
+            Text(String(format: "%.3f", rep.distance))
                 .font(Typeface.paperNumber(12))
                 .foregroundStyle(Paper.dim)
                 .frame(width: 56, alignment: .trailing)
@@ -362,6 +367,27 @@ struct SessionView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 24)
         .padding(.top, 20)
+    }
+
+    /// Opens the tape-measure travel calibration.
+    private var calibrationStamp: some View {
+        Button {
+            showCalibration = true
+        } label: {
+            HStack(spacing: 6) {
+                Text(session.calibration.isCalibrated
+                     ? String(format: "行程标定 ×%.4f", session.calibration.scale)
+                     : "行程标定（未标定）")
+                Spacer()
+                Text("卷尺 →")
+                    .foregroundStyle(Paper.red)
+            }
+            .font(Typeface.paperChinese(10))
+            .foregroundStyle(Paper.dim)
+            .padding(.horizontal, 24)
+            .padding(.top, 10)
+        }
+        .buttonStyle(.plain)
     }
 
     /// Live status of the automatic archive: every rep is written to

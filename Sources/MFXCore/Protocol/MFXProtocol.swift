@@ -52,6 +52,9 @@ public enum MFXProtocol {
     /// Byte length of one accelerometer / gyroscope packet.
     public static let packetLength = 20
 
+    /// Accelerometer samples carried by one packet.
+    public static let samplesPerPacket = 3
+
     // MARK: - UUID matching
 
     public static func normalized(_ uuid: String) -> String {
@@ -107,6 +110,31 @@ public enum MFXProtocol {
 
         /// The three axis values as an array, in the order the engine expects.
         public var axes: [Double] { [x, y, z] }
+    }
+
+    /// Decode a 20-byte accelerometer packet into the **three individual
+    /// samples** it carries (oldest first). Averaging them (what the app used
+    /// to do) throws away two thirds of the information: the sensor samples at
+    /// roughly 66–100 Hz, so the motion engine integrates at that rate instead
+    /// of the 22–33 Hz packet rate.
+    public static func decodeAccelerometerSamples(_ data: Data) -> [AccelerometerPacket] {
+        guard data.count >= packetLength else { return [] }
+        let bytes = [UInt8](data.prefix(packetLength))
+        let counter = UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)
+        return (0..<3).map { group in
+            func value(_ axis: Int) -> Double {
+                let offset = 2 + group * 6 + axis * 2
+                let raw = Int16(bitPattern: UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8))
+                return Double(raw)
+            }
+            return AccelerometerPacket(
+                counter: counter,
+                x: value(0),
+                y: value(1),
+                z: value(2),
+                sampleCount: 1
+            )
+        }
     }
 
     /// Decode a 20-byte accelerometer packet. Returns nil for short or

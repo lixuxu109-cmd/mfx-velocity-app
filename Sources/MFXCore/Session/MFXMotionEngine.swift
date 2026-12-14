@@ -80,6 +80,9 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
     /// Two or more descent→drive cycles inside one detection window: two reps
     /// merged because the rest between them was shorter than the settle gate.
     case mergedCycles(Int)
+    /// The detected movement was too small to be a rep (sensor handling, a
+    /// nudge, or a twitch): less travel / lower peak than the acceptance gate.
+    case tooSmall(distance: Double, peak: Double)
 
     public var message: String {
         switch self {
@@ -89,6 +92,8 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
             return "样本过少（\(count) 包），按噪声丢弃"
         case .mergedCycles(let cycles):
             return "记录内含 \(cycles) 次下降→上升，判为两次动作被合并，丢弃"
+        case .tooSmall(let distance, let peak):
+            return String(format: "幅度 %.3f m / 峰值 %.2f m/s 低于动作门限，按碰撞丢弃", distance, peak)
         }
     }
 }
@@ -136,22 +141,39 @@ public final class MFXMotionEngine {
     /// residual survive the settle window and integrate into a phantom
     /// displacement (0.2–0.4 m), which also dilutes the mean velocity.
     public var hardZeroQuietTime: Double = 0.25
-    /// Packets of gravity learning before reps can trigger.
-    public var calibrationPackets = 30
+    /// Gravity learning duration before reps can trigger, in seconds. Time
+    /// based (not a sample count) so the warm-up is identical at 22 Hz and at
+    /// 100 Hz — a sample count would end 3× earlier once the app feeds all
+    /// three samples a packet carries, and a handling bump would trigger.
+    public var calibrationDuration: Double = 1.2
     /// Quiet time required before a movement can trigger, seconds.
     public var armingQuietTime: Double = 0.6
     /// Quiet time that closes a rep, seconds.
     public var settleQuietTime: Double = 0.8
-    /// Single-pole smoothing of the linear acceleration.
-    public var smoothingAlpha: Double = 0.35
+    /// Single-pole smoothing time constant of the linear acceleration, in
+    /// seconds (0.35 per-sample at 25 Hz). Expressed as a time constant so the
+    /// response does not change when the sample rate does — the app feeds
+    /// 66–100 Hz, where a fixed per-sample alpha would filter 3× faster.
+    public var smoothingTimeConstant: Double = 0.0926
     /// Longer detections are discarded as non-rep movement, seconds.
     public var maximumRepDuration: Double = 6.0
     /// Descent→drive velocity that counts as a rep cycle, m/s.
     public var mergeVelocityGate: Double = 0.3
     /// Fewest packets a rep may contain.
     public var minimumRepSamples = 12
+    /// Smallest travel (metres) that counts as a rep. A handling bump can
+    /// clear the trigger threshold but only produces a few centimetres; the
+    /// gate drops it after settlement instead of loosening the trigger.
+    public var minimumDistance: Double = 0.08
+    /// Smallest peak concentric velocity (m/s) that counts as a rep.
+    public var minimumPeakVelocity: Double = 0.12
     /// Resting |g| range that makes a unit calibration plausible, in LSB.
     public var plausibleGravityRange: ClosedRange<Double> = 3000...20000
+    /// Gain applied to every published velocity / displacement / position.
+    /// 1.0 = as-measured; a tape-measured travel calibration sets it to
+    /// `trueDistance / measuredDistance`, which also corrects velocity (a
+    /// scale error in the accelerometer scales the integral, not the timing).
+    public var scale: Double = 1.0
 
     // MARK: Output
 
@@ -179,12 +201,14 @@ public final class MFXMotionEngine {
     private var gravity: [Double]?
     private var restDirection: [Double]?
     private var lastSampleTime: TimeInterval = 0
-    private var calibrationSamples = 0
+    private var calibrationSeconds: Double = 0
     private var quietSeconds: Double = 0
     private var smoothedAcceleration: Double = 0
     private var driftBaseline: Double = 0
     private var integratedVelocity: Double = 0
     private var integratedPosition: Double = 0
+    /// Acceleration of the previous sample, for trapezoidal integration.
+    private var previousLinear: Double = 0
     /// Continuous quiet time inside the rep (drives the hard zero-velocity update).
     private var stillSeconds: Double = 0
     private var repPhase = 0
@@ -222,8 +246,8 @@ public final class MFXMotionEngine {
         }
         guard var currentGravity = gravity else { return }
 
-        // Calibration: learn the gravity vector from the first packets.
-        if calibrationSamples < calibrationPackets {
+        // Calibration: learn the gravity vector for the first second or so.
+        if calibrationSeconds < calibrationDuration {
             for i in 0..<3 {
                 currentGravity[i] += (channels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
             }
@@ -232,8 +256,8 @@ public final class MFXMotionEngine {
             if restingMagnitudes.count > Self.restingMagnitudeSamples {
                 restingMagnitudes.removeFirst()
             }
-            calibrationSamples += 1
-            if calibrationSamples == calibrationPackets {
+            calibrationSeconds += dt
+            if calibrationSeconds >= calibrationDuration {
                 restDirection = currentGravity
                 isCalibrated = true
             }
@@ -262,8 +286,10 @@ public final class MFXMotionEngine {
         let drift = driftBaseline + (dt / highPassTimeConstant) * (linear - driftBaseline)
         driftBaseline = drift
         linear -= drift
+        let smoothingAlpha = 1 - exp(-dt / smoothingTimeConstant)
         linear = smoothedAcceleration + smoothingAlpha * (linear - smoothedAcceleration)
         smoothedAcceleration = linear
+
 
         switch repPhase {
         case 0:
@@ -303,6 +329,7 @@ public final class MFXMotionEngine {
             driftBaseline = 0
             integratedVelocity = 0
             integratedPosition = 0
+            previousLinear = linear
             repBuffer = [(t: repWindowStart, a: 0, v: 0), (t: time, a: linear, v: 0)]
             isArmed = false
             isCapturingRep = true
@@ -328,9 +355,14 @@ public final class MFXMotionEngine {
     }
 
     private func handleMoving(linear: Double, at time: TimeInterval, dt: Double) {
-        // Integrate: LSB × (mg/LSB) × 9.81e-3 → m/s.
-        integratedVelocity += linear * dt * sensitivity * Self.gravityToMetresPerSecondSquared
-        integratedPosition += integratedVelocity * dt
+        // Trapezoidal integration: the mean of the two endpoint accelerations
+        // for velocity, then the mean of the two endpoint velocities for
+        // position. Rectangle integration is first-order; at 66–100 Hz this
+        // cuts the integration error by roughly another order of magnitude.
+        let velocityBefore = integratedVelocity
+        let accelerationScale = sensitivity * Self.gravityToMetresPerSecondSquared
+        integratedVelocity += 0.5 * (previousLinear + linear) * dt * accelerationScale
+        previousLinear = linear
 
         if abs(linear) <= quietThreshold {
             // Zero-velocity update while the bar sits still: decay first, then
@@ -347,9 +379,11 @@ public final class MFXMotionEngine {
             repQuietSeconds = 0
         }
 
+        integratedPosition += 0.5 * (velocityBefore + integratedVelocity) * dt
+
         repBuffer.append((t: time, a: linear, v: integratedVelocity))
-        velocity = integratedVelocity
-        displacement = integratedPosition
+        velocity = integratedVelocity * scale
+        displacement = integratedPosition * scale
 
         if repQuietSeconds > settleQuietTime {
             finishRep(at: time)
@@ -471,7 +505,8 @@ public final class MFXMotionEngine {
             velocitySamples += 1
             peak = max(peak, velocities[index])
         }
-        let meanVelocity = velocitySamples > 0 ? velocitySum / Double(velocitySamples) : 0
+        peak *= scale
+        let meanVelocity = (velocitySamples > 0 ? velocitySum / Double(velocitySamples) : 0) * scale
 
         var lowest = 0.0
         var highest = 0.0
@@ -479,7 +514,7 @@ public final class MFXMotionEngine {
             lowest = min(lowest, value)
             highest = max(highest, value)
         }
-        let rangeOfMotion = highest - lowest
+        let rangeOfMotion = (highest - lowest) * scale
 
         // Keep the trace for the review screen: sample times relative to the
         // trigger, velocity as integrated (already ZUPT-decayed), acceleration
@@ -489,9 +524,15 @@ public final class MFXMotionEngine {
             MFXRepSample(
                 id: offset,
                 timeOffset: sample.t - repWindowStart,
-                velocity: sample.v,
-                acceleration: sample.a * accelerationScale
+                velocity: sample.v * scale,
+                acceleration: sample.a * accelerationScale * scale
             )
+        }
+
+        guard rangeOfMotion >= minimumDistance, peak >= minimumPeakVelocity else {
+            displacement = 0
+            onDiscard?(.tooSmall(distance: rangeOfMotion, peak: peak))
+            return
         }
 
         repCount += 1
@@ -522,7 +563,7 @@ public final class MFXMotionEngine {
         gravity = nil
         restDirection = nil
         lastSampleTime = 0
-        calibrationSamples = 0
+        calibrationSeconds = 0
         quietSeconds = 0
         smoothedAcceleration = 0
         driftBaseline = 0

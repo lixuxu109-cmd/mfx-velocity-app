@@ -66,12 +66,19 @@ public enum MFXSessionArchive {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
 
+        // Six decimals: the summary must not be the precision bottleneck — the
+        // engine carries full Double precision and the JSON sidecar keeps it.
         var lines = [csvHeader]
         for rep in reps {
-            lines.append(
-                "\(rep.index),\(formatter.string(from: rep.startTime)),"
-                + "\(rep.peakVelocity),\(rep.meanVelocity),\(rep.distance),\(rep.duration)"
-            )
+            lines.append(String(
+                format: "%d,%@,%.6f,%.6f,%.6f,%.6f",
+                rep.index,
+                formatter.string(from: rep.startTime),
+                rep.peakVelocity,
+                rep.meanVelocity,
+                rep.distance,
+                rep.duration
+            ))
         }
         return lines.joined(separator: "\n")
     }

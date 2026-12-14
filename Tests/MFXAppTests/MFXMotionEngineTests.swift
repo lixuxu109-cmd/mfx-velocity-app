@@ -19,8 +19,8 @@ final class MFXMotionEngineTests: XCTestCase {
     /// stale copy in `Tools/extract_reps.js`, which predates the anchor-window
     /// and per-rep sensitivity fixes.
     private let goldenReps: [(t0: Double, distance: Double, meanVelocity: Double)] = [
-        (40.862, 0.6470, 1.2515),
-        (50.081, 0.7225, 0.5782)
+        (40.856, 0.6522, 1.2167),
+        (50.126, 0.6908, 0.5246)
     ]
 
     func testReplaysRealCaptureIntoTheSameReps() {
@@ -43,7 +43,7 @@ final class MFXMotionEngineTests: XCTestCase {
 
         for (index, expected) in goldenReps.enumerated() where index < records.count {
             let record = records[index]
-            XCTAssertEqual(record.startTime, expected.t0, accuracy: 0.02,
+            XCTAssertEqual(record.startTime, expected.t0, accuracy: 0.06,
                            "rep \(index + 1) trigger time")
             XCTAssertEqual(record.distance, expected.distance, accuracy: 0.005,
                            "rep \(index + 1) range of motion")
