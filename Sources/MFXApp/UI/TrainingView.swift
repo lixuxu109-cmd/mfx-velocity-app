@@ -72,11 +72,7 @@ struct TrainingView: View {
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showGATTInspector) {
-            GATTInspectorSheet(
-                services: bleClient.gattServices,
-                deviceName: bleClient.lastConnectedDeviceName,
-                frameCount: bleClient.frameCount
-            )
+            GATTInspectorSheet(client: bleClient)
             .preferredColorScheme(.dark)
         }
         .onAppear {
@@ -187,7 +183,10 @@ struct TrainingView: View {
         case .connecting(let name): return ("连接 \(name)…", Color.yellow)
         case .discoveringServices: return ("握手…", Color.yellow)
         case .subscribing: return ("订阅数据…", Color.yellow)
-        case .ready: return ("已连接", Instrument.accent)
+        case .ready:
+            if bleClient.dataStreamIsLive { return ("数据流已开", Instrument.accent) }
+            if bleClient.streamActivationAttempts > 0 { return ("已发启动命令", Color.yellow) }
+            return ("已连接 · 等数据", Color.yellow)
         case .disconnected: return ("已断开", Instrument.dim2)
         case .failed: return ("连接异常", Color.red)
         }
@@ -196,16 +195,21 @@ struct TrainingView: View {
     /// Compact GATT summary; tap for the full service/characteristic dump.
     private var gattRow: some View {
         let notifyCount = bleClient.gattServices.reduce(0) { $0 + $1.notifiableCount }
-        let vendorCount = bleClient.gattServices.filter { !$0.isStandardAppleService }.count
+        let vendorCount = bleClient.gattServices.filter(\.isVendorService).count
+        let dataFrames = bleClient.frameCounts[MFXProtocol.accelerometerCharacteristicUUID] ?? 0
+        let live = bleClient.dataStreamIsLive
         return Button {
             showGATTInspector = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "antenna.radiowaves.left.and.right")
                     .font(.system(size: 10, weight: .semibold))
-                Text("GATT \(bleClient.gattServices.count) 服务 · \(notifyCount) 可订阅 · \(vendorCount) 厂商")
+                Text("GATT \(bleClient.gattServices.count) 服务 · \(vendorCount) 厂商 · \(notifyCount) 可订阅")
                     .font(Typeface.instrumentMono(10.5, weight: .medium))
                 Spacer()
+                Text(live ? "EA03 \(dataFrames) 帧" : "无数据帧")
+                    .font(Typeface.instrumentMono(10.5, weight: .medium))
+                    .foregroundStyle(live ? Instrument.accent : Color.orange)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .bold))
             }
@@ -407,8 +411,11 @@ struct TrainingView: View {
 
     private var emptyHint: String {
         if session.isSimulating { return "正在采集，第一组完成后会显示在这里…" }
-        if bleClient.state.isLive, bleClient.frameCount == 0 {
-            return "已订阅数据特征，但还没收到帧——请在传感器上开始一次测量后重试。"
+        if bleClient.state.isLive, !bleClient.dataStreamIsLive {
+            return "已连上传感器，但 9949EA03 还没推帧——点开 GATT 诊断里的「重新激活数据流」，或断开重连。"
+        }
+        if bleClient.state.isLive, session.frameCount > 0, session.reps.isEmpty {
+            return "收到数据流。触发一次动作需要先静置 0.6 秒，再开始下蹲。"
         }
         return "等待第一组动作数据…"
     }

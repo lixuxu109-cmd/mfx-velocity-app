@@ -2,142 +2,235 @@ import Foundation
 import MFXCore
 
 // Standalone verification runner for machines where `swift test` / XCTest is
-// not available (no full Xcode). Mirrors the XCTest suite in
-// Tests/MFXAppTests and runs the same assertions against the real
-// client → parser → recorder pipeline.
+// not available (no full Xcode). It mirrors the XCTest suite in
+// Tests/MFXAppTests and drives the real pipeline:
+//
+//   accelerometer packets → MFXMotionEngine → MFXSessionRecorder → reps / CSV
 //
 //   swift run VerifyCore
 
 // MARK: — Assertions —
 
+var checks = 0
 var failures: [(name: String, detail: String)] = []
 var failedAssertNames: [String] = []
 
 @inline(never) func assert(_ cond: Bool, _ name: String, _ detail: String = "") {
+    checks += 1
     if !cond { failures.append((name, detail)); failedAssertNames.append(name) }
 }
 
 func ne(_ a: Double, _ b: Double, _ tol: Double) -> Bool { return abs(a - b) <= tol }
 
-func feedFrame(_ vel: Double, _ disp: Double, into r: MFXSessionRecorder) {
-    r.simulate(MFXDemoPlayback.frame(velocity: vel, displacement: disp))
-}
-
-func feedRest(into r: MFXSessionRecorder, n: Int = 5) {
-    for _ in 0..<n { feedFrame(0.0, 0.0, into: r) }
-}
-
 func makeRecorder() -> MFXSessionRecorder {
     MFXSessionRecorder(bleClient: MFXBLEClient())
 }
 
+/// Deterministic frame clock so a synthetic stream advances at its real rate
+/// instead of as fast as the loop runs.
+var fakeTime: TimeInterval = 0
+
+func useDeterministicClock(_ r: MFXSessionRecorder) {
+    fakeTime = 0
+    r.clock = { fakeTime }
+}
+
+func feedDemo(_ seconds: Double, into r: MFXSessionRecorder, samplesPerSecond: Double = 25) {
+    let step = 1.0 / samplesPerSecond
+    var t = 0.0
+    while t < seconds {
+        let sample = MFXDemoPlayback.sample(at: t)
+        fakeTime = t
+        r.simulate(MFXProtocol.encodeAccelerometer(
+            counter: 0, x: sample.x, y: sample.y, z: sample.z
+        ))
+        t += step
+    }
+}
+
+func feedQuiet(_ packets: Int, into r: MFXSessionRecorder) {
+    let gravity = MFXDemoPlayback.restingGravity
+    var t = fakeTime
+    for _ in 0..<packets {
+        t += 0.04
+        fakeTime = t
+        r.simulate(MFXProtocol.encodeAccelerometer(
+            counter: 0, x: gravity[0], y: gravity[1], z: gravity[2]
+        ))
+    }
+}
+
 func runBlock(_ name: String, _ block: () -> Void) {
+    let before = failures.count
     block()
-    let rel = failures.filter { $0.name == name || $0.detail == name }
-    if rel.isEmpty {
+    if failures.count == before {
         print("    PASS")
     } else {
-        print("    FAIL(\(rel.count))")
-        for f in rel {
+        print("    FAIL(\(failures.count - before))")
+        for f in failures.dropFirst(before) {
             print("      FAIL: name=\(f.name) detail=\(f.detail)")
         }
     }
 }
 
-// MARK: — Run tests —
+// MARK: — Protocol —
 
-runBlock("complete-rep", {
-    let r = makeRecorder()
-    feedFrame(0.4, 0.05, into: r)
-    feedFrame(0.8, 0.20, into: r)
-    feedFrame(0.6, 0.35, into: r)
-    feedFrame(-0.3, 0.03, into: r)
-    feedRest(into: r)
-    assert(r.reps.count == 1, "complete-rep", "reps.count")
-    guard let rep = r.reps.first else { return }
-    assert(rep.index == 1, "complete-rep", "index")
-    assert(ne(rep.peakVelocity, 0.8, 0.0001), "complete-rep", "peak")
-    // Mean of concentric velocities: (0.4 + 0.8 + 0.6) / 3
-    assert(ne(rep.meanVelocity, 0.6, 0.0001), "complete-rep", "mean")
-    // Range of motion = deepest displacement
-    assert(ne(rep.distance, 0.35, 0.0001), "complete-rep", "distance")
-    assert(rep.duration >= 0, "complete-rep", "duration")
-})
-
-runBlock("range-of-motion", {
-    let r = makeRecorder()
-    feedFrame(0.5, 0.10, into: r)
-    feedFrame(0.7, 0.30, into: r)
-    feedFrame(0.2, 0.12, into: r)
-    feedRest(into: r)
-    assert(r.reps.count == 1, "range-of-motion", "reps")
-    guard let rep = r.reps.first else { return }
-    assert(ne(rep.distance, 0.30, 0.0001), "range-of-motion", "distance")
-    assert(ne(rep.peakVelocity, 0.7, 0.0001), "range-of-motion", "peak")
-})
-
-runBlock("multiple-reps", {
-    let r = makeRecorder()
-    for i in 1...3 {
-        feedFrame(0.5, Double(i) * 0.1, into: r)
-        feedRest(into: r)
+runBlock("protocol-decode", {
+    // First packet of a real capture.
+    let packet = Data([
+        0xeb, 0x50, 0x01, 0xfa, 0x31, 0xf6, 0x9f, 0x20,
+        0x31, 0x17, 0xd1, 0x00, 0xbf, 0x3e, 0x30, 0x17,
+        0xd0, 0x00, 0xc0, 0x3e
+    ])
+    guard let decoded = MFXProtocol.decodeAccelerometer(packet) else {
+        assert(false, "protocol-decode", "decode")
+        return
     }
-    assert(r.reps.count == 3, "multiple-reps", "count")
-    assert(r.reps.map { $0.index } == [1, 2, 3], "multiple-reps", "indices")
+    assert(decoded.counter == 20715, "protocol-decode", "counter")
+    assert(ne(decoded.x, 3446, 0.0001), "protocol-decode", "x")
+    assert(ne(decoded.y, -698, 0.0001), "protocol-decode", "y")
+    assert(ne(decoded.z, 13492.6667, 0.0001), "protocol-decode", "z")
+    assert(ne(decoded.magnitude, 13943.5, 1.0), "protocol-decode", "magnitude")
+    assert(MFXProtocol.decodeAccelerometer(packet.prefix(19)) == nil, "protocol-decode", "short")
 })
 
-runBlock("no-rep-noise", {
-    let r = makeRecorder()
-    feedFrame(0.0, 0.01, into: r)
-    feedFrame(0.0, -0.005, into: r)
-    feedFrame(0.0, 0.001, into: r)
-    assert(r.reps.count == 0, "no-rep-noise", "threshold")
+runBlock("protocol-roundtrip", {
+    let data = MFXProtocol.encodeAccelerometer(counter: 7, x: -5400, y: 500, z: 6400)
+    guard let decoded = MFXProtocol.decodeAccelerometer(data) else {
+        assert(false, "protocol-roundtrip", "decode")
+        return
+    }
+    assert(data.count == 20, "protocol-roundtrip", "length")
+    assert(decoded.counter == 7, "protocol-roundtrip", "counter")
+    assert(ne(decoded.x, -5400, 0.0001), "protocol-roundtrip", "x")
+    assert(ne(decoded.y, 500, 0.0001), "protocol-roundtrip", "y")
+    assert(ne(decoded.z, 6400, 0.0001), "protocol-roundtrip", "z")
 })
 
-runBlock("dwell", {
-    let r = makeRecorder()
-    feedFrame(0.5, 0.05, into: r)
-    for _ in 0..<4 { feedFrame(0.0, 0.0, into: r) }
-    assert(r.reps.count == 0, "dwell", "premature-end")
-    feedRest(into: r, n: 1)
-    assert(r.reps.count == 1, "dwell", "ends-after-dwell")
+// MARK: — Engine —
+
+runBlock("engine-quiet-no-rep", {
+    let engine = MFXMotionEngine()
+    var reps = 0
+    engine.onRep = { _ in reps += 1 }
+    let gravity = MFXDemoPlayback.restingGravity
+    for index in 0..<300 {
+        let packet = MFXProtocol.AccelerometerPacket(
+            counter: UInt16(index), x: gravity[0], y: gravity[1], z: gravity[2]
+        )
+        engine.ingest(packet, at: Double(index) * 0.04)
+    }
+    assert(reps == 0, "engine-quiet-no-rep", "reps")
+    assert(engine.isCalibrated, "engine-quiet-no-rep", "calibrated")
+    assert(engine.isArmed, "engine-quiet-no-rep", "armed")
 })
 
-runBlock("spike", {
-    let r = makeRecorder()
-    feedFrame(0.4, 0.10, into: r)
-    feedFrame(0.4, 0.20, into: r)
-    feedFrame(0.4, 0.30, into: r)
-    feedFrame(20.0, 0.40, into: r)
-    feedFrame(0.4, 0.50, into: r)
-    feedRest(into: r)
-    assert(r.reps.count == 1, "spike", "reps")
-    guard let rep = r.reps.first else { return }
-    assert(ne(rep.meanVelocity, 0.4, 0.0001), "spike", "mean")
-    assert(ne(rep.peakVelocity, 0.4, 0.0001), "spike", "peak")
-})
-
-runBlock("demo-playback", {
-    let r = makeRecorder()
-    let step = 1.0 / MFXDemoPlayback.sampleRate
+runBlock("engine-synthetic-squat", {
+    let engine = MFXMotionEngine()
+    var records: [MFXRepRecord] = []
+    engine.onRep = { records.append($0) }
+    let step = 1.0 / 25.0
     var t = 0.0
-    while t < 7.0 {
+    var counter: UInt16 = 0
+    while t < MFXDemoPlayback.cycle + 1.5 {
         let sample = MFXDemoPlayback.sample(at: t)
-        feedFrame(sample.velocity, sample.displacement, into: r)
+        counter &+= 1
+        engine.ingest(MFXProtocol.AccelerometerPacket(
+            counter: counter, x: sample.x, y: sample.y, z: sample.z
+        ), at: t)
         t += step
     }
-    assert(r.reps.count == 2, "demo-playback", "two-reps")
-    for rep in r.reps {
-        assert(rep.peakVelocity > 0.3 && rep.peakVelocity < 1.2, "demo-playback", "peak-range")
-        assert(ne(rep.distance, 0.55, 0.02), "demo-playback", "rom")
+    assert(records.count == 1, "engine-synthetic-squat", "count")
+    guard let rep = records.first else { return }
+    assert(rep.distance > 0.25 && rep.distance < 1.2, "engine-synthetic-squat", "rom")
+    assert(rep.meanVelocity > 0.05, "engine-synthetic-squat", "mean")
+    assert(rep.peakVelocity >= rep.meanVelocity, "engine-synthetic-squat", "peak")
+})
+
+runBlock("engine-one-rep-at-a-time", {
+    let engine = MFXMotionEngine()
+    var records: [MFXRepRecord] = []
+    engine.onRep = { records.append($0) }
+    let step = 1.0 / 25.0
+    var t = 0.0
+    var counter: UInt16 = 0
+    while t < MFXDemoPlayback.cycle * 2 + 1.5 {
+        let sample = MFXDemoPlayback.sample(at: t)
+        counter &+= 1
+        engine.ingest(MFXProtocol.AccelerometerPacket(
+            counter: counter, x: sample.x, y: sample.y, z: sample.z
+        ), at: t)
+        t += step
+    }
+    assert(records.count == 2, "engine-one-rep-at-a-time", "count")
+    assert(records.map(\.index) == [1, 2], "engine-one-rep-at-a-time", "indices")
+})
+
+// MARK: — Recorder wiring —
+
+runBlock("recorder-frames", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    feedQuiet(60, into: r)
+    assert(r.frameCount == 60, "recorder-frames", "count")
+    assert(r.isCalibrated, "recorder-frames", "calibrated")
+    assert(!r.recentVelocities.isEmpty, "recorder-frames", "history")
+})
+
+runBlock("recorder-rep", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    feedDemo(MFXDemoPlayback.cycle + 2.0, into: r)
+    assert(r.frameCount > 100, "recorder-rep", "frames")
+    assert(r.reps.count == 1, "recorder-rep", "count")
+    guard let rep = r.reps.first else { return }
+    assert(rep.distance > 0.05, "recorder-rep", "rom")
+    assert(rep.peakVelocity > 0, "recorder-rep", "peak")
+    assert(rep.duration > 0, "recorder-rep", "duration")
+})
+
+runBlock("recorder-quiet", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    feedQuiet(400, into: r)
+    assert(r.reps.isEmpty, "recorder-quiet", "no-reps")
+})
+
+runBlock("recorder-reset", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    feedDemo(MFXDemoPlayback.cycle + 2.0, into: r)
+    assert(!r.reps.isEmpty, "recorder-reset", "precondition")
+    r.reset()
+    assert(r.reps.isEmpty, "recorder-reset", "reps")
+    assert(r.frameCount == 0, "recorder-reset", "frames")
+    assert(r.peakVelocity == 0, "recorder-reset", "peak")
+    assert(!r.isCalibrated, "recorder-reset", "calibration")
+})
+
+runBlock("recorder-csv", {
+    let r = makeRecorder()
+    useDeterministicClock(r)
+    feedDemo(MFXDemoPlayback.cycle + 2.0, into: r)
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mfx-verify-\(UUID().uuidString)", isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try r.exportCSV(to: directory)
+        let lines = try String(contentsOf: url, encoding: .utf8)
+            .split(separator: "\n")
+        assert(lines.count == r.reps.count + 1, "recorder-csv", "rows")
+        assert(lines.first?.hasPrefix("rep,timestamp") == true, "recorder-csv", "header")
+    } catch {
+        assert(false, "recorder-csv", "threw \(error)")
     }
 })
 
 // MARK: — Summary —
 
 print("\n=== Results ===")
-let total = 22
-print("Assertions attempted: \(total)")
+print("Assertions attempted: \(checks)")
 print("Assertion failures: \(failures.count)")
 if failures.isEmpty {
     print("ALL TESTS PASSED")

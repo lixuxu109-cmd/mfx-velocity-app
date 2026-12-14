@@ -18,20 +18,21 @@ open MFXApp.xcodeproj
 - **打开记录页**：Run 参数再加 `-mfx-tab-session`（截图/演示用）。
 - **真机**：连上 iPhone，签名后运行；首次扫描前需允许蓝牙权限（Info.plist 已声明 `NSBluetoothAlwaysUsageDescription`）。
 
-**硬件连接流程**：连接设备 → 设备列表选 MFX（名称匹配的排最前并标 `MFX`）→ 握手/订阅 → 已连接；
-状态下方 **GATT 诊断** 可查看服务树（服务/可订阅特征/厂商服务/已收帧数）。传感器不推数据时，
-先在设备上开始一次测量再重连；断开后支持免扫描「重连上次设备」。详见 [docs/SENSOR-BACKENDS.md](docs/SENSOR-BACKENDS.md)。
+**硬件连接流程**：连接设备 → 设备列表选 MFX（名称匹配的排最前并标 `MFX`）→ 握手 → 订阅 `9949EA03` →
+若 2.5 s 内没有数据帧，自动向 `9949EA01`/`9949EA02` 写 `0x01` 启动推流 → **数据流已开**。
+状态下方 **GATT 诊断** 会显示每个特征各自的帧数与最近字节，`EA03 数据帧` 这一行是“能不能做动作捕捉”的唯一判据；
+断开后支持免扫描「重连上次设备」。协议细节见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)。
 
 工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成（`brew install xcodegen && xcodegen generate`）。生成结果已提交，日常改代码不需要重新生成；改了 target / 文件目录结构后再跑一次即可。
 
 ## 功能
 
 - 扫描并连接 MFX 设备（列表选择 + 下次免扫描重连，按名称识别排前）
-- 连接后 **GATT 诊断**：服务/可订阅特征/厂商服务/已收帧数，判断设备是否进入推流状态
+- 连接后 **GATT 诊断**：逐个特征的帧数 + 最近字节、启动命令次数，并可在面板里「重新激活数据流」
 - 实时速度读数（m/s，区分**向心 / 离心**）与位移（m）＋ 实时速度波形
-- 自动动作（rep）检测：峰值速度、平均向心速度、动作幅度（ROM）、时长
+- 从 `9949EA03` 的 20 字节 IMU 包实时积分出速度/位移，自动动作（rep）检测：峰值速度、平均向心速度、动作幅度（ROM）、时长
 - 训练记录列表 + CSV 导出（系统分享面板）
-- **模拟数据回放**：无硬件时用合成深蹲流驱动整条管线（`-mfx-demo` 或界面开关）
+- **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
 
 ## 界面设计
 
@@ -44,19 +45,20 @@ open MFXApp.xcodeproj
 ## 架构
 
 ```
-MFXBLEClient ──raw Data──▶ MFXDataParser ──▶ MFXSessionRecorder ──▶ SwiftUI UI / CSV
- (CoreBluetooth)        (协议接缝)       (动作检测+导出)         (实时反馈)
-        ▲
-  MFXDemoPlayback（合成帧，走同一条管线）
+MFXBLEClient ──(uuid, Data)──▶ MFXProtocol.decode ──▶ MFXMotionEngine ──▶ MFXSessionRecorder ──▶ UI / CSV
+ (CoreBluetooth)               (20B IMU 包)          (重力/积分/rep 检测)   (会话状态+导出)
+        ▲                                                      ▲
+        └──────────── MFXDemoPlayback（同格式合成包，走同一条管线）┘
 ```
 
-- `MFXBLEClient`：懒加载 `CBCentralManager` → 扫描 → 连接 → 遍历 GATT → 订阅**所有** notify 特征，把原始字节交给上层；同时暴露 `state` / `devices` / `frameCount` 给界面。协议无关。
-- `MFXDataParser`：**唯一需要逆向后修改的接缝**。`MFXPlaceholderParser` 是占位实现（16 字节帧 = 两个 little-endian double：速度、位移），拿到真机帧格式后整体替换。
-- `MFXSessionRecorder`：动作检测（位移离开静止带 → 开始；回到静止带并连续 5 帧/0.2 s → 结束）、峰值/平均向心速度、幅度（ROM）、CSV 导出。
-- `MFXDemoPlayback`：60 Hz 合成深蹲动力学（3 s 一个循环：静止 → 下蹲 → 站起 → 静止），编码成与占位解析器一致的字节帧，因此模拟数据走的是**和生产完全相同的**解析与动作检测路径。
+- `MFXBLEClient`：懒加载 `CBCentralManager` → 扫描 → 连接 → 遍历 GATT → **顺序订阅**实时流特征（`EA03`/`EA04`，先加速度后陀螺）→ 无帧时写启动命令；暴露 `state` / `frameCounts` / `lastFrameHex` / `dataStreamIsLive` 给界面。
+- `MFXProtocol`：真机帧格式（20 字节 = 2B 计数器 + 3×XYZ int16，0.1 mg/LSB）与厂商 UUID；解码失败返回 nil（包头/残帧直接丢弃）。
+- `MFXMotionEngine`：重力 EMA + 方向投影 + 高通/平滑 + 速度积分（ZUPT 静置归零）+ 端点去趋势结算 ROM/向心均速，含三条丢弃规则（见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）。
+- `MFXSessionRecorder`：把引擎输出接到会话状态（日期映射、峰值、rep 列表、CSV）；时钟可注入，测试/回放按真实采样率驱动。
+- `MFXDemoPlayback`：25 Hz 合成 IMU 包（2 s 静置 + 3 s 深蹲动作 + 1.2 s 收尾），与真机同格式，因此模拟数据走的是**和生产完全相同的**解码与动作检测路径。
 - UI：训练页（大号速度读数 + 位移 + 波形 + 动作流）、记录页（历史卡片 + 汇总 + 分享导出）。
 
-**Target 划分**：`MFXCore`（framework：BLE 客户端、解析器、录制器、模型，只依赖 Foundation + CoreBluetooth）；`MFXApp`（iOS App：SwiftUI）；`MFXAppTests`（XCTest，覆盖解析器、动作检测、模拟回放、CSV）。
+**Target 划分**：`MFXCore`（framework：BLE 客户端、协议、运动引擎、录制器、模型，只依赖 Foundation + CoreBluetooth）；`MFXApp`（iOS App：SwiftUI）；`MFXAppTests`（XCTest，覆盖协议解码、真实抓包回放、运动引擎、模拟回放、CSV）。
 
 ## 测试
 
@@ -69,7 +71,7 @@ xcodebuild -project MFXApp.xcodeproj -scheme MFXApp \
 swift run VerifyCore
 ```
 
-21 个 XCTest / 22 条 VerifyCore 断言全部通过：解析、单次/多次动作、静止噪声不触发、静止停留判定、速度尖峰过滤、模拟回放两整组、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
+26 个 XCTest / 36 条 VerifyCore 断言全部通过：协议解码（真实帧）、**真实抓包回放复现参考引擎的 rep（`dist`/`avgV` 误差 ≤ 0.005）**、静止噪声不触发、长动作丢弃、两次动作分别计数、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
 
 ## 硬件联调（macOS CLI 探针）
 
@@ -80,12 +82,13 @@ swift build --target MFXScanTool
 .build/out/Products/Debug/MFXScanTool --connect MFX --duration 60 --out cap.bin
 ```
 
-抓到帧后按 [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) 替换 `MFXDataParser` 即可，UI 与录制逻辑不用动。注意：CLI 进程由宿主拉起时，TCC 蓝牙权限归属于宿主 App。
+协议已确认（[docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)），探针现在主要用于复核固件差异：换固件/换单元时先看
+`EA03` 是否推帧、帧长是否仍为 20 字节。注意：CLI 进程由宿主拉起时，TCC 蓝牙权限归属于宿主 App。
 
 ## 状态
 
 - ✅ Xcode 工程 + iOS App：训练页 / 记录页 / CSV 导出 / 模拟回放，模拟器与真机可运行
-- ✅ Core 层 BLE 连接、设备选择、GATT 诊断、上次设备重连、动作检测、导出（XCTest 覆盖）
+- ✅ Core 层 BLE 连接、设备选择、逐特征 GATT 诊断、推流启动命令、上次设备重连、动作检测、导出（XCTest 覆盖）
 - ✅ 传感器路线已定：**MFX 硬件优先**；Push Band 无公开 SDK/协议、没有可复用现成方案，暂不引入（见 [docs/SENSOR-BACKENDS.md](docs/SENSOR-BACKENDS.md)）
-- ⏳ 待真机：MFX BLE 厂商服务与帧格式（现有结论：只暴露 Apple 标准 GATT，需在设备上触发测量后复测；见 REVERSE_ENGINEERING.md）
+- ✅ 真机协议已打通：`9949EA03` 20 字节 IMU 包 → 速度/位移/rep（协议与证据见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）
 历史决策材料见 [DECISION_CARDS.md](DECISION_CARDS.md)、[DECISION_CARD_FINAL.md](DECISION_CARD_FINAL.md)。

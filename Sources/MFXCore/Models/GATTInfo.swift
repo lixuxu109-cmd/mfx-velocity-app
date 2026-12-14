@@ -7,15 +7,23 @@ public struct MFXGATTCharacteristic: Identifiable, Equatable, Sendable {
     public let uuid: String
     /// Human readable property flags, e.g. `["read", "notify"]`.
     public let properties: [String]
+    /// Frames received on this characteristic since the link came up.
+    public var frameCount: Int
 
-    public init(uuid: String, properties: [String]) {
+    public init(uuid: String, properties: [String], frameCount: Int = 0) {
         self.id = uuid
         self.uuid = uuid
         self.properties = properties
+        self.frameCount = frameCount
     }
 
     public var isNotifiable: Bool {
         properties.contains("notify") || properties.contains("indicate")
+    }
+
+    /// True for the accelerometer stream motion capture is built on.
+    public var isLiveStream: Bool {
+        MFXProtocol.isLiveStream(uuid)
     }
 
     public var summary: String {
@@ -39,8 +47,12 @@ public struct MFXGATTService: Identifiable, Equatable, Sendable {
         characteristics.filter(\.isNotifiable).count
     }
 
-    /// True for Apple's standard services (`0x1800` family) — the MFX data
-    /// service, when the device exposes one, shows up as a vendor UUID here.
+    /// True for the MFX vendor services (`9949E900` / `EA00` / `EB00`).
+    public var isVendorService: Bool {
+        MFXProtocol.isVendorService(uuid)
+    }
+
+    /// True for Apple's standard services (`0x1800` family).
     public var isStandardAppleService: Bool {
         let lower = uuid.lowercased()
         return lower.hasSuffix("00001800-0000-1000-8000-00805f9b34fb")

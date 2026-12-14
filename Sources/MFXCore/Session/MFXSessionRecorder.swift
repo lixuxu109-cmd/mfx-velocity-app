@@ -1,36 +1,25 @@
 import Foundation
 import Combine
 
-/// Turns the raw frame stream into live values and completed reps.
+/// Turns the MFX accelerometer stream into live values and completed reps.
 ///
-/// Rep detection: a rep starts when the displacement leaves the rest band
-/// (|d| > 2 cm) and ends once the bar has returned to rest for a short dwell
-/// (5 consecutive samples). Per rep we report peak velocity, mean concentric
-/// velocity (VBT convention), range of motion and duration.
+/// Packet decoding lives in `MFXProtocol`, the physics and rep detection in
+/// `MFXMotionEngine`; this class is the wiring plus the session-facing state
+/// (wall-clock timestamps, session peak, rep list, CSV export).
 ///
-/// The recorder owns the demo playback, so the app can be shown on the
-/// simulator without hardware.
+/// The reason this exists as a separate layer: the previous version expected a
+/// 16-byte frame of doubles that the hardware never sends, so a connected
+/// sensor produced readings of ~0 and no reps. Everything now derives from the
+/// 20-byte accelerometer packets the device actually pushes.
 public final class MFXSessionRecorder: ObservableObject {
 
-    // MARK: Tuning
-
-    /// Rest band around zero displacement, in metres.
-    private let restThreshold: Double = 0.02
-    /// Consecutive rest samples required before a rep is closed.
-    private let restDwellSamples = 5
-    /// …or this much wall-clock time at rest, whichever comes first. The time
-    /// fallback keeps reps closing correctly when the frame rate dips (the
-    /// sensor can slow its stream, and the simulator's timer coalesces).
-    private let restDwellTime: TimeInterval = 0.2
-    /// Velocities above this are treated as sensor spikes, not movement.
-    private let maxPlausibleVelocity: Double = 5.0
-    /// Live history retained for the sparkline / debugging (≈5 s at 60 Hz).
+    /// Live history retained for the sparkline / debugging (≈10 s at 25 Hz).
     private let historyLimit = 300
 
     // MARK: Dependencies
 
     public let bleClient: MFXBLEClient
-    public let parser: MFXDataParser
+    public let engine: MFXMotionEngine
 
     // MARK: Live state (published for SwiftUI)
 
@@ -42,35 +31,41 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var peakVelocity: Double = 0
     /// Completed reps, oldest first.
     @Published public private(set) var reps: [RepSummary] = []
-    /// True while synthetic frames are being played back.
+    /// True while synthetic packets are being played back.
     @Published public private(set) var isSimulating = false
-    /// Frames received (from the device or the demo playback).
+    /// Accelerometer packets ingested (from the device or the demo playback).
     @Published public private(set) var frameCount: Int = 0
     /// Recent velocity samples for the live sparkline.
     @Published public private(set) var recentVelocities: [Double] = []
+    /// True once the gravity reference has been learned.
+    @Published public private(set) var isCalibrated = false
+    /// True once the sensor has been still long enough for a rep to trigger.
+    @Published public private(set) var isArmed = false
+    /// True while a movement is being captured.
+    @Published public private(set) var isCapturingRep = false
+    /// Why the most recent movement was thrown away (diagnostic hint).
+    @Published public private(set) var lastDiscardMessage: String?
 
-    // MARK: Private rep state
+    // MARK: Private state
 
-    private struct ActiveRep {
-        var start: Date
-        var lastTimestamp: Date
-        var peak: Double = 0
-        var velocitySum: Double = 0
-        var velocityCount: Int = 0
-        var maxAbsDisplacement: Double = 0
-    }
-
-    private var currentRep: ActiveRep?
-    private var restSamples = 0
-    private var restSince: Date?
-    private var repIndex = 0
     private var playback: MFXDemoPlayback?
+    private var timeOrigin: TimeInterval?
+    private var originDate = Date()
 
-    public init(bleClient: MFXBLEClient, parser: MFXDataParser = MFXPlaceholderParser()) {
+    /// Time source for incoming frames. Defaults to the wall clock; replay
+    /// tools and tests substitute a deterministic clock so a capture can be
+    /// driven at its true sample rate instead of as fast as the CPU allows.
+    public var clock: () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
+
+    public init(bleClient: MFXBLEClient) {
         self.bleClient = bleClient
-        self.parser = parser
-        bleClient.onRawData = { [weak self] data in
-            self?.ingest(data)
+        self.engine = MFXMotionEngine()
+        engine.onRep = { [weak self] record in self?.handleRep(record) }
+        engine.onDiscard = { [weak self] reason in
+            self?.lastDiscardMessage = reason.message
+        }
+        bleClient.onFrame = { [weak self] uuid, data in
+            self?.ingest(uuid: uuid, data: data)
         }
     }
 
@@ -80,97 +75,63 @@ public final class MFXSessionRecorder: ObservableObject {
 
     // MARK: - Frame ingestion
 
-    /// Inject a raw frame (tests / external tools). Also available via the client.
+    /// Inject a raw accelerometer packet (tests / external tools). Also
+    /// available via the client.
     public func simulate(_ data: Data) {
         bleClient.simulate(data)
     }
 
-    private func ingest(_ data: Data) {
-        guard let parsed = parser.parse(data) else { return }
+    private func ingest(uuid: String, data: Data) {
+        guard MFXProtocol.isAccelerometer(uuid) else { return }
+        guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
 
-        let velocity = parsed.velocity.velocity
-        let displacement = parsed.distance.displacement
-        let timestamp = parsed.distance.timestamp
+        let now = clock()
+        if timeOrigin == nil {
+            timeOrigin = now
+            originDate = Date()
+        }
+        let relative = now - (timeOrigin ?? now)
+
+        engine.ingest(packet, at: relative)
 
         frameCount += 1
-        liveVelocity = velocity
-        liveDisplacement = displacement
-        recentVelocities.append(velocity)
+        liveVelocity = engine.velocity
+        liveDisplacement = engine.displacement
+        isCalibrated = engine.isCalibrated
+        isArmed = engine.isArmed
+        isCapturingRep = engine.isCapturingRep
+        recentVelocities.append(engine.velocity)
         if recentVelocities.count > historyLimit {
             recentVelocities.removeFirst(recentVelocities.count - historyLimit)
         }
-
-        let magnitude = abs(displacement)
-        let plausibleVelocity = velocity > 0 && velocity <= maxPlausibleVelocity
-
-        if var rep = currentRep {
-            rep.lastTimestamp = timestamp
-            rep.maxAbsDisplacement = max(rep.maxAbsDisplacement, magnitude)
-            if plausibleVelocity {
-                rep.peak = max(rep.peak, velocity)
-                rep.velocitySum += velocity
-                rep.velocityCount += 1
-                peakVelocity = max(peakVelocity, velocity)
-            }
-            currentRep = rep
-
-            if magnitude <= restThreshold {
-                restSamples += 1
-                if restSince == nil { restSince = timestamp }
-                let restedLongEnough = restSamples >= restDwellSamples
-                    || (restSamples >= 2 && timestamp.timeIntervalSince(restSince ?? timestamp) >= restDwellTime)
-                if restedLongEnough {
-                    finalizeRep()
-                }
-            } else {
-                restSamples = 0
-                restSince = nil
-            }
-        } else if magnitude > restThreshold {
-            restSamples = 0
-            restSince = nil
-            currentRep = ActiveRep(
-                start: timestamp,
-                lastTimestamp: timestamp,
-                peak: plausibleVelocity ? velocity : 0,
-                velocitySum: plausibleVelocity ? velocity : 0,
-                velocityCount: plausibleVelocity ? 1 : 0,
-                maxAbsDisplacement: magnitude
-            )
-            if plausibleVelocity {
-                peakVelocity = max(peakVelocity, velocity)
-            }
+        if engine.velocity > peakVelocity {
+            peakVelocity = engine.velocity
         }
     }
 
-    private func finalizeRep() {
-        guard let rep = currentRep else { return }
-
-        let mean = rep.velocityCount > 0 ? rep.velocitySum / Double(rep.velocityCount) : 0
-        let duration = max(0, rep.lastTimestamp.timeIntervalSince(rep.start))
-
+    private func handleRep(_ record: MFXRepRecord) {
         let summary = RepSummary(
-            index: repIndex + 1,
-            startTime: rep.start,
-            endTime: rep.lastTimestamp,
-            peakVelocity: rep.peak,
-            meanVelocity: mean,
-            distance: rep.maxAbsDisplacement,
-            duration: duration
+            index: record.index,
+            startTime: originDate.addingTimeInterval(record.startTime),
+            endTime: originDate.addingTimeInterval(record.endTime),
+            peakVelocity: record.peakVelocity,
+            meanVelocity: record.meanVelocity,
+            distance: record.distance,
+            duration: record.duration
         )
         reps.append(summary)
-        repIndex += 1
-
-        currentRep = nil
-        restSamples = 0
-        restSince = nil
+        lastDiscardMessage = nil
+        peakVelocity = max(peakVelocity, record.peakVelocity)
+        liveDisplacement = record.distance
+        liveVelocity = 0
     }
 
     // MARK: - Demo playback
 
-    /// Start synthesising squat reps (used when no sensor is at hand).
+    /// Start synthesising squat packets (used when no sensor is at hand).
     public func startSimulation() {
         guard !isSimulating else { return }
+        reset()
         isSimulating = true
         let playback = MFXDemoPlayback { [weak self] frame in
             self?.bleClient.simulate(frame)
@@ -193,16 +154,19 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Clear the session (reps, live values, counters).
     public func reset() {
         stopSimulation()
+        engine.reset()
         reps.removeAll()
-        currentRep = nil
-        restSamples = 0
-        restSince = nil
-        repIndex = 0
         frameCount = 0
         peakVelocity = 0
         liveVelocity = 0
         liveDisplacement = 0
         recentVelocities.removeAll()
+        timeOrigin = nil
+        originDate = Date()
+        isCalibrated = false
+        isArmed = false
+        isCapturingRep = false
+        lastDiscardMessage = nil
     }
 
     // MARK: - Export

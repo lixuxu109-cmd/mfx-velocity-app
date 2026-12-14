@@ -1,16 +1,21 @@
 import XCTest
 @testable import MFXCore
 
-/// Feeds synthetic frames through the real client → parser → recorder pipeline.
+/// Wiring tests: real 20-byte accelerometer packets in through the client,
+/// motion engine, recorder, rep list and CSV out.
 final class MFXSessionRecorderTests: XCTestCase {
 
     private var bleClient: MFXBLEClient!
     private var recorder: MFXSessionRecorder!
+    /// Deterministic frame clock, advanced by the feed helpers.
+    private var fakeTime: TimeInterval = 0
 
     override func setUp() {
         super.setUp()
         bleClient = MFXBLEClient()
         recorder = MFXSessionRecorder(bleClient: bleClient)
+        fakeTime = 0
+        recorder.clock = { [weak self] in self?.fakeTime ?? 0 }
     }
 
     override func tearDown() {
@@ -22,166 +27,125 @@ final class MFXSessionRecorderTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func frame(velocity: Double, displacement: Double) -> Data {
-        MFXDemoPlayback.frame(velocity: velocity, displacement: displacement)
+    private func feed(_ x: Double, _ y: Double, _ z: Double, at time: TimeInterval? = nil) {
+        if let time { fakeTime = time } else { fakeTime += 0.04 }
+        let packet = MFXProtocol.encodeAccelerometer(counter: 0, x: x, y: y, z: z)
+        recorder.simulate(packet)
     }
 
-    /// Feed a rep-motion frame, then 5 consecutive rest frames
-    /// (satisfies the dwell requirement and completes the rep).
-    private func feedRep(velocity: Double = 0.5, displacement: Double = 0.05) {
-        feed(frame(velocity: velocity, displacement: displacement))
-        for _ in 0..<5 {
-            feed(frame(velocity: 0.0, displacement: 0.0))
+    /// Feed a stretch of the demo waveform. The engine clamps a zero time step
+    /// to 20 ms, so a tight loop still advances a plausible amount of time.
+    private func feedDemo(seconds: Double, samplesPerSecond: Double = 25) {
+        let step = 1.0 / samplesPerSecond
+        var time = 0.0
+        while time < seconds {
+            let sample = MFXDemoPlayback.sample(at: time)
+            feed(sample.x, sample.y, sample.z, at: time)
+            time += step
         }
     }
 
-    private func feed(_ data: Data) {
-        bleClient.simulate(data)
+    private func feedQuiet(packets: Int) {
+        let gravity = MFXDemoPlayback.restingGravity
+        for _ in 0..<packets {
+            feed(gravity[0], gravity[1], gravity[2])
+        }
     }
 
-    // MARK: - Single rep
+    private func feedFrame(_ data: Data) {
+        fakeTime += 0.04
+        recorder.simulate(data)
+    }
 
-    func testOneCompleteRepProducesSummary() {
-        feed(frame(velocity: 0.4, displacement: 0.05))
-        feed(frame(velocity: 0.8, displacement: 0.20))
-        feed(frame(velocity: 0.6, displacement: 0.35))
-        // Still away from rest — rep continues.
-        feed(frame(velocity: -0.3, displacement: 0.03))
-        // Back at rest — rep completes after 5 dwell samples.
-        for _ in 0..<5 {
-            feed(frame(velocity: 0.0, displacement: 0.0))
-        }
+    // MARK: - Frame ingestion
 
-        XCTAssertEqual(recorder.reps.count, 1)
-        let rep = recorder.reps[0]
+    func testPacketsReachTheEngineAndBringItLive() {
+        XCTAssertEqual(recorder.frameCount, 0)
+        XCTAssertFalse(recorder.isCalibrated)
+
+        feedQuiet(packets: 60)
+
+        XCTAssertEqual(recorder.frameCount, 60)
+        XCTAssertTrue(recorder.isCalibrated)
+        XCTAssertFalse(recorder.recentVelocities.isEmpty)
+        XCTAssertEqual(bleClient.frameCounts[MFXProtocol.accelerometerCharacteristicUUID], 60)
+        XCTAssertTrue(bleClient.dataStreamIsLive)
+    }
+
+    func testNonAccelerometerFramesAreIgnored() {
+        let gyro = MFXProtocol.gyroscopeCharacteristicUUID
+        bleClient.onFrame?(gyro, MFXProtocol.encodeAccelerometer(counter: 1, x: 1, y: 2, z: 3))
+        XCTAssertEqual(recorder.frameCount, 0)
+        XCTAssertTrue(recorder.reps.isEmpty)
+    }
+
+    func testUndecodableFrameIsIgnored() {
+        feedFrame(Data([0x01, 0x02, 0x03]))
+        XCTAssertEqual(recorder.frameCount, 0)
+    }
+
+    // MARK: - Reps
+
+    func testSyntheticSquatProducesARep() {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+
+        XCTAssertGreaterThan(recorder.frameCount, 100)
+        XCTAssertEqual(recorder.reps.count, 1, "discard: \(recorder.lastDiscardMessage ?? "none")")
+
+        guard let rep = recorder.reps.first else { return }
         XCTAssertEqual(rep.index, 1)
-        XCTAssertEqual(rep.peakVelocity, 0.8, accuracy: 0.0001)
-        // Mean of the concentric (positive) velocities: (0.4 + 0.8 + 0.6) / 3 = 0.6
-        XCTAssertEqual(rep.meanVelocity, 0.6, accuracy: 0.0001)
-        // Range of motion = deepest point of the rep = 0.35 m
-        XCTAssertEqual(rep.distance, 0.35, accuracy: 0.0001)
+        XCTAssertGreaterThan(rep.distance, 0.05)
+        XCTAssertGreaterThan(rep.peakVelocity, 0)
+        XCTAssertGreaterThanOrEqual(rep.peakVelocity, rep.meanVelocity)
         XCTAssertGreaterThan(rep.duration, 0)
-        XCTAssertGreaterThanOrEqual(rep.endTime, rep.startTime)
         XCTAssertLessThan(rep.endTime.timeIntervalSinceNow, 60)
     }
 
-    /// The rep distance is the range of motion, not a sum of sample deltas.
-    func testDistanceIsRangeOfMotion() {
-        feed(frame(velocity: 0.5, displacement: 0.10))
-        feed(frame(velocity: 0.7, displacement: 0.30))
-        feed(frame(velocity: 0.2, displacement: 0.12))
-        for _ in 0..<5 {
-            feed(frame(velocity: 0.0, displacement: 0.0))
-        }
+    func testStillSensorProducesNoReps() {
+        feedQuiet(packets: 400)
+        XCTAssertTrue(recorder.reps.isEmpty)
+    }
 
+    // MARK: - Session management
+
+    func testResetClearsEverything() {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertFalse(recorder.reps.isEmpty)
+
+        recorder.reset()
+
+        XCTAssertTrue(recorder.reps.isEmpty)
+        XCTAssertEqual(recorder.frameCount, 0)
+        XCTAssertEqual(recorder.peakVelocity, 0)
+        XCTAssertEqual(recorder.liveVelocity, 0)
+        XCTAssertEqual(recorder.liveDisplacement, 0)
+        XCTAssertTrue(recorder.recentVelocities.isEmpty)
+        XCTAssertFalse(recorder.isCalibrated)
+    }
+
+    func testPeakVelocitySurvivesResetFreeSession() {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertGreaterThan(recorder.peakVelocity, 0)
         XCTAssertEqual(recorder.reps.count, 1)
-        XCTAssertEqual(recorder.reps[0].distance, 0.30, accuracy: 0.0001)
-        XCTAssertEqual(recorder.reps[0].peakVelocity, 0.7, accuracy: 0.0001)
-    }
-
-    // MARK: - Multiple reps
-
-    func testMultipleRepsIncrementIndex() {
-        for rep in 1...3 {
-            feedRep(velocity: 0.5, displacement: Double(rep) * 0.1)
-        }
-        XCTAssertEqual(recorder.reps.count, 3)
-        XCTAssertEqual(recorder.reps.map(\.index), [1, 2, 3])
-    }
-
-    // MARK: - Trigger conditions
-
-    func testNoRepTriggerOnRestNoise() {
-        // Noise at rest below the 2 cm band — should NOT start a rep.
-        feed(frame(velocity: 0.0, displacement: 0.01))
-        feed(frame(velocity: 0.0, displacement: -0.005))
-        feed(frame(velocity: 0.0, displacement: 0.001))
-
-        XCTAssertEqual(recorder.reps.count, 0)
-    }
-
-    func testRepDoesNotEndBeforeDwell() {
-        feed(frame(velocity: 0.5, displacement: 0.05))
-        // Only 4 rest samples: dwell of 5 not met, rep stays open.
-        for _ in 0..<4 {
-            feed(frame(velocity: 0.0, displacement: 0.0))
-        }
-        XCTAssertEqual(recorder.reps.count, 0)
-
-        feed(frame(velocity: 0.0, displacement: 0.0))
-        XCTAssertEqual(recorder.reps.count, 1)
-    }
-
-    func testRepTriggerAboveThreshold() {
-        feed(frame(velocity: 0.0, displacement: 0.01))
-        XCTAssertEqual(recorder.reps.count, 0)
-
-        feedRep(velocity: 0.5, displacement: 0.05)
-        XCTAssertEqual(recorder.reps.count, 1)
-        XCTAssertEqual(recorder.reps[0].index, 1)
-    }
-
-    // MARK: - Spike handling
-
-    /// A single impossible sample (20 m/s) must not pollute peak or mean.
-    func testSpikeVelocityIgnored() {
-        feed(frame(velocity: 0.4, displacement: 0.10))
-        feed(frame(velocity: 0.4, displacement: 0.20))
-        feed(frame(velocity: 0.4, displacement: 0.30))
-        feed(frame(velocity: 20.0, displacement: 0.40)) // sensor spike
-        feed(frame(velocity: 0.4, displacement: 0.50))
-        for _ in 0..<5 {
-            feed(frame(velocity: 0.0, displacement: 0.0))
-        }
-
-        let rep = recorder.reps[0]
-        XCTAssertEqual(rep.meanVelocity, 0.4, accuracy: 0.0001)
-        XCTAssertEqual(rep.peakVelocity, 0.4, accuracy: 0.0001)
-        XCTAssertEqual(recorder.peakVelocity, 0.4, accuracy: 0.0001)
-    }
-
-    // MARK: - Demo playback
-
-    /// The synthetic stream must travel the whole pipeline and produce reps.
-    func testDemoPlaybackProducesCompleteReps() {
-        let duration = 7.0 // two full 3 s squat cycles
-        let step = 1.0 / MFXDemoPlayback.sampleRate
-        var t = 0.0
-        while t < duration {
-            let sample = MFXDemoPlayback.sample(at: t)
-            feed(MFXDemoPlayback.frame(velocity: sample.velocity, displacement: sample.displacement))
-            t += step
-        }
-
-        XCTAssertEqual(recorder.reps.count, 2)
-        for rep in recorder.reps {
-            XCTAssertGreaterThan(rep.peakVelocity, 0.3)
-            XCTAssertLessThanOrEqual(rep.peakVelocity, 1.2)
-            XCTAssertEqual(rep.distance, 0.55, accuracy: 0.02)
-            // Frames are fed synchronously here, so wall-clock duration is not
-            // meaningful; it is covered by the timed demo playback in the app.
-            XCTAssertGreaterThanOrEqual(rep.duration, 0)
-        }
     }
 
     // MARK: - CSV
 
-    func testCSVRoundTrip() throws {
-        feedRep(velocity: 0.5, displacement: 0.10)
-        feedRep(velocity: 0.6, displacement: 0.15)
+    func testCSVExportWritesHeaderAndRows() throws {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(recorder.reps.count, 1)
 
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mfx_test_\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-csv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
 
-        let url = try recorder.exportCSV(to: dir)
-        let content = try String(contentsOf: url, encoding: .utf8)
-        let lines = content.components(separatedBy: "\n")
+        let url = try recorder.exportCSV(to: directory)
+        let contents = try String(contentsOf: url, encoding: .utf8)
+        let lines = contents.split(separator: "\n")
 
         XCTAssertEqual(lines.first, "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s")
-        XCTAssertEqual(lines.count, 3) // header + 2 reps
+        XCTAssertEqual(lines.count, 2, "one rep → header + one row")
         XCTAssertTrue(lines[1].hasPrefix("1,"))
-        XCTAssertTrue(lines[2].hasPrefix("2,"))
     }
 }

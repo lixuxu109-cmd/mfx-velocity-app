@@ -161,29 +161,57 @@ struct DevicePickerSheet: View {
     }
 }
 
-/// Read-only dump of the connected device's GATT tree — the evidence needed to
-/// know whether the sensor exposes a vendor data service at all.
+/// Live dump of the connected device's GATT tree plus the frame counters that
+/// tell you whether the accelerometer stream is actually running.
+///
+/// The distinction matters for this hardware: "connected" and "subscribed" are
+/// not the same as "streaming". `9949EA03` must show frames before the app can
+/// measure a rep, and if it stays at zero the stream-enable command is the
+/// first thing to retry.
 struct GATTInspectorSheet: View {
-    let services: [MFXGATTService]
-    let deviceName: String?
-    let frameCount: Int
+    @ObservedObject var client: MFXBLEClient
     @Environment(\.dismiss) private var dismiss
 
+    private var services: [MFXGATTService] { client.gattServices }
     private var notifiableCount: Int {
         services.reduce(0) { $0 + $1.notifiableCount }
+    }
+    private var vendorServiceCount: Int {
+        services.filter(\.isVendorService).count
+    }
+    private var dataFrames: Int {
+        client.frameCounts[MFXProtocol.accelerometerCharacteristicUUID] ?? 0
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    row("设备", deviceName ?? "—")
+                    row("设备", client.lastConnectedDeviceName ?? "—")
                     row("服务", "\(services.count)")
+                    row("厂商服务", "\(vendorServiceCount)")
                     row("可订阅特征", "\(notifiableCount)")
-                    row("已收到帧", "\(frameCount)")
+                    row("全部帧", "\(client.frameCount)")
+                    row("EA03 数据帧", "\(dataFrames)")
+                    row("启动命令", client.streamActivationAttempts == 0
+                          ? "未发送"
+                          : "已发送 \(client.streamActivationAttempts) 次")
+                    Button {
+                        client.activateStream()
+                    } label: {
+                        Label("重新激活数据流（写 0x01 到 EA01/EA02）", systemImage: "bolt.fill")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .disabled(client.state != .ready)
                 } footer: {
-                    if notifiableCount == 0 {
-                        Text("没有找到可订阅特征：设备可能还没进入推流状态。请在传感器上开始一次测量后重连。")
+                    if dataFrames > 0 {
+                        Text("数据流正常：9949EA03 在推帧，动作识别依赖这一路。")
+                            .foregroundStyle(Theme.accent)
+                    } else if client.state == .ready {
+                        Text("已连上但没有数据帧。传感器不主动推流时，需要写启动命令；重试无效时断开重连一次。")
+                            .foregroundStyle(.orange)
+                    } else if notifiableCount == 0 {
+                        Text("没有找到可订阅特征：设备可能还没进入推流状态。")
                             .foregroundStyle(.orange)
                     }
                 }
@@ -196,23 +224,7 @@ struct GATTInspectorSheet: View {
                                 .foregroundStyle(.tertiary)
                         } else {
                             ForEach(service.characteristics) { characteristic in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(shortUUID(characteristic.uuid))
-                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                        if characteristic.isNotifiable {
-                                            Text("可订阅")
-                                                .font(.system(size: 9, weight: .bold))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(Theme.accent.opacity(0.18), in: Capsule())
-                                                .foregroundStyle(Theme.accent)
-                                        }
-                                    }
-                                    Text(characteristic.summary)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(.tertiary)
-                                }
+                                characteristicRow(characteristic)
                             }
                         }
                     } header: {
@@ -220,14 +232,14 @@ struct GATTInspectorSheet: View {
                             Text(shortUUID(service.uuid))
                                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                             Spacer()
-                            if service.isStandardAppleService {
+                            if service.isVendorService {
+                                Text("MFX 厂商服务")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(Theme.accent)
+                            } else if service.isStandardAppleService {
                                 Text("标准服务")
                                     .font(.system(size: 9))
                                     .foregroundStyle(.tertiary)
-                            } else {
-                                Text("厂商服务")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(Theme.accent)
                             }
                         }
                     }
@@ -242,6 +254,49 @@ struct GATTInspectorSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func characteristicRow(_ characteristic: MFXGATTCharacteristic) -> some View {
+        let frames = client.frameCounts[MFXProtocol.normalized(characteristic.uuid)] ?? 0
+        let hex = client.lastFrameHex[MFXProtocol.normalized(characteristic.uuid)]
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(shortUUID(characteristic.uuid))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                if characteristic.isLiveStream {
+                    Text("实时数据")
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.18), in: Capsule())
+                        .foregroundStyle(Theme.accent)
+                } else if characteristic.isNotifiable {
+                    Text("可订阅")
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.18), in: Capsule())
+                        .foregroundStyle(Theme.accent)
+                }
+                Spacer()
+                if frames > 0 {
+                    Text("\(frames) 帧")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            HStack(spacing: 6) {
+                Text(characteristic.summary)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                if let hex {
+                    Text("· \(hex)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.quaternary)
+                }
+            }
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {

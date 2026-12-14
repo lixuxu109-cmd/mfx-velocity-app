@@ -17,14 +17,21 @@ public struct MFXDiscoveredDevice: Identifiable, Equatable, Sendable {
 
 /// CoreBluetooth link to the Move FactorX sensor.
 ///
-/// The client is protocol-agnostic: it scans, connects, walks the GATT tree,
-/// subscribes to every notify characteristic and forwards raw payloads to
-/// `onRawData`. Byte-level interpretation lives in `MFXDataParser`.
+/// The client is protocol-agnostic in the bytes it forwards, but not in how it
+/// connects: the MFX firmware only streams once its live characteristics are
+/// subscribed **and** the vendor app has written the start flag. That detail is
+/// what `docs/MFX-PROTOCOL.md` documents and what this class implements:
 ///
-/// The central manager is created lazily on the first scan: building one at
-/// launch parks on the Bluetooth stack (very slow on the simulator, wasteful
-/// on device), so the app starts instantly and only pays that cost when the
-/// user actually connects.
+/// 1. discover services (retry once if only Apple services appear — the vendor
+///    services are sometimes exposed a second after the link is up),
+/// 2. subscribe to the live-stream characteristics first (`9949EA03` / `EA04`),
+///    one at a time, watching each confirmation,
+/// 3. if no accelerometer frame arrives within a couple of seconds, write
+///    `0x01` to the stream-enable flags (`9949EA01` / `EA02`) and try again.
+///
+/// Every raw payload goes to `onFrame` together with its characteristic UUID;
+/// `MFXSessionRecorder` only feeds the accelerometer channel into the motion
+/// engine. Per-characteristic counters are published for the GATT diagnostic.
 ///
 /// All `@Published` state is mutated on the main queue (delegate queue), so
 /// SwiftUI observers are safe.
@@ -38,13 +45,23 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     @Published public private(set) var gattServices: [MFXGATTService] = []
     /// Name of the peripheral that is (or was last) connected.
     @Published public private(set) var lastConnectedDeviceName: String?
-    /// Raw notification frames received in this app run.
+    /// Raw frames received in this app run (all characteristics).
     @Published public private(set) var frameCount: Int = 0
     /// Timestamp of the most recent frame (nil before the first one).
     @Published public private(set) var lastFrameAt: Date?
+    /// Frames per characteristic UUID (short form is enough for the UI).
+    @Published public private(set) var frameCounts: [String: Int] = [:]
+    /// Last payload per characteristic, as a short hex string (diagnostic feed).
+    @Published public private(set) var lastFrameHex: [String: String] = [:]
+    /// Characteristics that are actually subscribed right now.
+    @Published public private(set) var subscribedCharacteristics: [String] = []
+    /// How many times the "start streaming" command was written.
+    @Published public private(set) var streamActivationAttempts: Int = 0
+    /// True once the accelerometer channel has delivered at least one frame.
+    @Published public private(set) var dataStreamIsLive = false
 
-    /// Raw notification payload sink. `MFXSessionRecorder` installs itself here.
-    public var onRawData: ((Data) -> Void)?
+    /// Raw payload sink: `(characteristicUUID, payload)`.
+    public var onFrame: ((String, Data) -> Void)?
 
     /// Name fragments used to pick the MFX device out of a crowded scan.
     public static let nameHints = ["mfx", "move factor", "movefactor", "mfx-sport", "vbt"]
@@ -55,8 +72,22 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     private var central: CBCentralManager?
     private var activePeripheral: CBPeripheral?
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
-    private var notifyCharacteristics: [CBCharacteristic] = []
     private var pendingServiceDiscoveries = 0
+    /// Notify characteristics found while walking the GATT tree.
+    private var discoveredNotifyCharacteristics: [CBCharacteristic] = []
+    /// `9949EA01` / `EA02` — write `0x01` to ask the sensor to stream.
+    private var controlCharacteristics: [CBCharacteristic] = []
+    /// Characteristics still waiting for `setNotifyValue`.
+    private var subscribeQueue: [CBCharacteristic] = []
+    /// Characteristic whose subscription confirmation is outstanding.
+    private var pendingSubscription: CBCharacteristic?
+    /// Count of subscriptions the peripheral refused.
+    private var subscriptionErrorCount = 0
+    /// Subscriptions we tried to open (confirmations included).
+    private var subscriptionAttemptCount = 0
+    private var subscriptionWatchdog: DispatchWorkItem?
+    private var activationTimer: DispatchWorkItem?
+    private var serviceRetryCount = 0
     /// Set by `connectFirstDevice()` so the first device found in a scan is
     /// connected automatically (one-tap connect flow).
     private var autoConnectOnDiscovery = false
@@ -210,28 +241,90 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     /// Tear the link down and go back to idle.
     public func disconnect() {
         cancelScanTimeout()
+        cancelSubscriptionWork()
+        cancelActivationWork()
         autoConnectOnDiscovery = false
         pendingReconnect = nil
         if let peripheral = activePeripheral, peripheral.state != .disconnected {
             central?.cancelPeripheralConnection(peripheral)
         }
         activePeripheral = nil
-        notifyCharacteristics.removeAll()
+        discoveredNotifyCharacteristics.removeAll()
+        subscribeQueue.removeAll()
+        controlCharacteristics.removeAll()
+        subscribedCharacteristics.removeAll()
+        subscriptionErrorCount = 0
+        subscriptionAttemptCount = 0
         pendingServiceDiscoveries = 0
+        dataStreamIsLive = false
         state = .idle
+    }
+
+    // MARK: - Stream activation
+
+    /// Ask the sensor to start pushing data. The vendor app does this by
+    /// writing a single `0x01` to the stream-enable flags; without it the
+    /// firmware stays silent on every notify characteristic.
+    ///
+    /// Safe to call repeatedly — the UI exposes it as "重新激活数据流".
+    public func activateStream() {
+        guard let peripheral = activePeripheral, peripheral.state == .connected else { return }
+        guard !controlCharacteristics.isEmpty else {
+            streamActivationAttempts += 1
+            return
+        }
+        streamActivationAttempts += 1
+        for characteristic in controlCharacteristics {
+            let type: CBCharacteristicWriteType =
+                characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
+            peripheral.writeValue(Data([0x01]), for: characteristic, type: type)
+        }
+        scheduleActivationCheck()
+    }
+
+    private func cancelActivationWork() {
+        activationTimer?.cancel()
+        activationTimer = nil
+    }
+
+    /// Watch for the first accelerometer frame; if it does not arrive, write
+    /// the start flag (up to two attempts) instead of leaving the user with a
+    /// "connected but silent" screen.
+    private func scheduleActivationCheck() {
+        cancelActivationWork()
+        guard streamActivationAttempts < 2 else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.state == .ready, !self.dataStreamIsLive else { return }
+            self.activateStream()
+        }
+        activationTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
     }
 
     // MARK: - Frame injection (demo playback / tests)
 
-    /// Push a raw frame through the same sink the BLE notifications use.
-    /// Returns false when no recorder is attached.
+    /// Push an accelerometer packet through the same sink the BLE notifications
+    /// use. Returns false when no consumer is attached.
     @discardableResult
     public func simulate(_ frame: Data) -> Bool {
-        guard let sink = onRawData else { return false }
+        guard let sink = onFrame else { return false }
+        let uuid = MFXProtocol.accelerometerCharacteristicUUID
+        noteFrame(characteristic: uuid, data: frame)
+        sink(uuid, frame)
+        return true
+    }
+
+    private func noteFrame(characteristic uuid: String, data: Data) {
+        let key = MFXProtocol.normalized(uuid)
         frameCount += 1
         lastFrameAt = Date()
-        sink(frame)
-        return true
+        frameCounts[key, default: 0] += 1
+        lastFrameHex[key] = data.prefix(6).map { String(format: "%02x", $0) }.joined(separator: " ")
+        if MFXProtocol.isAccelerometer(key), !dataStreamIsLive {
+            dataStreamIsLive = true
+            cancelActivationWork()
+        }
     }
 
     // MARK: - Helpers
@@ -310,6 +403,16 @@ extension MFXBLEClient: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         state = .discoveringServices
         gattServices.removeAll()
+        frameCounts.removeAll()
+        lastFrameHex.removeAll()
+        subscribedCharacteristics.removeAll()
+        discoveredNotifyCharacteristics.removeAll()
+        subscribeQueue.removeAll()
+        controlCharacteristics.removeAll()
+        pendingServiceDiscoveries = 0
+        serviceRetryCount = 0
+        streamActivationAttempts = 0
+        dataStreamIsLive = false
         lastConnectedDeviceName = peripheral.name
         UserDefaults.standard.set(
             peripheral.identifier.uuidString,
@@ -317,7 +420,7 @@ extension MFXBLEClient: CBCentralManagerDelegate {
         )
         peripheral.delegate = self
         if let services = peripheral.services, !services.isEmpty {
-            beginSubscribing(services, on: peripheral)
+            adoptServices(services, on: peripheral)
         } else {
             peripheral.discoverServices(nil)
         }
@@ -337,10 +440,20 @@ extension MFXBLEClient: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        cancelSubscriptionWork()
+        cancelActivationWork()
         activePeripheral = nil
-        notifyCharacteristics.removeAll()
+        discoveredNotifyCharacteristics.removeAll()
+        subscribeQueue.removeAll()
+        controlCharacteristics.removeAll()
         pendingServiceDiscoveries = 0
+        dataStreamIsLive = false
         state = .disconnected
+    }
+
+    private func adoptServices(_ services: [CBService], on peripheral: CBPeripheral) {
+        gattServices = services.map { MFXGATTService(uuid: $0.uuid.uuidString) }
+        beginSubscribing(services, on: peripheral)
     }
 
     private func beginSubscribing(_ services: [CBService], on peripheral: CBPeripheral) {
@@ -358,11 +471,10 @@ extension MFXBLEClient: CBPeripheralDelegate {
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard error == nil, let services = peripheral.services, !services.isEmpty else {
-            state = .failed("设备没有暴露任何 GATT 服务。请在传感器上开始一次测量后重试。")
+            state = .failed("设备没有暴露任何 GATT 服务。请重新上电后再试。")
             return
         }
-        gattServices = services.map { MFXGATTService(uuid: $0.uuid.uuidString) }
-        beginSubscribing(services, on: peripheral)
+        adoptServices(services, on: peripheral)
     }
 
     public func peripheral(
@@ -372,7 +484,8 @@ extension MFXBLEClient: CBPeripheralDelegate {
     ) {
         pendingServiceDiscoveries -= 1
 
-        let discovered = (service.characteristics ?? []).map { characteristic -> MFXGATTCharacteristic in
+        let characteristics = service.characteristics ?? []
+        let discovered = characteristics.map { characteristic -> MFXGATTCharacteristic in
             var properties: [String] = []
             let flags = characteristic.properties
             if flags.contains(.read) { properties.append("read") }
@@ -380,31 +493,119 @@ extension MFXBLEClient: CBPeripheralDelegate {
             if flags.contains(.writeWithoutResponse) { properties.append("write-no-resp") }
             if flags.contains(.notify) { properties.append("notify") }
             if flags.contains(.indicate) { properties.append("indicate") }
-            return MFXGATTCharacteristic(
+            var model = MFXGATTCharacteristic(
                 uuid: characteristic.uuid.uuidString,
                 properties: properties
             )
+            model.frameCount = frameCounts[MFXProtocol.normalized(characteristic.uuid.uuidString)] ?? 0
+            return model
         }
         if let index = gattServices.firstIndex(where: { $0.uuid == service.uuid.uuidString }) {
             gattServices[index].characteristics = discovered
         }
 
-        if let characteristics = service.characteristics {
-            for characteristic in characteristics
-            where characteristic.properties.contains(.notify)
+        for characteristic in characteristics {
+            let uuid = characteristic.uuid.uuidString
+            if characteristic.properties.contains(.notify)
                 || characteristic.properties.contains(.indicate) {
-                notifyCharacteristics.append(characteristic)
-                peripheral.setNotifyValue(true, for: characteristic)
+                if !discoveredNotifyCharacteristics.contains(where: { $0.uuid == characteristic.uuid }) {
+                    discoveredNotifyCharacteristics.append(characteristic)
+                }
+            }
+            if MFXProtocol.isStreamControl(uuid),
+               !controlCharacteristics.contains(where: { $0.uuid == characteristic.uuid }) {
+                controlCharacteristics.append(characteristic)
             }
         }
 
         guard pendingServiceDiscoveries <= 0 else { return }
+        startSubscriptions(on: peripheral)
+    }
 
-        if notifyCharacteristics.isEmpty {
-            state = .failed("没有可订阅的数据特征。请在传感器上开始一次测量后重试。")
-        } else {
-            state = .ready
+    /// Subscribe to the live-stream characteristics first, one at a time.
+    ///
+    /// Bursting a CCCD write for every notifiable characteristic (the old
+    /// behaviour: 29 writes in a single run loop turn) leaves this firmware
+    /// silent — the vendor app subscribes sequentially, and so do we.
+    private func startSubscriptions(on peripheral: CBPeripheral) {
+        cancelSubscriptionWork()
+
+        // Some firmware revisions only expose the vendor services once the link
+        // has settled: enumerate again before concluding they are absent. This
+        // is deterministic — the retry happens here, before any CCCD write.
+        if !gattServices.contains(where: \.isVendorService), serviceRetryCount < 2 {
+            serviceRetryCount += 1
+            state = .discoveringServices
+            peripheral.discoverServices(nil)
+            return
         }
+
+        let liveStream = discoveredNotifyCharacteristics.filter {
+            MFXProtocol.isLiveStream($0.uuid.uuidString)
+        }
+        // Prefer the accelerator, then the gyroscope; if this unit exposes no
+        // vendor stream at all, fall back to every notifiable characteristic
+        // (a different sensor backend may still work).
+        let ordered: [CBCharacteristic]
+        if liveStream.isEmpty {
+            ordered = discoveredNotifyCharacteristics.sorted {
+                $0.uuid.uuidString < $1.uuid.uuidString
+            }
+        } else {
+            ordered = liveStream.sorted { lhs, rhs in
+                let left = MFXProtocol.isAccelerometer(lhs.uuid.uuidString) ? 0 : 1
+                let right = MFXProtocol.isAccelerometer(rhs.uuid.uuidString) ? 0 : 1
+                return left < right
+            }
+        }
+
+        guard !ordered.isEmpty else {
+            state = .failed("没有可订阅的数据特征（设备未暴露 9949EA03）。请重新上电后再试。")
+            return
+        }
+
+        state = .subscribing
+        subscribeQueue = ordered
+        subscribeNext(on: peripheral)
+    }
+
+    private func subscribeNext(on peripheral: CBPeripheral) {
+        guard let characteristic = subscribeQueue.first else {
+            finishSubscriptions()
+            return
+        }
+        subscribeQueue.removeFirst()
+        pendingSubscription = characteristic
+        peripheral.setNotifyValue(true, for: characteristic)
+
+        // Never stall the chain on a confirmation that never comes.
+        let watchdog = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self, let peripheral else { return }
+            guard self.pendingSubscription?.uuid == characteristic.uuid else { return }
+            self.pendingSubscription = nil
+            self.subscribeNext(on: peripheral)
+        }
+        subscriptionWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: watchdog)
+    }
+
+    private func finishSubscriptions() {
+        cancelSubscriptionWork()
+        guard !subscribedCharacteristics.isEmpty else {
+            let detail = subscriptionErrorCount > 0
+                ? "（设备拒绝了 \(subscriptionErrorCount) 个订阅）"
+                : "（设备没有确认订阅）"
+            state = .failed("订阅数据特征失败\(detail)，请断开后重连。")
+            return
+        }
+        state = .ready
+        scheduleActivationCheck()
+    }
+
+    private func cancelSubscriptionWork() {
+        subscriptionWatchdog?.cancel()
+        subscriptionWatchdog = nil
+        pendingSubscription = nil
     }
 
     public func peripheral(
@@ -413,9 +614,9 @@ extension MFXBLEClient: CBPeripheralDelegate {
         error: Error?
     ) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
-        frameCount += 1
-        lastFrameAt = Date()
-        onRawData?(data)
+        let uuid = characteristic.uuid.uuidString
+        noteFrame(characteristic: uuid, data: data)
+        onFrame?(MFXProtocol.normalized(uuid), data)
     }
 
     public func peripheral(
@@ -423,8 +624,17 @@ extension MFXBLEClient: CBPeripheralDelegate {
         didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        if let error {
-            state = .failed("订阅数据特征失败：\(error.localizedDescription)")
+        let uuid = MFXProtocol.normalized(characteristic.uuid.uuidString)
+        subscriptionAttemptCount += 1
+        if error == nil, characteristic.isNotifying,
+           !subscribedCharacteristics.contains(uuid) {
+            subscribedCharacteristics.append(uuid)
+        } else if error != nil {
+            subscriptionErrorCount += 1
         }
+
+        guard pendingSubscription?.uuid == characteristic.uuid else { return }
+        cancelSubscriptionWork()
+        subscribeNext(on: peripheral)
     }
 }

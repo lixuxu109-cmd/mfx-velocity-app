@@ -3,27 +3,33 @@ import Foundation
 /// Synthesises a realistic squat stream so the app can be demonstrated (and
 /// the rep pipeline exercised) without the MFX hardware.
 ///
-/// The generator emits the same 16-byte frame layout the placeholder parser
-/// expects (two little-endian doubles: velocity, displacement), so demo data
-/// travels the exact production path: client → parser → recorder → UI.
+/// It emits the same 20-byte accelerometer packets the sensor sends (packet
+/// counter + three (X, Y, Z) samples in 0.1 mg LSB, see `MFXProtocol`), so demo
+/// data travels the exact production path: client → engine → UI. The waveform
+/// is the one the validated web prototype used: a tilted resting gravity
+/// vector, a fast drop, a slower drive back, then rest.
 public final class MFXDemoPlayback {
 
-    /// Frames per second of the synthetic stream (~60 Hz, close to an IMU stream).
-    public static let sampleRate: Double = 60
+    /// Packets per second (the hardware streams at 22–33 Hz).
+    public static let sampleRate: Double = 25
 
-    /// Length of one rest + squat cycle in seconds.
-    private static let cycle: Double = 3.0
-    /// Rest before the movement starts.
-    private static let restLead: Double = 0.8
-    /// Duration of the down-and-up movement.
-    private static let movement: Double = 2.2
-    /// Eccentric depth of the squat in metres.
-    private static let depth: Double = 0.55
+    /// Length of one rest + squat + settle cycle in seconds.
+    public static let cycle: Double = 6.2
+    /// Quiet lead-in: long enough for the engine to learn gravity (1.2 s) and
+    /// arm the trigger (0.6 s).
+    static let leadQuiet: Double = 2.0
+    /// Down-and-up movement.
+    private static let movement: Double = 3.0
+    /// Resting gravity vector in LSB, as measured on a real unit clamped to a
+    /// bar (≈1.39 g in LSB terms, tilted: the vertical axis dominates channel 2).
+    /// The magnitude matters: the engine calibrates its sensitivity from it
+    /// (s = 981/|g| mg/LSB), exactly as it does on hardware.
+    public static let restingGravity: [Double] = [-5400, 500, 12800]
 
     private let emit: (Data) -> Void
     private var timer: DispatchSourceTimer?
-    private var elapsed: Double = 0
     private var startedAt: Date?
+    private var counter: UInt16 = 0
 
     public init(emit: @escaping (Data) -> Void) {
         self.emit = emit
@@ -33,8 +39,8 @@ public final class MFXDemoPlayback {
 
     public func start() {
         guard timer == nil else { return }
-        elapsed = 0
         startedAt = Date()
+        counter = 0
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(
             deadline: .now(),
@@ -53,50 +59,59 @@ public final class MFXDemoPlayback {
     }
 
     private func tick() {
-        // Follow the wall clock: a coalesced timer tick must not stretch the
-        // synthetic reps in time (the app shows real durations).
+        // Follow the wall clock so a coalesced timer tick cannot stretch the
+        // synthetic reps in time.
         guard let startedAt else { return }
-        elapsed = Date().timeIntervalSince(startedAt)
+        let elapsed = Date().timeIntervalSince(startedAt)
         let sample = Self.sample(at: elapsed)
-        emit(Self.frame(velocity: sample.velocity, displacement: sample.displacement))
+        counter &+= 1
+        emit(MFXProtocol.encodeAccelerometer(
+            counter: counter,
+            x: sample.x,
+            y: sample.y,
+            z: sample.z
+        ))
     }
 
     // MARK: - Kinematics
 
-    /// Squat kinematics for a given time: a rest period, then a smooth
-    /// eccentric down / concentric up movement, then rest again.
-    /// Displacement is relative to the standing position (down is negative).
-    public static func sample(at time: Double) -> (velocity: Double, displacement: Double) {
-        let phase = time.truncatingRemainder(dividingBy: cycle)
-
-        guard phase >= restLead else {
-            // Standing still, with a whisper of sensor noise.
-            return (velocity: 0.003 * sin(time * 5.1), displacement: 0.001 * sin(time * 2.3))
+    /// Movement profile in LSB, relative to the resting gravity: a short drop
+    /// impulse, an unaccelerated coast down, a drive impulse that reverses the
+    /// bar, a coast up, and a brake that stops it at the top. This is the shape
+    /// a real IMU trace has (hard turnaround shocks, near-zero coast), and it
+    /// produces a squat around 0.5 m of travel at ~0.5 m/s mean velocity.
+    static func movementProfile(at u: Double) -> Double {
+        func shock(_ start: Double, _ duration: Double, _ amplitude: Double) -> Double {
+            guard u >= start, u < start + duration else { return 0 }
+            return amplitude * sin((u - start) / duration * Double.pi)
         }
-
-        let u = (phase - restLead) / movement
-        guard u < 1 else {
-            return (velocity: 0.0, displacement: 0.0)
-        }
-
-        let angle = Double.pi * u
-        let displacement = -depth * sin(angle)
-        // d/dt of the displacement curve, in metres per second.
-        let velocity = -depth * Double.pi / movement * cos(angle)
-        // Small deterministic wobble keeps the stream from looking synthetic.
-        let wobble = 0.02 * sin(time * 23.0) + 0.01 * sin(time * 7.0)
-        return (velocity: velocity + wobble, displacement: displacement + 0.002 * sin(time * 11.0))
+        return shock(0.00, 0.14, -24000)     // drop: builds downward velocity
+            + shock(0.58, 0.18, 26000)       // drive: brake, then reverse upward
+            + shock(1.42, 0.16, -12000)      // stop at the top
     }
 
-    // MARK: - Frame encoding
+    /// One (X, Y, Z) sample in LSB for a given time, in device-fixed axes: only
+    /// the first channel carries the movement, all three carry gravity.
+    public static func sample(at time: Double) -> (x: Double, y: Double, z: Double) {
+        let phase = time.truncatingRemainder(dividingBy: cycle)
+        var vertical = 40 * sin(time * 30)  // sensor noise at rest
 
-    /// Encode one frame in the placeholder wire format (16 bytes, two LE doubles).
-    public static func frame(velocity: Double, displacement: Double) -> Data {
-        var buffer = Data(capacity: 16)
-        var v = velocity.bitPattern.littleEndian
-        var d = displacement.bitPattern.littleEndian
-        withUnsafeBytes(of: &v) { buffer.append(contentsOf: $0) }
-        withUnsafeBytes(of: &d) { buffer.append(contentsOf: $0) }
-        return buffer
+        if phase >= leadQuiet, phase < leadQuiet + movement {
+            vertical += movementProfile(at: phase - leadQuiet)
+        } else if phase >= leadQuiet + movement {
+            vertical = 40 * sin(phase * 24)
+        }
+
+        // The bar moves along the sensor's measuring axis, which on a real
+        // mount is the gravity direction: the movement is added along that
+        // unit vector so the engine's projection sees the full amplitude.
+        let norm = (restingGravity[0] * restingGravity[0]
+            + restingGravity[1] * restingGravity[1]
+            + restingGravity[2] * restingGravity[2]).squareRoot()
+        return (
+            x: restingGravity[0] + vertical * restingGravity[0] / norm,
+            y: restingGravity[1] + vertical * restingGravity[1] / norm,
+            z: restingGravity[2] + vertical * restingGravity[2] / norm
+        )
     }
 }
