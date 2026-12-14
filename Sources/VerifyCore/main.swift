@@ -259,6 +259,22 @@ runBlock("recorder-archive", {
     let rows = (try? String(contentsOf: url, encoding: .utf8).split(separator: "\n")) ?? []
     assert(rows.count == r.reps.count + 1, "recorder-archive", "rows")
     assert(rows.first.map(String.init) == MFXSessionArchive.csvHeader, "recorder-archive", "header")
+
+    // JSON sidecar with the full trace.
+    let sidecars = (try? FileManager.default.contentsOfDirectory(
+        at: url.deletingLastPathComponent(),
+        includingPropertiesForKeys: nil
+    ))?.filter { $0.pathExtension == "json" } ?? []
+    assert(sidecars.count == 1, "recorder-archive", "json")
+    if let jsonURL = sidecars.first,
+       let payload = try? JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any] {
+        assert(payload["schema"] as? Int == MFXSessionArchive.jsonSchemaVersion, "recorder-archive", "schema")
+        let jsonReps = payload["reps"] as? [[String: Any]] ?? []
+        assert(jsonReps.count == r.reps.count, "recorder-archive", "json-reps")
+        assert(!(jsonReps.first?["samples"] as? [[String: Any]] ?? []).isEmpty, "recorder-archive", "samples")
+    } else {
+        assert(false, "recorder-archive", "json-read")
+    }
 })
 
 runBlock("recorder-csv", {

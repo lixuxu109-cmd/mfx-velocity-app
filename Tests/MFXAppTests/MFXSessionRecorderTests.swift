@@ -150,6 +150,21 @@ final class MFXSessionRecorderTests: XCTestCase {
             .split(separator: "\n")
         XCTAssertEqual(lines.count, recorder.reps.count + 1)
         XCTAssertEqual(lines.first, Substring(MFXSessionArchive.csvHeader))
+
+        // Trace sidecar lands next to the summary.
+        let jsonURL = url.deletingLastPathComponent().appendingPathComponent(
+            MFXSessionArchive.jsonFileName(for: Date(timeIntervalSinceNow: -120))
+        )
+        _ = jsonURL // the exact session start is internal; assert any .json exists
+        let sidecars = try FileManager.default.contentsOfDirectory(
+            at: url.deletingLastPathComponent(),
+            includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "json" }
+        XCTAssertEqual(sidecars.count, 1)
+        let session = try JSONSerialization.jsonObject(with: Data(contentsOf: sidecars[0])) as? [String: Any]
+        let reps = try XCTUnwrap(session?["reps"] as? [[String: Any]])
+        XCTAssertEqual(reps.count, recorder.reps.count)
+        XCTAssertFalse((reps[0]["samples"] as? [[String: Any]])?.isEmpty ?? true)
     }
 
     func testArchiveKeepsOneFileForTheSession() throws {

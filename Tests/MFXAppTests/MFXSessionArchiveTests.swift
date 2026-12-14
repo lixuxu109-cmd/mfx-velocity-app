@@ -19,15 +19,32 @@ final class MFXSessionArchiveTests: XCTestCase {
     }
 
     private func rep(_ index: Int) -> RepSummary {
-        RepSummary(
+        let trace = (0..<5).map { step in
+            MFXRepSample(
+                id: step,
+                timeOffset: Double(step) * 0.04,
+                velocity: Double(step) * 0.2 - 0.2,
+                acceleration: Double(step) * 0.5 - 1.0
+            )
+        }
+        return RepSummary(
             index: index,
             startTime: start.addingTimeInterval(Double(index * 4)),
             endTime: start.addingTimeInterval(Double(index * 4) + 2),
             peakVelocity: 1.3,
             meanVelocity: 0.9,
             distance: 0.44,
-            duration: 2
+            duration: 2,
+            waveform: trace,
+            descentDriveCycles: 1
         )
+    }
+
+    private func csvFiles() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(
+            at: MFXSessionArchive.directory(in: base),
+            includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "csv" }
     }
 
     func testNoRepMeansNoFile() throws {
@@ -39,7 +56,12 @@ final class MFXSessionArchiveTests: XCTestCase {
 
     func testWritesHeaderAndRows() throws {
         let url = try XCTUnwrap(
-            MFXSessionArchive.save([rep(1), rep(2)], startedAt: start, in: base)
+            MFXSessionArchive.save(
+                [rep(1), rep(2)],
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666"
+            )
         )
         XCTAssertEqual(url.lastPathComponent, MFXSessionArchive.fileName(for: start))
         XCTAssertTrue(url.pathExtension == "csv")
@@ -50,6 +72,21 @@ final class MFXSessionArchiveTests: XCTestCase {
         XCTAssertEqual(lines.count, 3) // header + 2 reps
         XCTAssertTrue(lines[1].hasPrefix("1,"))
         XCTAssertTrue(lines[2].hasPrefix("2,"))
+
+        // The JSON sidecar carries the trace next to the summary.
+        let jsonURL = url.deletingLastPathComponent()
+            .appendingPathComponent(MFXSessionArchive.jsonFileName(for: start))
+        let payload = try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        let session = try XCTUnwrap(payload)
+        XCTAssertEqual(session["schema"] as? Int, MFXSessionArchive.jsonSchemaVersion)
+        XCTAssertEqual(session["device"] as? String, "MFX-S-004666")
+        let reps = try XCTUnwrap(session["reps"] as? [[String: Any]])
+        XCTAssertEqual(reps.count, 2)
+        XCTAssertEqual(reps[0]["index"] as? Int, 1)
+        XCTAssertEqual(reps[0]["descentDriveCycles"] as? Int, 1)
+        let samples = try XCTUnwrap(reps[0]["samples"] as? [[String: Any]])
+        XCTAssertEqual(samples.count, 5)
+        XCTAssertEqual(samples[1]["t"] as? Double ?? -1, 0.04, accuracy: 0.0001)
     }
 
     func testRewriteKeepsSameFileAndAddsRows() throws {
@@ -57,11 +94,7 @@ final class MFXSessionArchiveTests: XCTestCase {
         let url = try XCTUnwrap(
             MFXSessionArchive.save([rep(1), rep(2), rep(3)], startedAt: start, in: base)
         )
-        let files = try FileManager.default.contentsOfDirectory(
-            at: MFXSessionArchive.directory(in: base),
-            includingPropertiesForKeys: nil
-        )
-        XCTAssertEqual(files.count, 1, "the session keeps one file as reps accumulate")
+        XCTAssertEqual(try csvFiles().count, 1, "the session keeps one CSV as reps accumulate")
         let lines = try String(contentsOf: url, encoding: .utf8)
             .split(separator: "\n")
         XCTAssertEqual(lines.count, 4)
@@ -77,14 +110,18 @@ final class MFXSessionArchiveTests: XCTestCase {
                 retention: 2
             )
         }
-        let names = try FileManager.default.contentsOfDirectory(
-            at: MFXSessionArchive.directory(in: base),
-            includingPropertiesForKeys: nil
-        ).map(\.lastPathComponent).sorted()
-
+        let names = try csvFiles().map(\.lastPathComponent).sorted()
         XCTAssertEqual(names.count, 2)
         XCTAssertEqual(names[0], MFXSessionArchive.fileName(for: start.addingTimeInterval(2 * 3600)))
         XCTAssertEqual(names[1], MFXSessionArchive.fileName(for: start.addingTimeInterval(3 * 3600)))
+
+        // The pruned sessions' JSON sidecars go with them.
+        let leftovers = try FileManager.default.contentsOfDirectory(
+            at: MFXSessionArchive.directory(in: base),
+            includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertEqual(leftovers.count, 4, "two sessions × (csv + json)")
+        XCTAssertFalse(leftovers.contains(MFXSessionArchive.jsonFileName(for: start)))
     }
 
     func testCSVTextMatchesManualExportColumns() {

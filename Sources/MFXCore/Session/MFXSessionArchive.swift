@@ -1,12 +1,18 @@
 import Foundation
 
-/// Keeps a CSV copy of every session on disk, without waiting for the user to
+/// Keeps a copy of every session on disk, without waiting for the user to
 /// press "导出".
 ///
-/// Sessions land in `<Documents>/sessions/mfx_yyyyMMdd_HHmmss.csv` (the session
-/// start time). The file is rewritten after every rep, so it is complete even
-/// if the app is killed or the phone dies mid-session, and only the newest
-/// `retentionLimit` sessions are kept.
+/// Each session writes two files into `<Documents>/sessions/`:
+///
+/// * `mfx_yyyyMMdd_HHmmss.csv` — the five-number summary, one row per rep,
+///   same columns as the manual export (Excel-friendly);
+/// * `mfx_yyyyMMdd_HHmmss.json` — the same session plus the **full trace** of
+///   every rep (time / velocity / acceleration, 20–40 samples per second), so
+///   the movement can be analysed frame by frame off the phone.
+///
+/// Files are rewritten after every rep, so a session is complete even if the
+/// app is killed, and only the newest `retentionLimit` sessions are kept.
 public enum MFXSessionArchive {
 
     /// Sub-directory of Documents that holds the session files.
@@ -18,6 +24,9 @@ public enum MFXSessionArchive {
     /// Header line shared by the archive and the manual export.
     public static let csvHeader =
         "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s"
+
+    /// Version of the JSON sidecar layout.
+    public static let jsonSchemaVersion = 1
 
     // MARK: - Paths
 
@@ -38,7 +47,16 @@ public enum MFXSessionArchive {
     }()
 
     public static func fileName(for start: Date) -> String {
-        "mfx_\(fileNameFormatter.string(from: start)).csv"
+        baseName(for: start) + ".csv"
+    }
+
+    /// Same name, JSON sidecar extension.
+    public static func jsonFileName(for start: Date) -> String {
+        baseName(for: start) + ".json"
+    }
+
+    private static func baseName(for start: Date) -> String {
+        "mfx_\(fileNameFormatter.string(from: start))"
     }
 
     // MARK: - CSV
@@ -60,14 +78,16 @@ public enum MFXSessionArchive {
 
     // MARK: - Saving
 
-    /// Rewrite the session file for `reps`. Returns nil when there is nothing
-    /// to save yet (no rep ⇒ no file), and throws only on real I/O failures.
+    /// Rewrite the session files for `reps` (CSV summary + JSON trace).
+    /// Returns the CSV URL, or nil when there is nothing to save yet (no rep ⇒
+    /// no file). Throws only on real I/O failures.
     @discardableResult
     public static func save(
         _ reps: [RepSummary],
         startedAt: Date,
         in base: URL = appDocumentsDirectory,
-        retention: Int = retentionLimit
+        retention: Int = retentionLimit,
+        deviceName: String? = nil
     ) throws -> URL? {
         guard !reps.isEmpty else { return nil }
 
@@ -77,26 +97,110 @@ public enum MFXSessionArchive {
             withIntermediateDirectories: true
         )
 
-        let url = directory.appendingPathComponent(fileName(for: startedAt))
-        let data = Data((csvText(for: reps) + "\n").utf8)
-        try data.write(to: url, options: .atomic)
+        let csvURL = directory.appendingPathComponent(fileName(for: startedAt))
+        let csv = Data((csvText(for: reps) + "\n").utf8)
+        try csv.write(to: csvURL, options: .atomic)
+
+        if let json = try? jsonData(reps: reps, startedAt: startedAt, deviceName: deviceName) {
+            let jsonURL = directory.appendingPathComponent(jsonFileName(for: startedAt))
+            try? json.write(to: jsonURL, options: .atomic)
+        }
 
         prune(in: directory, keeping: retention)
-        return url
+        return csvURL
     }
 
-    /// Delete the oldest session files beyond `keeping`.
+    // MARK: - JSON sidecar
+
+    struct SessionFile: Codable {
+        struct Sample: Codable {
+            let t: Double
+            let v: Double
+            let a: Double
+        }
+
+        struct Rep: Codable {
+            let index: Int
+            let start: String
+            let end: String
+            let peakVelocity: Double
+            let meanVelocity: Double
+            let distance: Double
+            let duration: Double
+            let descentDriveCycles: Int
+            let samples: [Sample]
+        }
+
+        let schema: Int
+        let device: String
+        let startedAt: String
+        let savedAt: String
+        let reps: [Rep]
+    }
+
+    /// Build the JSON sidecar payload. Internal + separate so the tests can
+    /// check the trace without going through the file system.
+    static func sessionFile(
+        reps: [RepSummary],
+        startedAt: Date,
+        deviceName: String?,
+        savedAt: Date = Date()
+    ) -> SessionFile {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+
+        return SessionFile(
+            schema: jsonSchemaVersion,
+            device: deviceName ?? "unknown",
+            startedAt: formatter.string(from: startedAt),
+            savedAt: formatter.string(from: savedAt),
+            reps: reps.map { rep in
+                SessionFile.Rep(
+                    index: rep.index,
+                    start: formatter.string(from: rep.startTime),
+                    end: formatter.string(from: rep.endTime),
+                    peakVelocity: rep.peakVelocity,
+                    meanVelocity: rep.meanVelocity,
+                    distance: rep.distance,
+                    duration: rep.duration,
+                    descentDriveCycles: rep.descentDriveCycles,
+                    samples: rep.waveform.map {
+                        SessionFile.Sample(t: $0.timeOffset, v: $0.velocity, a: $0.acceleration)
+                    }
+                )
+            }
+        )
+    }
+
+    static func jsonData(
+        reps: [RepSummary],
+        startedAt: Date,
+        deviceName: String?
+    ) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(sessionFile(
+            reps: reps,
+            startedAt: startedAt,
+            deviceName: deviceName
+        ))
+    }
+
+    /// Delete the oldest sessions beyond `keeping`, removing each session's
+    /// CSV and JSON sidecar together.
     private static func prune(in directory: URL, keeping: Int) {
         guard keeping > 0 else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(
+        let sessions = Dictionary(grouping: (try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension.lowercased() == "csv" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+        )) ?? []) { $0.deletingPathExtension().lastPathComponent }
+        let names = sessions.keys.sorted()
 
-        guard files.count > keeping else { return }
-        for url in files.prefix(files.count - keeping) {
-            try? FileManager.default.removeItem(at: url)
+        guard names.count > keeping else { return }
+        for name in names.prefix(names.count - keeping) {
+            for url in sessions[name] ?? [] {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 }

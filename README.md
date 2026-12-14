@@ -32,7 +32,7 @@ open MFXApp.xcodeproj
 - 连接后 **GATT 诊断**：逐个特征的帧数 + 最近字节、启动命令次数，并可在面板里「重新激活数据流」
 - 实时速度读数（m/s，区分**向心 / 离心**）与位移（m）＋ 实时速度波形
 - 从 `9949EA03` 的 20 字节 IMU 包实时积分出速度/位移，自动动作（rep）检测：峰值速度、平均向心速度、动作幅度（ROM）、时长
-- 训练记录列表 + CSV 导出（系统分享面板）；**每完成一组自动存档**到 `Documents/sessions/`，App 被杀也不丢
+- 训练记录列表 + CSV 导出（系统分享面板）；**每完成一组自动存档**到 `Documents/sessions/`（`…csv` 汇总 + `…json` 逐帧波形），App 被杀也不丢
 - **单组回看**：点记录页任意一组 → 速度曲线、峰值点、最低点（离心→向心转折），并显示「下降→上升循环」次数，一眼分辨“一次猛蹲”和“两次被合并”
 - **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
 
@@ -57,7 +57,8 @@ MFXBLEClient ──(uuid, Data)──▶ MFXProtocol.decode ──▶ MFXMotionE
 - `MFXBLEClient`：懒加载 `CBCentralManager` → 扫描 → 连接 → 遍历 GATT → **顺序订阅**实时流特征（`EA03`/`EA04`，先加速度后陀螺）→ 无帧时写启动命令；暴露 `state` / `frameCounts` / `lastFrameHex` / `dataStreamIsLive` 给界面。
 - `MFXProtocol`：真机帧格式（20 字节 = 2B 计数器 + 3×XYZ int16，0.1 mg/LSB）与厂商 UUID；解码失败返回 nil（包头/残帧直接丢弃）。
 - `MFXMotionEngine`：重力 EMA + 方向投影 + 高通/平滑 + 速度积分（ZUPT 静置归零）+ 端点去趋势结算 ROM/向心均速，含三条丢弃规则（见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）。
-- `MFXSessionRecorder`：把引擎输出接到会话状态（日期映射、峰值、rep 列表、CSV）；时钟可注入，测试/回放按真实采样率驱动。
+- `MFXSessionRecorder`：把引擎输出接到会话状态（日期映射、峰值、rep 列表、CSV）；时钟可注入，测试/回放按真实采样率驱动；每组结束与退到后台时自动存档。
+- `MFXSessionArchive`：`Documents/sessions/` 下的会话文件——CSV 汇总（Excel 友好）+ JSON 侧车（含每组 `t/v/a` 逐帧波形、循环次数、设备名），保留最近 30 场，删旧时成对删除。
 - `MFXDemoPlayback`：25 Hz 合成 IMU 包（2 s 静置 + 3 s 深蹲动作 + 1.2 s 收尾），与真机同格式，因此模拟数据走的是**和生产完全相同的**解码与动作检测路径。
 - UI：训练页（大号速度读数 + 位移 + 波形 + 动作流）、记录页（历史卡片 + 汇总 + 分享导出）。
 
@@ -74,7 +75,7 @@ xcodebuild -project MFXApp.xcodeproj -scheme MFXApp \
 swift run VerifyCore
 ```
 
-34 个 XCTest / 45 条 VerifyCore 断言全部通过：协议解码（真实帧）、**真实抓包回放复现参考引擎的 rep（`dist`/`avgV` 误差 ≤ 0.005）**、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留数量）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
+34 个 XCTest / 49 条 VerifyCore 断言全部通过：协议解码（真实帧）、**真实抓包回放复现参考引擎的 rep（`dist`/`avgV` 误差 ≤ 0.005）**、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形侧车）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
 
 ## 硬件联调（macOS CLI 探针）
 

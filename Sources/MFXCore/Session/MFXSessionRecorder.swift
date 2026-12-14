@@ -168,10 +168,13 @@ public final class MFXSessionRecorder: ObservableObject {
     public func archiveSession() {
         guard !reps.isEmpty else { return }
         do {
+            let device = bleClient.lastConnectedDeviceName
+                ?? (isSimulating ? "simulated" : nil)
             lastArchiveURL = try MFXSessionArchive.save(
                 reps,
                 startedAt: sessionStartedAt,
-                in: archiveBaseDirectory
+                in: archiveBaseDirectory,
+                deviceName: device
             )
             archiveError = nil
         } catch {
