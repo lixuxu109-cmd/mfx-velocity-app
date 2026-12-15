@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bgA" cx="50%" cy="44%" r="72%">
+      <stop offset="0%" stop-color="#1a2116"/>
+      <stop offset="55%" stop-color="#0e1110"/>
+      <stop offset="100%" stop-color="#070909"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f1e6"/>
+      <stop offset="48%" stop-color="#d9d5c8"/>
+      <stop offset="52%" stop-color="#b8b4a7"/>
+      <stop offset="100%" stop-color="#8a877c"/>
+    </linearGradient>
+    <linearGradient id="sleeve" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7f4ea"/>
+      <stop offset="40%" stop-color="#cfcbc0"/>
+      <stop offset="55%" stop-color="#9c998e"/>
+      <stop offset="100%" stop-color="#6c6a62"/>
+    </linearGradient>
+    <linearGradient id="pod" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d2421"/>
+      <stop offset="100%" stop-color="#080a0a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bgA)"/>
+  <!-- instrument arc -->
+  <path d="M 230.1 457.4 A 300 300 0 0 1 793.9 457.4" fill="none" stroke="#b4e33d" stroke-width="26" stroke-linecap="round"/>
+  <!-- gauge ticks -->
+  <g stroke="#e8e4d8" stroke-width="11" stroke-linecap="round" opacity=".32">
+    <line x1="256.6" y1="426.0" x2="221.8" y2="399.4"/>
+    <line x1="363.9" y1="303.4" x2="341.7" y2="263.1"/>
+    <line x1="512" y1="260" x2="512" y2="204"/>
+    <line x1="660.1" y1="303.4" x2="682.3" y2="263.1"/>
+    <line x1="767.4" y1="426.0" x2="802.2" y2="399.4"/>
+  </g>
+  <line x1="512" y1="260" x2="512" y2="204" stroke="#b4e33d" stroke-width="14" stroke-linecap="round"/>
+  <!-- barbell -->
+  <rect x="138" y="644" width="748" height="38" rx="19" fill="url(#metal)"/>
+  <rect x="104" y="580" width="64" height="164" rx="20" fill="url(#sleeve)"/>
+  <rect x="176" y="606" width="40" height="112" rx="16" fill="#d8d4c8"/>
+  <rect x="856" y="580" width="64" height="164" rx="20" fill="url(#sleeve)"/>
+  <rect x="808" y="606" width="40" height="112" rx="16" fill="#d8d4c8"/>
+  <!-- sensor pod -->
+  <rect x="404" y="566" width="164" height="90" rx="36" fill="url(#pod)" stroke="#2c352f" stroke-width="7"/>
+  <circle cx="444" cy="612" r="14" fill="#b4e33d"/>
+  <rect x="474" y="600" width="64" height="11" rx="5.5" fill="#7f8b82" opacity=".85"/>
+  <rect x="474" y="624" width="40" height="9" rx="4.5" fill="#7f8b82" opacity=".45"/>
+  <!-- velocity marker -->
+  <circle cx="793.9" cy="457.4" r="22" fill="#b4e33d"/>
+  <circle cx="793.9" cy="457.4" r="42" fill="none" stroke="#b4e33d" stroke-width="6" opacity=".22"/>
+</svg>

@@ -1,2 +1,104 @@
-# mfx-velocity-app
-iOS app to connect Move FactorX (MFX) VBT device via BLE, extract velocity and distance data, with real-time feedback and CSV export.
+# MFX Velocity App
+
+iOS 客户端：连接 **Move FactorX (MFX)** VBT 设备，实时提取**速度**与**位移**数据，支持实时反馈与 CSV 导出。
+
+> 最近更新：项目已经在 **Xcode 里跑起来**。除了补齐 BLE 连接层与模拟数据回放，还把两页界面按设计三选一落地——**训练页用「仪器盘」、记录页用「训练日志」**（见下文「界面设计」），并加入 VBT 速度分区。
+
+![训练页](docs/screenshots/training.png)
+![记录页](docs/screenshots/session.png)
+![单组回看](docs/screenshots/rep-detail.png)
+
+## 在 Xcode 里运行
+
+```bash
+open MFXApp.xcodeproj
+# 选 iPhone 模拟器 → ⌘R
+```
+
+- **模拟器演示**：在 Scheme 的 Run → Arguments 里加 `-mfx-demo`，或者进 App 后打开「模拟数据」开关；前者会自动开始播放合成深蹲流。
+- **打开记录页**：Run 参数再加 `-mfx-tab-session`（截图/演示用）。
+- **真机**：连上 iPhone，签名后运行；首次扫描前需允许蓝牙权限（Info.plist 已声明 `NSBluetoothAlwaysUsageDescription`）。
+
+**硬件连接流程**：连接设备 → 设备列表选 MFX（名称匹配的排最前并标 `MFX`）→ 握手 → 订阅 `9949EA03` →
+若 2.5 s 内没有数据帧，自动向 `9949EA01`/`9949EA02` 写 `0x01` 启动推流 → **数据流已开**。
+状态下方 **GATT 诊断** 会显示每个特征各自的帧数与最近字节，`EA03 数据帧` 这一行是“能不能做动作捕捉”的唯一判据；
+断开后支持免扫描「重连上次设备」。协议细节见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)。
+
+工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成（`brew install xcodegen && xcodegen generate`）。生成结果已提交，日常改代码不需要重新生成；改了 target / 文件目录结构后再跑一次即可。
+
+## 功能
+
+- 扫描并连接 MFX 设备（列表选择 + 下次免扫描重连，按名称识别排前）
+- 连接后 **GATT 诊断**：逐个特征的帧数 + 最近字节、启动命令次数，并可在面板里「重新激活数据流」
+- 实时速度读数（m/s，区分**向心 / 离心**）与位移（m）＋ 实时速度波形
+- 从 `9949EA03` 的 20 字节 IMU 包实时积分出速度/位移（逐包 3 个连续样本，约 66–100 Hz），自动动作（rep）检测：峰值速度、平均向心速度、动作幅度（ROM）、时长；EA04 陀螺仪流已接入引擎的姿态传播，默认关闭、待受控转动标定
+- 训练记录列表 + CSV 导出（系统分享面板）；**每完成一组自动存档**到 `Documents/sessions/`（`…csv` 汇总 + `…json` 逐帧波形），App 被杀也不丢
+- **单组回看**：点记录页任意一组 → 速度曲线、峰值点、最低点（离心→向心转折），并显示「下降→上升循环」次数，一眼分辨“一次猛蹲”和“两次被合并”
+- 向心段 = 位置曲线最大抬升（谷→峰）：幅度 = 上升段位移，均速 = 上升段位移/时间，峰值 = 上升段最大速度；符号为**向上/向心为正**（旧版符号相反，曾把离心段当向心）
+- 精度修复（2026-12-15，对照标准奥杆慢动作视频）：窗口从动作起点开始（不再等 0.3 g 阈值，基线慢速 1.71 m/s² 也能抓全）；包计数器重建均匀时钟；测量用冻结的重力/偏置快照；去掉高通与动作期 ZUPT；灵敏度修正 1.9%；解析真值误差 ≤2%
+- **精度**：梯形积分；CSV 6 位小数、JSON 全精度、界面 3 位小数；JSON 侧车新增 `raw`（EA03/EA04 原始包 + 到达时间），可离线复跑引擎做视频真值对比
+- **行程标定**：用卷尺量一次真实行程，按 `真值/实测` 生成每台设备自己的比例系数（速度与幅度同时生效），并显示标定后残差；见记录页「行程标定」
+- **精度验证**：慢动作视频真值拍摄标准见 [docs/VIDEO-CALIBRATION.md](docs/VIDEO-CALIBRATION.md)（240 fps、450 mm 杠铃片参照、逐帧标点→MAE/SEE）
+- **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
+
+## 界面设计
+
+三版方向初稿在 [design-demos/](design-demos/)（HTML + 截图，选定记录见 `direction-approved.md`），最终采用 **A 训练页 + B 记录页**：
+
+- **训练页 · 仪器盘（A）**：深炭黑 + 单一青柠信号色；巨型速度读数、五段**速度分区刻度**（游标指当前位置）、位移行程条、实时速度波形与最近动作。等宽数字，面向训练中「一瞥即读」。
+- **记录页 · 训练日志（B）**：暖纸 + 墨黑 + 朱红批注；衬线数字（Georgia / 宋体）与账簿式逐组表格，强度分区堆叠条写在页脚，结尾是按本次数据生成的小结 + CSV 导出。两页分别用深/浅色方案，切换 tab 时状态栏自动适配。
+- **单组回看（记录页点开）**：同一套纸面语言画一条速度曲线——零线、正向填充、峰值红点、最低点虚线，下面用一句话说明循环次数与判定规则。
+- **共用领域模型**：`VelocityZone`（力量 / 加速力量 / 力量速度 / 速度力量 / 速度，阈值 0.50 / 0.75 / 1.00 / 1.30 m/s，Bryan Mann · GymAware 常用表，属训练处方参考而非生理硬边界）。
+
+## 架构
+
+```
+MFXBLEClient ──(uuid, Data)──▶ MFXProtocol.decode ──▶ MFXMotionEngine ──▶ MFXSessionRecorder ──▶ UI / CSV
+ (CoreBluetooth)               (20B IMU 包)          (重力/积分/rep 检测)   (会话状态+导出)
+        ▲                                                      ▲
+        └──────────── MFXDemoPlayback（同格式合成包，走同一条管线）┘
+```
+
+- `MFXBLEClient`：懒加载 `CBCentralManager` → 扫描 → 连接 → 遍历 GATT → **顺序订阅**实时流特征（`EA03`/`EA04`，先加速度后陀螺）→ 无帧时写启动命令；暴露 `state` / `frameCounts` / `lastFrameHex` / `dataStreamIsLive` 给界面。
+- `MFXProtocol`：真机帧格式（20 字节 = 2B 计数器 + 3×XYZ int16，0.1 mg/LSB）与厂商 UUID；解码失败返回 nil（包头/残帧直接丢弃）。
+- `MFXMotionEngine`：重力 EMA + 方向投影 + 冻结测量快照 + 动作起点窗口 + 梯形积分 + 端点去趋势结算 ROM/向心均速，含四条丢弃规则（见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）。
+- `MFXPacketClock`：用 16 位包计数器与到达时间滑动窗估计包间隔，重建均匀采样时钟（BLE 到达时间成簇）。
+- `MFXSessionRecorder`：把引擎输出接到会话状态（日期映射、峰值、rep 列表、CSV）；时钟可注入，测试/回放按真实采样率驱动；每组结束与退到后台时自动存档。
+- `MFXSessionArchive`：`Documents/sessions/` 下的会话文件——CSV 汇总（Excel 友好）+ JSON 侧车（含每组 `t/v/a` 逐帧波形、循环次数、设备名），保留最近 30 场，删旧时成对删除。
+- `MFXDemoPlayback`：25 Hz 合成 IMU 包（2 s 静置 + 3 s 深蹲动作 + 1.2 s 收尾），与真机同格式，因此模拟数据走的是**和生产完全相同的**解码与动作检测路径。
+- UI：训练页（大号速度读数 + 位移 + 波形 + 动作流）、记录页（历史卡片 + 汇总 + 分享导出）。
+
+**Target 划分**：`MFXCore`（framework：BLE 客户端、协议、运动引擎、录制器、模型，只依赖 Foundation + CoreBluetooth）；`MFXApp`（iOS App：SwiftUI）；`MFXAppTests`（XCTest，覆盖协议解码、真实抓包回放、运动引擎、模拟回放、CSV）。
+
+## 测试
+
+```bash
+# Xcode / 模拟器
+xcodebuild -project MFXApp.xcodeproj -scheme MFXApp \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
+
+# 没有 Xcode 时（纯 Swift 工具链）
+swift run VerifyCore
+```
+
+50 个 XCTest / 49 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
+
+## 硬件联调（macOS CLI 探针）
+
+`MFXScanTool` 是最小可用的 BLE 探针（仅 macOS），用于连接真机做协议逆向的数据采集：扫描外设 → 连接 → 枚举全部 GATT 服务与特征 → 订阅所有 notify 特征 → 十六进制打印并把原始通知帧落盘为 `.bin`。
+
+```bash
+swift build --target MFXScanTool
+.build/out/Products/Debug/MFXScanTool --connect MFX --duration 60 --out cap.bin
+```
+
+协议已确认（[docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)），探针现在主要用于复核固件差异：换固件/换单元时先看
+`EA03` 是否推帧、帧长是否仍为 20 字节。注意：CLI 进程由宿主拉起时，TCC 蓝牙权限归属于宿主 App。
+
+## 状态
+
+- ✅ Xcode 工程 + iOS App：训练页 / 记录页 / CSV 导出 / 模拟回放，模拟器与真机可运行
+- ✅ Core 层 BLE 连接、设备选择、逐特征 GATT 诊断、推流启动命令、上次设备重连、动作检测、导出（XCTest 覆盖）
+- ✅ 传感器路线已定：**MFX 硬件优先**；Push Band 无公开 SDK/协议、没有可复用现成方案，暂不引入（见 [docs/SENSOR-BACKENDS.md](docs/SENSOR-BACKENDS.md)）
+- ✅ 真机协议已打通：`9949EA03` 20 字节 IMU 包 → 速度/位移/rep（协议与证据见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）
+历史决策材料见 [DECISION_CARDS.md](DECISION_CARDS.md)、[DECISION_CARD_FINAL.md](DECISION_CARD_FINAL.md)。

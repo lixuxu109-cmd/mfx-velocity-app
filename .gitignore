@@ -1,0 +1,20 @@
+# Build artifacts
+.build/
+DerivedData/
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# Misc
+*.moved-aside
+
+# Local verification binaries
+verify_bin
+
+# Reverse-engineering captures (raw BLE logs, machine-specific)
+cap_*.bin
+cap_*.log

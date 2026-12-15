@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bgC" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#182016"/>
+      <stop offset="58%" stop-color="#0b0e0d"/>
+      <stop offset="100%" stop-color="#060807"/>
+    </radialGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbf8ed"/>
+      <stop offset="45%" stop-color="#ddd8cb"/>
+      <stop offset="58%" stop-color="#a8a498"/>
+      <stop offset="100%" stop-color="#77746b"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bgC)"/>
+  <!-- barbell diagonal (lower-left to upper-right) -->
+  <g transform="translate(512 512) scale(1.12) translate(-512 -512) rotate(-34 512 512)">
+    <rect x="150" y="506" width="724" height="30" rx="15" fill="url(#steel)"/>
+    <rect x="118" y="452" width="64" height="138" rx="20" fill="url(#steel)"/>
+    <rect x="190" y="474" width="38" height="94" rx="14" fill="#e8e4d7"/>
+    <rect x="842" y="452" width="64" height="138" rx="20" fill="url(#steel)"/>
+    <rect x="796" y="474" width="38" height="94" rx="14" fill="#e8e4d7"/>
+    <rect x="404" y="486" width="216" height="70" rx="30" fill="#0b0e0d" stroke="#2a322c" stroke-width="6"/>
+    <circle cx="446" cy="521" r="13" fill="#b4e33d"/>
+    <rect x="480" y="507" width="98" height="10" rx="5" fill="#8a958c" opacity=".85"/>
+    <rect x="480" y="531" width="58" height="8" rx="4" fill="#8a958c" opacity=".45"/>
+  </g>
+  <!-- lime velocity slash, curving slightly like a bar trace -->
+  <path d="M 248 232 C 400 300 470 420 512 512 C 560 612 620 740 784 790"
+        fill="none" stroke="#b4e33d" stroke-width="40" stroke-linecap="round"/>
+  <circle cx="248" cy="232" r="24" fill="#b4e33d"/>
+</svg>

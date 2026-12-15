@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="paper" cx="50%" cy="38%" r="78%">
+      <stop offset="0%" stop-color="#f6efdf"/>
+      <stop offset="65%" stop-color="#eee3ce"/>
+      <stop offset="100%" stop-color="#e4d7bd"/>
+    </radialGradient>
+    <filter id="tooth" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="3" seed="11" result="n"/>
+      <feColorMatrix in="n" type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.055"/></feComponentTransfer>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#paper)"/>
+  <rect width="1024" height="1024" filter="url(#tooth)" opacity=".65"/>
+  <g stroke="#17150f" stroke-width="2" opacity=".075">
+    <line x1="74" y1="190" x2="950" y2="190"/>
+    <line x1="74" y1="390" x2="950" y2="390"/>
+    <line x1="74" y1="590" x2="950" y2="590"/>
+    <line x1="74" y1="790" x2="950" y2="790"/>
+    <line x1="74" y1="990" x2="950" y2="990"/>
+  </g>
+  <line x1="112" y1="0" x2="112" y2="1024" stroke="#b3351e" stroke-width="4" opacity=".18"/>
+  <!-- per-rep peak log: three bars, the middle one is the session best -->
+  <rect x="300" y="486" width="96" height="284" rx="24" fill="#17150f"/>
+  <rect x="464" y="340" width="96" height="430" rx="24" fill="#b3351e"/>
+  <rect x="628" y="430" width="96" height="340" rx="24" fill="#17150f"/>
+  <!-- barbell baseline -->
+  <rect x="162" y="756" width="700" height="28" rx="14" fill="#17150f"/>
+  <rect x="136" y="692" width="58" height="156" rx="20" fill="#17150f"/>
+  <rect x="202" y="720" width="36" height="100" rx="14" fill="#17150f"/>
+  <rect x="830" y="692" width="58" height="156" rx="20" fill="#17150f"/>
+  <rect x="786" y="720" width="36" height="100" rx="14" fill="#17150f"/>
+  <rect x="454" y="748" width="116" height="44" rx="18" fill="#b3351e"/>
+  <circle cx="512" cy="770" r="9" fill="#f2e8d5"/>
+</svg>
