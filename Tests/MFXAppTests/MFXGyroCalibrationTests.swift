@@ -48,6 +48,56 @@ final class MFXGyroCalibrationTests: XCTestCase {
         XCTAssertLessThan(result.residualDegrees, 1.0)
     }
 
+
+    func testRecorderDrivesTheGuidedCalibrationWithRealPackets() throws {
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        let suite = "mfx.gyro.recorder.\(UUID().uuidString)"
+        recorder.calibrationDefaults = UserDefaults(suiteName: suite)!
+        recorder.archiveBaseDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-gyro-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: recorder.archiveBaseDirectory,
+            withIntermediateDirectories: true
+        )
+
+        var fakeTime = 0.0
+        recorder.clock = { fakeTime }
+        let trueScale = 0.0305
+        let rate = 30.0
+        let rawGyro = rate / trueScale
+        let dt = 0.03
+        var gravity = [0.0, 0.0, -10000.0]
+        var accelCounter: UInt16 = 100
+        var gyroCounter: UInt16 = 500
+
+        recorder.startGyroscopeCalibration()
+        var time = 0.0
+        while time <= 5.0 {
+            var gyro = [0.0, 0.0, 0.0]
+            if time >= 2.0 && time < 3.0 {
+                gyro[1] = rawGyro
+                gravity = rotate(gravity, w: [0, -rate * Double.pi / 180, 0], dt: dt)
+            }
+            fakeTime = time
+            accelCounter &+= 1
+            gyroCounter &+= 1
+            recorder.simulate(MFXProtocol.encodeAccelerometer(
+                counter: accelCounter, x: gravity[0], y: gravity[1], z: gravity[2]
+            ))
+            fakeTime = time
+            recorder.simulateGyroscope(MFXProtocol.encodeAccelerometer(
+                counter: gyroCounter, x: gyro[0], y: gyro[1], z: gyro[2]
+            ))
+            time += dt
+        }
+        fakeTime = 5.0
+        let result = try XCTUnwrap(recorder.finishGyroscopeCalibration())
+        XCTAssertTrue(result.isValid, "residual \(result.residualDegrees)")
+        XCTAssertEqual(result.scale, trueScale, accuracy: 0.001)
+        XCTAssertTrue(recorder.engine.gyroscopeEnabled)
+        XCTAssertEqual(recorder.engine.gyroscopeScale, trueScale, accuracy: 0.001)
+    }
+
     func testCalibrationPersistsPerDevice() throws {
         let defaults = UserDefaults(suiteName: "mfx.gyro.tests.\(UUID().uuidString)")!
         let result = MFXGyroCalibrationResult(
