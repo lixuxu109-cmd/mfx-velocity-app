@@ -60,6 +60,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: MFX
         INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "连接 Move FactorX 传感器，实时读取杠铃速度与位移。"
         INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: "连接 Move FactorX 传感器，实时读取杠铃速度与位移。"
+        INFOPLIST_FILE: Support/Info.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent

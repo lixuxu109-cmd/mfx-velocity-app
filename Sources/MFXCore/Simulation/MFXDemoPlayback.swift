@@ -30,6 +30,7 @@ public final class MFXDemoPlayback {
     private var timer: DispatchSourceTimer?
     private var startedAt: Date?
     private var counter: UInt16 = 0
+    private var emittedSamples = 0
 
     public init(emit: @escaping (Data) -> Void) {
         self.emit = emit
@@ -41,6 +42,7 @@ public final class MFXDemoPlayback {
         guard timer == nil else { return }
         startedAt = Date()
         counter = 0
+        emittedSamples = 0
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(
             deadline: .now(),
@@ -59,18 +61,24 @@ public final class MFXDemoPlayback {
     }
 
     private func tick() {
-        // Follow the wall clock so a coalesced timer tick cannot stretch the
-        // synthetic reps in time.
+        // Follow the wall clock and catch up when the timer is coalesced: each
+        // emitted packet carries the sample for its own synthetic time, so the
+        // waveform is not stretched or skipped while the device clock (packet
+        // counter) stays aligned with real time even across a stall.
         guard let startedAt else { return }
         let elapsed = Date().timeIntervalSince(startedAt)
-        let sample = Self.sample(at: elapsed)
-        counter &+= 1
-        emit(MFXProtocol.encodeAccelerometer(
-            counter: counter,
-            x: sample.x,
-            y: sample.y,
-            z: sample.z
-        ))
+        while Double(emittedSamples + 1) / Self.sampleRate <= elapsed {
+            emittedSamples += 1
+            let syntheticTime = Double(emittedSamples) / Self.sampleRate
+            let sample = Self.sample(at: syntheticTime)
+            counter &+= 1
+            emit(MFXProtocol.encodeAccelerometer(
+                counter: counter,
+                x: sample.x,
+                y: sample.y,
+                z: sample.z
+            ))
+        }
     }
 
     // MARK: - Kinematics
@@ -85,15 +93,13 @@ public final class MFXDemoPlayback {
             guard u >= start, u < start + duration else { return 0 }
             return amplitude * sin((u - start) / duration * Double.pi)
         }
-        // Signs follow the sensor convention: positive `vertical` acceleration
-        // projects onto downward (eccentric) motion, so the drop is positive
-        // here and the drive is negative.
-        // Long enough (0.20–0.28 s) that the shape survives 15–35 Hz sampling:
-        // a short shock gets averaged away at low frame rates and the demo then
-        // reports a different rep than the same waveform at 25 Hz.
-        return shock(0.00, 0.22, 15000)      // drop: builds downward velocity
-            + shock(0.55, 0.28, -19000)      // drive: brake, then reverse upward
-            + shock(1.30, 0.30, 9000)        // stop at the top
+        // Sign convention of the engine: positive `vertical` acceleration is
+        // up (concentric), negative is down (eccentric). The squat starts with
+        // a downward acceleration, reverses, then brakes at the top.
+        // Long enough (0.20–0.30 s) that the shape survives 25–35 Hz sampling.
+        return shock(0.00, 0.22, -15000)     // drop: builds downward velocity
+            + shock(0.55, 0.28, 19000)       // drive: brake, then reverse upward
+            + shock(1.30, 0.30, -9000)       // stop at the top
     }
 
     /// One (X, Y, Z) sample in LSB for a given time, in device-fixed axes: only

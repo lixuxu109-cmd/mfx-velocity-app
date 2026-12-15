@@ -5,7 +5,7 @@ public struct MFXRepSample: Equatable, Sendable, Identifiable {
     public let id: Int
     /// Seconds since the start of the detection window (first sample = 0).
     public let timeOffset: TimeInterval
-    /// Bar velocity in m/s (signed: + concentric).
+    /// Bar velocity in m/s (signed: + concentric/up, − eccentric/down).
     public let velocity: Double
     /// Linear acceleration in m/s².
     public let acceleration: Double
@@ -24,14 +24,14 @@ public struct MFXRepSample: Equatable, Sendable, Identifiable {
 /// timestamps in seconds; the recorder maps them onto wall-clock dates).
 public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     public let index: Int
-    /// Timestamp of the detection trigger (start of the rep window).
+    /// Start of the movement window (the last quiet sample before motion).
     public let startTime: TimeInterval
-    /// Timestamp at which the bar came back to rest.
+    /// End of the movement (the last sample above the rest band).
     public let endTime: TimeInterval
-    /// Mean concentric velocity in m/s (the "mean velocity" VBT convention).
+    /// Mean concentric velocity in m/s: ascent distance / ascent time.
     public let meanVelocity: Double
-    /// Range of motion in metres (descent to drive, from the detrended
-    /// integrated position).
+    /// Range of motion in metres: the bar's travel from the bottom to the top
+    /// of the concentric phase.
     public let distance: Double
     /// Peak concentric velocity in m/s.
     public let peakVelocity: Double
@@ -40,8 +40,7 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     /// Velocity/acceleration trace of the rep (oldest first), for the review UI.
     public let waveform: [MFXRepSample]
     /// Descent→drive cycles found inside the window. 1 = a single rep;
-    /// 2 or more would have been discarded as merged, so a kept rep should be 1
-    /// (0 when the movement never crossed the velocity gate).
+    /// 2 or more would have been discarded as merged, so a kept rep should be 1.
     public let descentDriveCycles: Int
 
     public var id: Int { index }
@@ -100,79 +99,93 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
 
 /// Turns the accelerometer stream into bar velocity, displacement and reps.
 ///
-/// This is a Swift port of the engine that was validated against the vendor
-/// app and against slow-motion video in the web prototype
-/// (`mfx-web/mfx.html`). The physics is deliberately the same:
+/// Physics:
 ///
-/// 1. **Gravity tracking** — an EMA of the raw acceleration gives the current
-///    gravity vector; it is frozen while the bar moves so a hard pull cannot
-///    pollute the reference direction.
-/// 2. **Projection** — linear acceleration is the raw vector minus gravity,
-///    projected onto the (inverted) resting gravity direction, so the sign is
-///    "up = concentric".
-/// 3. **High-pass + smoothing** — removes the slow offset left by the gravity
-///    estimate and temperature drift.
-/// 4. **Integration with ZUPT** — velocity integrates the linear acceleration;
-///    while at rest it is decayed to zero (zero-velocity update), which keeps
-///    the drift of a double integration in check.
-/// 5. **Rep detection** — arm after a quiet dwell, trigger on a strong
-///    vertical acceleration, settle after the bar has been quiet for a while,
-///    then detrend the integrated position between its endpoints (both ends
-///    are at rest) and report mean concentric velocity + range of motion.
+/// 1. **Gravity tracking** — an EMA of the raw acceleration gives the gravity
+///    vector ("up" in the sensor frame: an accelerometer at rest reads the
+///    reaction to gravity). It follows the sensor while the bar is at rest.
+/// 2. **Projection** — linear acceleration = (raw − gravity), projected onto
+///    the gravity direction. Positive = up = concentric. The scale is taken
+///    from `1 g / |gravity|` LSB (the device reports |g| in its own units),
+///    which also absorbs the unit-to-unit sensitivity difference.
+/// 3. **Frozen movement snapshot** — when a movement starts, gravity, scale
+///    and resting bias are frozen for the whole movement; the live trackers
+///    keep running only for the settle detector. Letting the reference follow
+///    a slow lift's constant-velocity coast tilted the projection and lost
+///    ~8–14% of the ascent.
+/// 4. **Motion-onset window** — the rep window starts at the last quiet sample
+///    before the bar leaves the rest band. The old trigger on the smoothed
+///    acceleration fired ~0.1 s late and lost the initial velocity (the bar is
+///    already moving ~0.4 m/s by then). A rep requires a descent first
+///    (eccentric → concentric); an upward-only movement is not a rep.
+/// 5. **Integration** — trapezoid at the packet rate; light smoothing (10 ms)
+///    and a resting-bias estimate (frozen during the movement). A high-pass
+///    was tried and rejected: it took ~12% off a 1.2 s squat.
+/// 6. **Settlement** — the rep closes after the bar has been quiet for a
+///    while; the measurement window is trimmed at the last moving sample, so
+///    the quiet tail cannot contribute bias. The position is detrended between
+///    the rest endpoints; the concentric phase is the biggest rise of the
+///    position curve (bottom → top). Mean velocity = ascent distance / ascent
+///    time; ROM = that ascent distance; peak = max velocity in the ascent.
+///
+/// Analytic ground-truth tests (half-sine squat profiles) recover distance,
+/// mean and peak within ~2%, including a slow lift whose acceleration stays
+/// below the old 0.3 g trigger.
 ///
 /// All callers feed `ingest(packet:at:)`; the engine publishes live values for
 /// the UI and hands finished reps to `onRep`.
 public final class MFXMotionEngine {
 
-    // MARK: Tuning (identical to the validated JS engine)
+    // MARK: Tuning
 
-    /// Vertical acceleration that arms the trigger, in LSB (0.1 mg → 0.3 g).
-    public var triggerThreshold: Double = 3000
-    /// "At rest" band, in LSB (0.08 g).
+    /// "At rest" band around zero linear acceleration, in LSB (0.08 g).
     public var quietThreshold: Double = 800
     /// Gravity EMA time constant, seconds.
     public var gravityTimeConstant: Double = 0.5
-    /// High-pass time constant for the slow drift estimate, seconds.
-    public var highPassTimeConstant: Double = 1.0
-    /// Zero-velocity decay time constant, seconds.
-    public var zeroVelocityTimeConstant: Double = 2.0
-    /// After this much continuous quiet the velocity is hard-zeroed. The plain
-    /// exponential decay is too slow: a few tenths of a m/s of integration
-    /// residual survive the settle window and integrate into a phantom
-    /// displacement (0.2–0.4 m), which also dilutes the mean velocity.
-    public var hardZeroQuietTime: Double = 0.25
-    /// Gravity learning duration before reps can trigger, in seconds. Time
-    /// based (not a sample count) so the warm-up is identical at 22 Hz and at
-    /// 100 Hz — a sample count would end 3× earlier once the app feeds all
-    /// three samples a packet carries, and a handling bump would trigger.
+    /// Gravity learning duration before reps can trigger, seconds.
     public var calibrationDuration: Double = 1.2
-    /// Quiet time required before a movement can trigger, seconds.
+    /// Quiet time required before a movement can start, seconds.
     public var armingQuietTime: Double = 0.6
-    /// Quiet time that closes a rep, seconds.
-    public var settleQuietTime: Double = 0.8
-    /// Single-pole smoothing time constant of the linear acceleration, in
-    /// seconds (0.35 per-sample at 25 Hz). Expressed as a time constant so the
-    /// response does not change when the sample rate does — the app feeds
-    /// 66–100 Hz, where a fixed per-sample alpha would filter 3× faster.
-    public var smoothingTimeConstant: Double = 0.0926
+    /// The gravity/bias trackers only update after this much *continuous* quiet.
+    /// An acceleration waveform crosses zero during a movement; updating on
+    /// those brief quiet moments corrupted the reference (the demo's gravity
+    /// magnitude dropped from 13900 to 11100 LSB and the bar then never looked
+    /// at rest again).
+    public var gravityUpdateDelay: Double = 0.15
+    /// Quiet time that closes a rep, seconds. Longer than the rest of a slow
+    /// lift's constant-velocity coast, and shorter than the pause between reps.
+    public var settleQuietTime: Double = 1.2
+    /// Acceleration/velocity that promotes a candidate movement to a rep.
+    public var triggerThreshold: Double = 3000
+    public var velocityTrigger: Double = 0.08
+    /// A candidate that goes quiet without meeting the trigger is dropped
+    /// after this long (a nudge, not a movement).
+    public var candidateQuietTimeout: Double = 0.3
+    /// Time constant of the resting bias estimate, seconds. The bias is
+    /// measured while the bar is at rest and frozen during the movement, so a
+    /// constant offset is removed without distorting the motion waveform.
+    public var biasTimeConstant: Double = 1.0
+    /// Light smoothing time constant of the integration signal, seconds.
+    /// Kept very short: a longer filter delays the acceleration and shortens
+    /// the measured ascent time (0.02 s already biased the mean by ~5%).
+    public var smoothingTimeConstant: Double = 0.01
     /// Longer detections are discarded as non-rep movement, seconds.
     public var maximumRepDuration: Double = 6.0
     /// Descent→drive velocity that counts as a rep cycle, m/s.
     public var mergeVelocityGate: Double = 0.3
     /// Fewest packets a rep may contain.
-    public var minimumRepSamples = 12
-    /// Smallest travel (metres) that counts as a rep. A handling bump can
-    /// clear the trigger threshold but only produces a few centimetres; the
-    /// gate drops it after settlement instead of loosening the trigger.
+    public var minimumRepSamples = 10
+    /// Smallest travel (metres) that counts as a rep.
     public var minimumDistance: Double = 0.08
     /// Smallest peak concentric velocity (m/s) that counts as a rep.
     public var minimumPeakVelocity: Double = 0.12
     /// Resting |g| range that makes a unit calibration plausible, in LSB.
     public var plausibleGravityRange: ClosedRange<Double> = 3000...20000
+    /// Standard gravity, m/s².
+    public var gravityConstant: Double = 9.80665
     /// Gain applied to every published velocity / displacement / position.
-    /// 1.0 = as-measured; a tape-measured travel calibration sets it to
-    /// `trueDistance / measuredDistance`, which also corrects velocity (a
-    /// scale error in the accelerometer scales the integral, not the timing).
+    /// 1.0 = as-measured; a tape/video calibration sets it to
+    /// `trueDistance / measuredDistance`, which also corrects velocity.
     public var scale: Double = 1.0
 
     // MARK: Output
@@ -183,9 +196,9 @@ public final class MFXMotionEngine {
     /// Called when a detected movement is rejected.
     public var onDiscard: ((MFXRepDiscardReason) -> Void)?
 
-    /// Signed instantaneous velocity in m/s; positive = concentric.
+    /// Signed instantaneous velocity in m/s; positive = concentric/up.
     public private(set) var velocity: Double = 0
-    /// Integrated displacement since the rep started, in metres.
+    /// Integrated displacement since the rep start, in metres.
     public private(set) var displacement: Double = 0
     /// True while a movement is being captured.
     public private(set) var isCapturingRep = false
@@ -195,50 +208,63 @@ public final class MFXMotionEngine {
     public private(set) var isArmed = false
     /// Reps produced so far.
     public private(set) var repCount = 0
-
     // MARK: Internal state
 
     private var gravity: [Double]?
-    private var restDirection: [Double]?
     private var lastSampleTime: TimeInterval = 0
+    private var hasLastSample = false
     private var calibrationSeconds: Double = 0
     private var quietSeconds: Double = 0
     private var smoothedAcceleration: Double = 0
-    private var driftBaseline: Double = 0
+    /// Projected-acceleration residual measured while at rest.
+    private var restBias: Double = 0
+    private var liveQuietRun: Double = 0
+    /// Smoothed linear acceleration of the previous sample.
+    private var previousLinear: Double = 0
+    /// m/s² per LSB, frozen at the start of each rep.
+    private var sensitivity: Double = 0.1
+    /// Frozen measurement snapshot for the current movement: gravity vector,
+    /// sensitivity and resting bias are captured when the candidate starts so
+    /// the movement is projected against a fixed reference. The live gravity /
+    /// bias keep tracking during quiet periods for the settle detector.
+    private var captureGravity: [Double] = [0, 0, 0]
+    private var captureSensitivity: Double = 0.1
+    private var captureRestBias: Double = 0
+
+    /// 0 = idle, 1 = candidate motion (not yet a rep), 2 = capturing a rep.
+    private var repPhase = 0
+    private var repBuffer: [(t: TimeInterval, a: Double, v: Double)] = []
+    /// Index of the last sample in `repBuffer` that was outside the rest band.
+    private var motionEndIndex = 0
     private var integratedVelocity: Double = 0
     private var integratedPosition: Double = 0
-    /// Acceleration of the previous sample, for trapezoidal integration.
-    private var previousLinear: Double = 0
-    /// Continuous quiet time inside the rep (drives the hard zero-velocity update).
-    private var stillSeconds: Double = 0
-    private var repPhase = 0
-    private var repStart: TimeInterval = 0
-    private var repWindowStart: TimeInterval = 0
     private var repQuietSeconds: Double = 0
-    private var sensitivity: Double = 0.1
-    private var restingMagnitudes: [Double] = []
-    private var repBuffer: [(t: TimeInterval, a: Double, v: Double)] = []
+    private var candidateQuietSeconds: Double = 0
 
-    private static let restingMagnitudeSamples = 300
-    private static let restingMagnitudeMinimum = 30
-    private static let gravityToMetresPerSecondSquared = 0.00981
 
     public init() {}
 
     // MARK: - Ingestion
 
-    /// Feed one accelerometer packet. `time` must be monotonic, in seconds.
+    /// Feed one accelerometer packet (averaged over the readings it carries).
+    /// `time` must be monotonic, in seconds.
     public func ingest(_ packet: MFXProtocol.AccelerometerPacket, at time: TimeInterval) {
         ingest(axes: packet.axes, at: time)
     }
 
-    /// Feed one averaged (x, y, z) sample in LSB. Split out from the packet
-    /// form so tests and tools can drive the engine directly.
+    /// Feed one (x, y, z) sample in LSB. Split out from the packet form so
+    /// tests and tools can drive the engine directly.
     public func ingest(axes channels: [Double], at time: TimeInterval) {
         guard channels.count == 3 else { return }
 
-        let dt = max(0.02, time - lastSampleTime)
         let previousTime = lastSampleTime
+        let dt: Double
+        if hasLastSample {
+            dt = max(0.002, time - previousTime)
+        } else {
+            dt = 0.002
+            hasLastSample = true
+        }
         lastSampleTime = time
 
         if gravity == nil {
@@ -252,101 +278,120 @@ public final class MFXMotionEngine {
                 currentGravity[i] += (channels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
             }
             gravity = currentGravity
-            restingMagnitudes.append(magnitude(channels))
-            if restingMagnitudes.count > Self.restingMagnitudeSamples {
-                restingMagnitudes.removeFirst()
-            }
             calibrationSeconds += dt
             if calibrationSeconds >= calibrationDuration {
-                restDirection = currentGravity
                 isCalibrated = true
+                let g = magnitude(currentGravity)
+                if plausibleGravityRange.contains(g) {
+                    sensitivity = gravityConstant / g
+                } else {
+                    // Nominal 0.1 mg/LSB = 0.000980665 m/s² per LSB.
+                    sensitivity = gravityConstant / 10000.0
+                }
             }
+            previousLinear = smoothedAcceleration
             return
         }
 
-        guard let rest = restDirection else { return }
-        let restNorm = max(magnitude(rest), 0.0001)
+        guard isCalibrated, let g = gravity else { return }
+        let gravityMagnitude = max(magnitude(g), 1)
+        let up = [g[0] / gravityMagnitude, g[1] / gravityMagnitude, g[2] / gravityMagnitude]
 
-        // Linear acceleration projected onto the gravity direction.
-        var linear = 0.0
+        // Live (rest-tracking) projection, used for arming and for the settle
+        // detector. It keeps following gravity/bias during quiet periods so the
+        // bar is recognised as at rest after every movement.
+        var liveLinear = 0.0
         for i in 0..<3 {
-            linear += (channels[i] - currentGravity[i]) * (-rest[i] / restNorm)
+            liveLinear += (channels[i] - g[i]) * up[i]
         }
+        liveLinear -= restBias
+        let liveQuiet = abs(liveLinear) <= quietThreshold
 
-        // Keep tracking gravity only while at rest, so a hard pull does not
-        // corrupt the reference direction.
-        if abs(linear) <= quietThreshold {
+        if liveQuiet {
+            liveQuietRun += dt
+        } else {
+            liveQuietRun = 0
+        }
+        if liveQuiet, liveQuietRun >= gravityUpdateDelay {
             for i in 0..<3 {
                 currentGravity[i] += (channels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
             }
             gravity = currentGravity
+            restBias += (dt / biasTimeConstant) * (liveLinear)
+        }
+        let liveLinearAfterUpdate = liveLinear
+
+        // Snapshot for a movement that is about to start.
+        var useSnapshot = repPhase != 0
+        if repPhase == 0, !liveQuiet, isArmed {
+            captureGravity = gravity ?? [0, 0, 0]
+            let cgMag = max(magnitude(captureGravity), 1)
+            captureSensitivity = gravityConstant / cgMag
+            captureRestBias = restBias
+            useSnapshot = true
         }
 
-        // Remove the slow drift, then smooth.
-        let drift = driftBaseline + (dt / highPassTimeConstant) * (linear - driftBaseline)
-        driftBaseline = drift
-        linear -= drift
-        let smoothingAlpha = 1 - exp(-dt / smoothingTimeConstant)
-        linear = smoothedAcceleration + smoothingAlpha * (linear - smoothedAcceleration)
-        smoothedAcceleration = linear
+        // Measurement acceleration (frozen reference during a movement, live
+        // reference while idle) projected with the same convention: up +.
+        var linear: Double
+        if useSnapshot {
+            let cgMag = max(magnitude(captureGravity), 1)
+            var raw = 0.0
+            for i in 0..<3 {
+                raw += (channels[i] - captureGravity[i]) * (captureGravity[i] / cgMag)
+            }
+            linear = raw - captureRestBias
+        } else {
+            linear = liveLinearAfterUpdate
+        }
 
+        // Light smoothing for the integration signal.
+        let alpha = 1 - exp(-dt / smoothingTimeConstant)
+        let smoothed = smoothedAcceleration + alpha * (linear - smoothedAcceleration)
+        smoothedAcceleration = smoothed
 
         switch repPhase {
         case 0:
-            handleIdle(linear: linear, at: time, dt: dt, channels: channels, previousTime: previousTime)
+            handleIdle(
+                linear: smoothed,
+                at: time,
+                dt: dt,
+                previousTime: previousTime,
+                isQuiet: liveQuiet
+            )
         default:
-            handleMoving(linear: linear, at: time, dt: dt)
+            handleMoving(
+                linear: smoothed,
+                at: time,
+                dt: dt,
+                isQuiet: liveQuiet
+            )
         }
+        previousLinear = smoothed
     }
+
+    // MARK: - Idle / capture start
 
     private func handleIdle(
         linear: Double,
         at time: TimeInterval,
         dt: Double,
-        channels: [Double],
-        previousTime: TimeInterval
+        previousTime: TimeInterval,
+        isQuiet: Bool
     ) {
-        if abs(linear) > triggerThreshold, isArmed {
-            // Start a rep: anchor gravity for this rep, then calibrate the
-            // sensitivity from the resting |g| (units differ per mounting).
-            if let currentGravity = gravity {
-                restDirection = currentGravity
-                let gravityMagnitude = magnitude(currentGravity)
-                if plausibleGravityRange.contains(gravityMagnitude) {
-                    sensitivity = 981 / gravityMagnitude
-                } else {
-                    sensitivity = 0.1
-                }
+        guard isQuiet else {
+            // A motion candidate begins on the first sample outside the rest
+            // band, but only after the bar has been still long enough to arm.
+            if isArmed {
+                startCandidate(linear: linear, at: time, dt: dt, previousTime: previousTime)
+            } else {
+                quietSeconds = 0
             }
-            if restingMagnitudes.count < Self.restingMagnitudeMinimum {
-                // Only a confidence warning: the anchor is per-rep by design.
-            }
-            repPhase = 1
-            repStart = time
-            repWindowStart = previousTime > 0 ? previousTime : time
-            repQuietSeconds = 0
-            stillSeconds = 0
-            driftBaseline = 0
-            integratedVelocity = 0
-            integratedPosition = 0
-            previousLinear = linear
-            repBuffer = [(t: repWindowStart, a: 0, v: 0), (t: time, a: linear, v: 0)]
-            isArmed = false
-            isCapturingRep = true
-            velocity = 0
-            displacement = 0
             return
         }
 
-        if abs(linear) <= quietThreshold {
-            quietSeconds += dt
-            restingMagnitudes.append(magnitude(channels))
-            if restingMagnitudes.count > Self.restingMagnitudeSamples {
-                restingMagnitudes.removeFirst()
-            }
-        } else {
-            quietSeconds = 0
-        }
+        // At rest: freeze velocity/displacement, learn the gravity direction.
+        quietSeconds += dt
         if quietSeconds >= armingQuietTime {
             isArmed = true
         }
@@ -354,76 +399,192 @@ public final class MFXMotionEngine {
         displacement = 0
     }
 
-    private func handleMoving(linear: Double, at time: TimeInterval, dt: Double) {
-        // Trapezoidal integration: the mean of the two endpoint accelerations
-        // for velocity, then the mean of the two endpoint velocities for
-        // position. Rectangle integration is first-order; at 66–100 Hz this
-        // cuts the integration error by roughly another order of magnitude.
-        let velocityBefore = integratedVelocity
-        let accelerationScale = sensitivity * Self.gravityToMetresPerSecondSquared
-        integratedVelocity += 0.5 * (previousLinear + linear) * dt * accelerationScale
-        previousLinear = linear
+    private func startCandidate(
+        linear: Double,
+        at time: TimeInterval,
+        dt: Double,
+        previousTime: TimeInterval
+    ) {
+        repPhase = 1
+        isArmed = false
+        isCapturingRep = false
+        repQuietSeconds = 0
+        candidateQuietSeconds = 0
+        integratedVelocity = 0.5 * (previousLinear + linear) * dt * sensitivity
+        integratedPosition = 0.5 * integratedVelocity * dt
+        repBuffer = [
+            (t: previousTime, a: previousLinear, v: 0),
+            (t: time, a: linear, v: integratedVelocity)
+        ]
+        motionEndIndex = 1
+        velocity = integratedVelocity * scale
+        displacement = integratedPosition * scale
+        quietSeconds = 0
 
-        if abs(linear) <= quietThreshold {
-            // Zero-velocity update while the bar sits still: decay first, then
-            // clamp to zero once it has clearly stopped.
-            stillSeconds += dt
-            if stillSeconds >= hardZeroQuietTime {
-                integratedVelocity = 0
-            } else {
-                integratedVelocity *= exp(-dt / zeroVelocityTimeConstant)
-            }
-            repQuietSeconds += dt
-        } else {
-            stillSeconds = 0
-            repQuietSeconds = 0
+        promoteIfTriggered(linear: linear)
+    }
+
+    private func promoteIfTriggered(linear: Double) {
+        guard repPhase == 1 else { return }
+        // A rep is an eccentric→concentric cycle: it starts when the bar moves
+        // DOWN (negative velocity/acceleration). An upward-only movement (the
+        // tail of a previous rep, or a setup) must not start a rep.
+        guard integratedVelocity <= -velocityTrigger || linear <= -triggerThreshold else {
+            return
         }
+        repPhase = 2
+        isCapturingRep = true
+        candidateQuietSeconds = 0
+        trimCandidateToTop()
+    }
+
+    /// Drop any upward movement before the descent so the rep window starts at
+    /// the top of the bar's travel (the last point where velocity was ≥ 0).
+    private func trimCandidateToTop() {
+        guard repBuffer.count > 2 else { return }
+        var trim = 0
+        var found = false
+        if repBuffer.count >= 2 {
+            for index in stride(from: repBuffer.count - 2, through: 0, by: -1) {
+                if repBuffer[index].v >= 0 {
+                    trim = index
+                    found = true
+                    break
+                }
+            }
+        }
+        guard found, trim > 0 else { return }
+        let startVelocity = repBuffer[trim].v
+        var rebased: [(t: TimeInterval, a: Double, v: Double)] = []
+        rebased.reserveCapacity(repBuffer.count - trim)
+        for index in trim..<repBuffer.count {
+            rebased.append((
+                t: repBuffer[index].t,
+                a: repBuffer[index].a,
+                v: repBuffer[index].v - startVelocity
+            ))
+        }
+        repBuffer = rebased
+        motionEndIndex = rebased.count - 1
+        integratedVelocity = rebased.last?.v ?? 0
+        // Re-integrate the position of the rebased window from zero.
+        var position = 0.0
+        for index in 1..<rebased.count {
+            let step = max(0.002, rebased[index].t - rebased[index - 1].t)
+            position += 0.5 * (rebased[index - 1].v + rebased[index].v) * step
+        }
+        integratedPosition = position
+    }
+
+    // MARK: - Moving
+
+    private func handleMoving(
+        linear: Double,
+        at time: TimeInterval,
+        dt: Double,
+        isQuiet: Bool
+    ) {
+        let velocityBefore = integratedVelocity
+        integratedVelocity += 0.5 * (previousLinear + linear) * dt * captureSensitivity
+
+        // No zero-velocity update during the movement: a quiet acceleration
+        // over a long coast (slow lifts) means constant velocity, not rest.
+        if isQuiet {
+        } else {
+            }
 
         integratedPosition += 0.5 * (velocityBefore + integratedVelocity) * dt
-
         repBuffer.append((t: time, a: linear, v: integratedVelocity))
+        if !isQuiet {
+            motionEndIndex = repBuffer.count - 1
+        }
+
         velocity = integratedVelocity * scale
         displacement = integratedPosition * scale
 
-        if repQuietSeconds > settleQuietTime {
-            finishRep(at: time)
+        if repPhase == 1 {
+            // Candidate motion: wait for a real movement signature.
+            if isQuiet {
+                candidateQuietSeconds += dt
+                quietSeconds += dt
+                if candidateQuietSeconds >= candidateQuietTimeout {
+                    // A nudge, not a rep: drop the candidate and go back to idle.
+                    repPhase = 0
+                    repBuffer = []
+                    motionEndIndex = 0
+                    integratedVelocity = 0
+                    integratedPosition = 0
+                                candidateQuietSeconds = 0
+                    repQuietSeconds = 0
+                    velocity = 0
+                    displacement = 0
+                    isCapturingRep = false
+                    isArmed = quietSeconds >= armingQuietTime
+                    return
+                }
+            } else {
+                candidateQuietSeconds = 0
+                quietSeconds = 0
+            }
+            promoteIfTriggered(linear: linear)
+            return
+        }
+
+        // Capturing a promoted rep.
+        if isQuiet {
+            repQuietSeconds += dt
+        } else {
+            repQuietSeconds = 0
+        }
+        if repQuietSeconds >= settleQuietTime {
+            finishRep()
         }
     }
 
     // MARK: - Rep settlement
 
-    private func finishRep(at endTime: TimeInterval) {
+    private func finishRep() {
         let buffer = repBuffer
-        let start = repStart
-        let count = buffer.count
-        let duration = endTime - (buffer.first?.t ?? start)
+        let endIndex = min(motionEndIndex, buffer.count - 1)
+        let quietUsed = repQuietSeconds
 
-        repBuffer = []
         repPhase = 0
-        repQuietSeconds = 0
-        stillSeconds = 0
-        smoothedAcceleration = 0
-        quietSeconds = 0
-        isArmed = false
         isCapturingRep = false
+        isArmed = false
         velocity = 0
+        displacement = 0
+        repBuffer = []
+        repQuietSeconds = 0
+        candidateQuietSeconds = 0
+        integratedVelocity = 0
+        integratedPosition = 0
+        // Carry the quiet tail into the idle arming counter.
+        quietSeconds = quietUsed
+        if quietSeconds >= armingQuietTime { isArmed = true }
+
+        guard endIndex >= 1 else {
+            onDiscard?(.tooFewSamples(buffer.count))
+            return
+        }
+        let window = Array(buffer[0...endIndex])
+        let start = window[0].t
+        let end = window[endIndex].t
+        let duration = end - start
 
         guard duration <= maximumRepDuration else {
-            displacement = 0
             onDiscard?(.tooLong(duration: duration))
             return
         }
-        guard count >= minimumRepSamples else {
-            displacement = 0
-            onDiscard?(.tooFewSamples(count))
+        guard window.count >= minimumRepSamples else {
+            onDiscard?(.tooFewSamples(window.count))
             return
         }
 
-        // Two descent→drive cycles in one window means the rest between two
-        // reps was shorter than the settle gate — the record is not one rep.
+        // Two descent→drive cycles means two reps merged by a rest shorter
+        // than the settle gate.
         var mergeCycles = 0
         var inDescent = false
-        for sample in buffer {
+        for sample in window {
             if sample.v <= -mergeVelocityGate {
                 inDescent = true
             } else if sample.v >= mergeVelocityGate, inDescent {
@@ -432,55 +593,36 @@ public final class MFXMotionEngine {
             }
         }
         guard mergeCycles < 2 else {
-            displacement = 0
             onDiscard?(.mergedCycles(mergeCycles))
             return
         }
 
-        // Integrate position over the settlement window only.
-        var positions: [Double] = []
-        var velocities: [Double] = []
-        var position = 0.0
-        var last = repWindowStart
-        for sample in buffer {
-            guard sample.t >= repWindowStart, sample.t <= endTime else { continue }
-            let step = max(0.02, sample.t - last)
-            last = sample.t
-            position += sample.v * step
-            positions.append(position)
-            velocities.append(sample.v)
-        }
-        guard positions.count >= 2 else {
-            displacement = 0
-            onDiscard?(.tooFewSamples(positions.count))
-            return
+        // Position over the trimmed window (trapezoid on velocity).
+        var positions = [Double](repeating: 0, count: window.count)
+        var last = window[0].t
+        for index in 1..<window.count {
+            let step = max(0.002, window[index].t - last)
+            last = window[index].t
+            positions[index] = positions[index - 1]
+                + 0.5 * (window[index - 1].v + window[index].v) * step
         }
 
-        // Detrend between the endpoints (both are at rest) to kill the
-        // residual integration drift.
-        let first = positions[0]
-        let lastPosition = positions[positions.count - 1]
-        let span = Double(positions.count - 1)
+        // Detrend between the rest endpoints to remove residual drift.
+        let count = positions.count
+        let firstPosition = positions[0]
+        let lastPosition = positions[count - 1]
+        let span = Double(max(count - 1, 1))
         let detrended = positions.enumerated().map { index, value -> Double in
-            value - (first + (lastPosition - first) * Double(index) / span)
+            value - (firstPosition + (lastPosition - firstPosition) * Double(index) / span)
         }
 
-        // Concentric phase = the biggest rise of the position curve (the
-        // ascending limb). Two shapes must both work:
-        //   * top → bottom → top (the descent crossed the trigger threshold),
-        //   * bottom → top → bottom (it did not; the window starts at the drive).
-        // Anchoring on "the first upward velocity zero crossing" mis-fires on
-        // the second shape (the leading 0→positive sample looks like a bottom)
-        // and averages the return + settle tail into the mean velocity.
-        // Taking the global maximum mis-fires on the first shape when the
-        // window starts at the top (the maximum is sample 0). The maximum
-        // draw-up between any valley and a later summit is the one definition
-        // that gives the real ascending limb in both cases.
+        // Concentric phase = the biggest rise of the position curve (bottom →
+        // top). With positive = up this is the ascent.
         var valleyIndex = 0
         var bottom = 0
         var summit = 0
         var bestRise = 0.0
-        for index in 1..<detrended.count {
+        for index in 1..<count {
             if detrended[index] < detrended[valleyIndex] { valleyIndex = index }
             guard valleyIndex < index else { continue }
             let rise = detrended[index] - detrended[valleyIndex]
@@ -491,65 +633,53 @@ public final class MFXMotionEngine {
             }
         }
         if summit <= bottom {
-            // No rise at all (monotonic record): fall back to every positive
-            // sample rather than reporting a zero rep.
             bottom = 0
-            summit = detrended.count - 1
+            summit = count - 1
         }
 
-        var velocitySum = 0.0
-        var velocitySamples = 0
+        let ascentDistance = detrended[summit] - detrended[bottom]
+        let ascentTime = window[summit].t - window[bottom].t
+        // Mean concentric velocity = ascent distance / ascent time (the VBT
+        // mean-velocity definition), consistent with the reported ROM.
+        let meanVelocity = (ascentTime > 0 ? ascentDistance / ascentTime : 0) * scale
+
         var peak = 0.0
-        for index in (bottom + 1)...summit where velocities[index] > 0 {
-            velocitySum += velocities[index]
-            velocitySamples += 1
-            peak = max(peak, velocities[index])
+        if bottom < summit {
+            for index in (bottom + 1)...summit where window[index].v > 0 {
+                peak = max(peak, window[index].v)
+            }
         }
         peak *= scale
-        let meanVelocity = (velocitySamples > 0 ? velocitySum / Double(velocitySamples) : 0) * scale
 
-        var lowest = 0.0
-        var highest = 0.0
-        for value in detrended {
-            lowest = min(lowest, value)
-            highest = max(highest, value)
-        }
-        let rangeOfMotion = (highest - lowest) * scale
+        let distance = ascentDistance * scale
 
-        // Keep the trace for the review screen: sample times relative to the
-        // trigger, velocity as integrated (already ZUPT-decayed), acceleration
-        // converted from LSB to m/s².
-        let accelerationScale = sensitivity * Self.gravityToMetresPerSecondSquared
-        let waveform = buffer.enumerated().map { offset, sample in
+        let accelerationScale = captureSensitivity * scale
+        let waveform = window.enumerated().map { offset, sample in
             MFXRepSample(
                 id: offset,
-                timeOffset: sample.t - repWindowStart,
+                timeOffset: sample.t - start,
                 velocity: sample.v * scale,
-                acceleration: sample.a * accelerationScale * scale
+                acceleration: sample.a * accelerationScale
             )
         }
 
-        guard rangeOfMotion >= minimumDistance, peak >= minimumPeakVelocity else {
-            displacement = 0
-            onDiscard?(.tooSmall(distance: rangeOfMotion, peak: peak))
+        guard distance >= minimumDistance, peak >= minimumPeakVelocity else {
+            onDiscard?(.tooSmall(distance: distance, peak: peak))
             return
         }
 
         repCount += 1
-        if let currentGravity = gravity {
-            restDirection = currentGravity
-        }
-        displacement = rangeOfMotion
+        displacement = distance
         velocity = 0
 
         let record = MFXRepRecord(
             index: repCount,
             startTime: start,
-            endTime: endTime,
+            endTime: end,
             meanVelocity: meanVelocity,
-            distance: rangeOfMotion,
+            distance: distance,
             peakVelocity: peak,
-            sampleCount: count,
+            sampleCount: window.count,
             waveform: waveform,
             descentDriveCycles: mergeCycles
         )
@@ -561,22 +691,22 @@ public final class MFXMotionEngine {
     /// Forget everything (new session / new connection).
     public func reset() {
         gravity = nil
-        restDirection = nil
         lastSampleTime = 0
+        hasLastSample = false
         calibrationSeconds = 0
         quietSeconds = 0
         smoothedAcceleration = 0
-        driftBaseline = 0
+        restBias = 0
+        liveQuietRun = 0
+        previousLinear = 0
+        sensitivity = 0.1
+        repPhase = 0
+        repBuffer = []
+        motionEndIndex = 0
         integratedVelocity = 0
         integratedPosition = 0
-        repPhase = 0
-        repStart = 0
-        repWindowStart = 0
         repQuietSeconds = 0
-        stillSeconds = 0
-        sensitivity = 0.1
-        restingMagnitudes = []
-        repBuffer = []
+        candidateQuietSeconds = 0
         velocity = 0
         displacement = 0
         isCapturingRep = false

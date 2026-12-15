@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import OSLog
 
 /// Turns the MFX accelerometer stream into live values and completed reps.
 ///
@@ -59,6 +60,7 @@ public final class MFXSessionRecorder: ObservableObject {
 
     // MARK: Private state
 
+    private static let engineLog = Logger(subsystem: "com.mfx.velocityapp", category: "engine")
     private var playback: MFXDemoPlayback?
     /// Device whose calibration is currently loaded.
     private var calibrationDevice: String?
@@ -67,6 +69,11 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Wall-clock start of the current session; names the archive file.
     private var sessionStartedAt = Date()
     private var backgroundObservers: [NSObjectProtocol] = []
+    /// Uniform sample clock reconstructed from the packet counter.
+    private let packetClock = MFXPacketClock()
+    /// Raw packets of the current session, stored in the JSON sidecar.
+    private var rawPackets: [MFXSessionArchive.RawPacket] = []
+    private static let rawPacketLimit = 60_000
 
     /// Time source for incoming frames. Defaults to the wall clock; replay
     /// tools and tests substitute a deterministic clock so a capture can be
@@ -78,10 +85,10 @@ public final class MFXSessionRecorder: ObservableObject {
         self.engine = MFXMotionEngine()
         self.calibration = MFXCalibrationStore.load(device: nil, defaults: .standard)
         engine.scale = calibration.scale
-        engine.scale = calibration.scale
         engine.onRep = { [weak self] record in self?.handleRep(record) }
         engine.onDiscard = { [weak self] reason in
             self?.lastDiscardMessage = reason.message
+            Self.engineLog.notice("discard: \(reason.message, privacy: .public)")
         }
         bleClient.onFrame = { [weak self] uuid, data in
             self?.ingest(uuid: uuid, data: data)
@@ -124,11 +131,17 @@ public final class MFXSessionRecorder: ObservableObject {
     }
 
     private func ingest(uuid: String, data: Data) {
+        // The gyroscope is not used by the motion engine yet, but its raw
+        // packets are stored so attitude fusion can be added/validated later.
+        if MFXProtocol.isGyroscope(uuid) {
+            guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
+            let now = clock()
+            let arrival = now - (timeOrigin ?? now)
+            appendRaw(t: arrival, arrival: arrival, kind: "g", counter: Int(packet.counter), data: data)
+            return
+        }
         guard MFXProtocol.isAccelerometer(uuid) else { return }
         loadCalibrationIfNeeded()
-        // Detection runs on the packet-level sample: the 3 samples a packet
-        // carries are averaged here (66–100 Hz integration inside the engine
-        // must not change when a rep triggers — that is validated behaviour).
         guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
 
         let now = clock()
@@ -137,7 +150,13 @@ public final class MFXSessionRecorder: ObservableObject {
             originDate = Date()
             sessionStartedAt = originDate
         }
-        let relative = now - (timeOrigin ?? now)
+        // The device clock (packet counter) is the integration time base:
+        // CoreBluetooth arrival timestamps are bursty and would distort dt.
+        guard let relative = packetClock.step(counter: packet.counter, arrival: now) else {
+            return
+        }
+        let arrival = now - (timeOrigin ?? now)
+        appendRaw(t: relative, arrival: arrival, kind: "a", counter: Int(packet.counter), data: data)
 
         engine.ingest(packet, at: relative)
 
@@ -156,6 +175,24 @@ public final class MFXSessionRecorder: ObservableObject {
         }
     }
 
+    private func appendRaw(
+        t: Double,
+        arrival: Double,
+        kind: String,
+        counter: Int,
+        data: Data
+    ) {
+        guard rawPackets.count < Self.rawPacketLimit else { return }
+        let hex = data.map { String(format: "%02x", $0) }.joined()
+        rawPackets.append(MFXSessionArchive.RawPacket(
+            t: t,
+            arrival: arrival,
+            kind: kind,
+            counter: counter,
+            hex: hex
+        ))
+    }
+
     private func handleRep(_ record: MFXRepRecord) {
         let summary = RepSummary(
             index: record.index,
@@ -169,6 +206,7 @@ public final class MFXSessionRecorder: ObservableObject {
             descentDriveCycles: record.descentDriveCycles
         )
         reps.append(summary)
+        Self.engineLog.notice("rep \(record.index, privacy: .public) dist \(record.distance, privacy: .public) mean \(record.meanVelocity, privacy: .public) peak \(record.peakVelocity, privacy: .public) n \(record.sampleCount, privacy: .public)")
         lastDiscardMessage = nil
         peakVelocity = max(peakVelocity, record.peakVelocity)
         liveDisplacement = record.distance
@@ -187,7 +225,8 @@ public final class MFXSessionRecorder: ObservableObject {
                 reps,
                 startedAt: sessionStartedAt,
                 in: archiveBaseDirectory,
-                deviceName: device
+                deviceName: device,
+                raw: rawPackets
             )
             archiveError = nil
         } catch {
@@ -305,6 +344,7 @@ public final class MFXSessionRecorder: ObservableObject {
     public func startSimulation() {
         guard !isSimulating else { return }
         reset()
+        packetClock.setFixedInterval(1.0 / MFXDemoPlayback.sampleRate)
         isSimulating = true
         let playback = MFXDemoPlayback { [weak self] frame in
             self?.bleClient.simulate(frame)
@@ -319,6 +359,7 @@ public final class MFXSessionRecorder: ObservableObject {
         isSimulating = false
         playback?.stop()
         playback = nil
+        packetClock.setFixedInterval(nil)
         liveVelocity = 0
     }
 
@@ -337,6 +378,8 @@ public final class MFXSessionRecorder: ObservableObject {
         timeOrigin = nil
         originDate = Date()
         sessionStartedAt = originDate
+        packetClock.reset()
+        rawPackets.removeAll()
         lastArchiveURL = nil
         archiveError = nil
         isCalibrated = false

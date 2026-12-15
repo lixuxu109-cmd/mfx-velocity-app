@@ -9,6 +9,8 @@ final class MFXSessionRecorderTests: XCTestCase {
     private var recorder: MFXSessionRecorder!
     /// Deterministic frame clock, advanced by the feed helpers.
     private var fakeTime: TimeInterval = 0
+    /// Incrementing packet counter so the recorder's device clock advances.
+    private var packetCounter: UInt16 = 0
     /// Archive target for this test (never the app's real Documents folder).
     private var archiveBase: URL!
 
@@ -37,7 +39,8 @@ final class MFXSessionRecorderTests: XCTestCase {
 
     private func feed(_ x: Double, _ y: Double, _ z: Double, at time: TimeInterval? = nil) {
         if let time { fakeTime = time } else { fakeTime += 0.04 }
-        let packet = MFXProtocol.encodeAccelerometer(counter: 0, x: x, y: y, z: z)
+        packetCounter &+= 1
+        let packet = MFXProtocol.encodeAccelerometer(counter: packetCounter, x: x, y: y, z: z)
         recorder.simulate(packet)
     }
 
@@ -152,10 +155,6 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(lines.first, Substring(MFXSessionArchive.csvHeader))
 
         // Trace sidecar lands next to the summary.
-        let jsonURL = url.deletingLastPathComponent().appendingPathComponent(
-            MFXSessionArchive.jsonFileName(for: Date(timeIntervalSinceNow: -120))
-        )
-        _ = jsonURL // the exact session start is internal; assert any .json exists
         let sidecars = try FileManager.default.contentsOfDirectory(
             at: url.deletingLastPathComponent(),
             includingPropertiesForKeys: nil
@@ -165,6 +164,19 @@ final class MFXSessionRecorderTests: XCTestCase {
         let reps = try XCTUnwrap(session?["reps"] as? [[String: Any]])
         XCTAssertEqual(reps.count, recorder.reps.count)
         XCTAssertFalse((reps[0]["samples"] as? [[String: Any]])?.isEmpty ?? true)
+
+        // Raw packets are kept for offline validation against video truth.
+        let raw = try XCTUnwrap(session?["raw"] as? [[String: Any]])
+        XCTAssertGreaterThan(raw.count, 100)
+        XCTAssertEqual(raw.first?["kind"] as? String, "a")
+        XCTAssertEqual((raw.first?["hex"] as? String)?.count, 40)
+        XCTAssertNotNil(raw.first?["counter"] as? Int)
+
+        // The rep's trace is the movement window: descent negative, ascent positive.
+        let samples = try XCTUnwrap(reps[0]["samples"] as? [[String: Any]])
+        let velocities = samples.compactMap { $0["v"] as? Double }
+        XCTAssertLessThan(velocities.min() ?? 0, 0)
+        XCTAssertGreaterThan(velocities.max() ?? 0, 0)
     }
 
     func testArchiveKeepsOneFileForTheSession() throws {

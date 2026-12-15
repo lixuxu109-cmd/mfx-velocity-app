@@ -20,7 +20,8 @@ import Foundation
 ///
 /// ```
 /// offset 0..1   UInt16 LE   packet counter (wraps at 16 bit)
-/// offset 2..19  Int16 LE×9  three consecutive (X, Y, Z) accelerometer samples
+/// offset 2..19  Int16 LE×9  three (X, Y, Z) readings — averaged for noise
+///                            reduction; the effective rate is the packet rate
 /// ```
 ///
 /// Resolution is **0.1 mg per LSB** — a resting sensor reports |g| ≈ 9000–14000

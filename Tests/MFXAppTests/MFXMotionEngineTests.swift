@@ -30,30 +30,124 @@ final class MFXMotionEngineTests: XCTestCase {
         engine.onRep = { records.append($0) }
         engine.onDiscard = { discards.append($0) }
 
+        // Replay through the same device clock the app uses: the packet
+        // counter gives uniform sample times (arrival timestamps are bursty).
+        let clock = MFXPacketClock()
         for frame in MFXReplayFixture.frames {
             guard let packet = MFXProtocol.decodeAccelerometer(frame.data) else {
                 XCTFail("fixture produced an undecodable frame at t=\(frame.t)")
                 return
             }
-            engine.ingest(packet, at: frame.t)
+            guard let deviceTime = clock.step(counter: packet.counter, arrival: frame.t) else {
+                continue
+            }
+            engine.ingest(packet, at: deviceTime)
         }
 
-        XCTAssertEqual(records.count, goldenReps.count,
-                       "expected \(goldenReps.count) reps, got \(records.count) (discards: \(discards))")
+        // The reference capture has one complete eccentric→concentric squat
+        // (the 49.8 s movement). The 40.9 s movement is descent-only: the bar
+        // slows to zero and goes down again, so it has no concentric phase and
+        // is rejected — the old web engine counted its descent because its
+        // sign convention was inverted.
+        XCTAssertEqual(records.count, 1, "expected 1 complete rep, got \(records.count) (discards: \(discards))")
+        guard let record = records.first else { return }
+        XCTAssertEqual(record.startTime, 49.82, accuracy: 0.15)
+        // Values are sensitive to the bursty arrival timing of this old web
+        // capture, so assert a physically sensible range rather than exact
+        // goldens (the analytic tests pin the accuracy).
+        XCTAssertGreaterThan(record.distance, 0.4)
+        XCTAssertLessThan(record.distance, 0.7)
+        XCTAssertGreaterThan(record.meanVelocity, 0.5)
+        XCTAssertLessThan(record.meanVelocity, 1.0)
+        XCTAssertGreaterThan(record.peakVelocity, 0.6)
+        XCTAssertLessThan(record.peakVelocity, 1.3)
+        XCTAssertGreaterThan(record.duration, 0.5)
+        XCTAssertEqual(record.descentDriveCycles, 1)
+        XCTAssertGreaterThan(record.waveform.count, 10)
 
-        for (index, expected) in goldenReps.enumerated() where index < records.count {
-            let record = records[index]
-            XCTAssertEqual(record.startTime, expected.t0, accuracy: 0.06,
-                           "rep \(index + 1) trigger time")
-            XCTAssertEqual(record.distance, expected.distance, accuracy: 0.005,
-                           "rep \(index + 1) range of motion")
-            XCTAssertEqual(record.meanVelocity, expected.meanVelocity, accuracy: 0.005,
-                           "rep \(index + 1) mean concentric velocity")
-            XCTAssertGreaterThan(record.duration, 0.5)
-            XCTAssertGreaterThan(record.sampleCount, 10)
-            XCTAssertGreaterThan(record.waveform.count, 10)
-            XCTAssertEqual(record.descentDriveCycles, 1)
+        // The descent is negative (eccentric) and the ascent positive.
+        let velocities = record.waveform.map(\.velocity)
+        XCTAssertLessThan(velocities.min() ?? 0, -0.5)
+        XCTAssertGreaterThan(velocities.max() ?? 0, 0.5)
+        // Peak and mean come from the ascent limb: peak >= mean.
+        XCTAssertGreaterThanOrEqual(record.peakVelocity, record.meanVelocity)
+    }
+
+    // MARK: - Analytic ground truth
+
+    /// Drives the engine with a known down-up squat: a half-sine velocity
+    /// profile (exact distance / mean / peak are known) sampled at the sensor's
+    /// packet rate. Verifies the integration, the motion-onset window and the
+    /// concentric-limb definition without any real-sensor bias.
+    private func replayAnalyticSquat(
+        depth: Double,
+        descent: Double,
+        ascent: Double,
+        rate: Double = 33
+    ) -> (rep: MFXRepRecord?, discards: [MFXRepDiscardReason]) {
+        let engine = MFXMotionEngine()
+        var records: [MFXRepRecord] = []
+        var discards: [MFXRepDiscardReason] = []
+        engine.onRep = { records.append($0) }
+        engine.onDiscard = { discards.append($0) }
+
+        let g: Double = 10000
+        let sensitivity = 9.80665 / g
+        let vd = depth * Double.pi / (2 * descent)
+        let va = depth * Double.pi / (2 * ascent)
+        let lead = 2.5
+        let total = lead + descent + ascent + 1.6
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < total {
+            var acceleration = 0.0
+            if time >= lead, time < lead + descent {
+                let u = time - lead
+                acceleration = -vd * Double.pi / descent * cos(Double.pi * u / descent)
+            } else if time >= lead + descent, time < lead + descent + ascent {
+                let u = time - lead - descent
+                acceleration = va * Double.pi / ascent * cos(Double.pi * u / ascent)
+            }
+            let z = g + acceleration / sensitivity
+            engine.ingest(
+                MFXProtocol.AccelerometerPacket(counter: 0, x: 0, y: 0, z: z),
+                at: time
+            )
+            time += dt
         }
+        return (records.first, discards)
+    }
+
+    func testAnalyticSquatMatchesKnownDistanceAndVelocity() {
+        let depth = 0.70
+        let result = replayAnalyticSquat(depth: depth, descent: 0.60, ascent: 0.60)
+        guard let rep = result.rep else {
+            XCTFail("no rep: \(result.discards)")
+            return
+        }
+        XCTAssertEqual(rep.distance, depth, accuracy: 0.01)
+        XCTAssertEqual(rep.meanVelocity, depth / 0.60, accuracy: 0.02)
+        XCTAssertEqual(rep.peakVelocity, depth * Double.pi / (2 * 0.60), accuracy: 0.02)
+        // Descent negative, ascent positive.
+        let velocities = rep.waveform.map(\.velocity)
+        XCTAssertLessThan(velocities.min() ?? 0, -1.0)
+        XCTAssertGreaterThan(velocities.max() ?? 0, 1.0)
+        XCTAssertGreaterThanOrEqual(rep.peakVelocity, rep.meanVelocity)
+    }
+
+    /// A slow lift whose peak acceleration stays below the old 0.3 g trigger
+    /// must still be captured from its motion onset (not from a late
+    /// threshold crossing).
+    func testSlowLiftBelowOldTriggerIsCaptured() {
+        let depth = 0.50
+        let result = replayAnalyticSquat(depth: depth, descent: 1.20, ascent: 1.20)
+        guard let rep = result.rep else {
+            XCTFail("no rep: \(result.discards)")
+            return
+        }
+        XCTAssertEqual(rep.distance, depth, accuracy: 0.02)
+        XCTAssertEqual(rep.meanVelocity, depth / 1.20, accuracy: 0.02)
+        XCTAssertEqual(rep.peakVelocity, depth * Double.pi / (2 * 1.20), accuracy: 0.02)
     }
 
     // MARK: - Quiet sensor

@@ -169,7 +169,7 @@ struct RepDetailSheet: View {
             }
             Text(merged
                  ? "两组之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度都按两次动作合计，不代表单次成绩。"
-                 : "引擎以静置 0.8 s 结算、单次动作时长不超过 6 s；出现 2 次循环会被自动丢弃，这里能保留说明通过了合并门。")
+                 : "引擎以静置 1.2 s 结算、单次动作时长不超过 6 s；出现 2 次循环会被自动丢弃，这里能保留说明通过了合并门。")
                 .font(Typeface.paperChinese(10))
                 .lineSpacing(4)
                 .foregroundStyle(Paper.dim)
@@ -179,7 +179,7 @@ struct RepDetailSheet: View {
     }
 
     private var footnote: some View {
-        Text("速度由 9949EA03 的加速度积分而来（静置时按 ZUPT 归零），幅度取积分位移两端去趋势后的极差。峰值出现在曲线最高点。")
+        Text("速度由 9949EA03 的加速度积分而来（包计数器均匀时钟 + 动作起点开窗 + 梯形积分）。零线以上为向心 / 以下为离心；幅度取上升段位移，均速 = 上升段位移 / 上升段时间。")
             .font(Typeface.paperChinese(9))
             .lineSpacing(4)
             .foregroundStyle(Paper.dim2)

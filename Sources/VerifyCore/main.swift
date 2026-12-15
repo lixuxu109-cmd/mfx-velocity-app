@@ -29,6 +29,8 @@ func makeRecorder() -> MFXSessionRecorder {
 /// Deterministic frame clock so a synthetic stream advances at its real rate
 /// instead of as fast as the loop runs.
 var fakeTime: TimeInterval = 0
+/// Incrementing packet counter so the recorder's device clock advances.
+var fakeCounter: UInt16 = 0
 
 func useDeterministicClock(_ r: MFXSessionRecorder) {
     fakeTime = 0
@@ -41,8 +43,9 @@ func feedDemo(_ seconds: Double, into r: MFXSessionRecorder, samplesPerSecond: D
     while t < seconds {
         let sample = MFXDemoPlayback.sample(at: t)
         fakeTime = t
+        fakeCounter &+= 1
         r.simulate(MFXProtocol.encodeAccelerometer(
-            counter: 0, x: sample.x, y: sample.y, z: sample.z
+            counter: fakeCounter, x: sample.x, y: sample.y, z: sample.z
         ))
         t += step
     }
@@ -54,8 +57,9 @@ func feedQuiet(_ packets: Int, into r: MFXSessionRecorder) {
     for _ in 0..<packets {
         t += 0.04
         fakeTime = t
+        fakeCounter &+= 1
         r.simulate(MFXProtocol.encodeAccelerometer(
-            counter: 0, x: gravity[0], y: gravity[1], z: gravity[2]
+            counter: fakeCounter, x: gravity[0], y: gravity[1], z: gravity[2]
         ))
     }
 }

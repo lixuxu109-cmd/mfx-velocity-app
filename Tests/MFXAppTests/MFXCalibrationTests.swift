@@ -11,6 +11,7 @@ final class MFXCalibrationTests: XCTestCase {
     private var recorder: MFXSessionRecorder!
     private var archiveBase: URL!
     private var fakeTime: TimeInterval = 0
+    private var packetCounter: UInt16 = 0
 
     override func setUp() {
         super.setUp()
@@ -40,8 +41,9 @@ final class MFXCalibrationTests: XCTestCase {
         while time < seconds {
             let sample = MFXDemoPlayback.sample(at: time)
             fakeTime = time
+            packetCounter &+= 1
             recorder.simulate(MFXProtocol.encodeAccelerometer(
-                counter: 0, x: sample.x, y: sample.y, z: sample.z
+                counter: packetCounter, x: sample.x, y: sample.y, z: sample.z
             ))
             time += step
         }

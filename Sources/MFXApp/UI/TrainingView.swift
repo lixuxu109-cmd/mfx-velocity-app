@@ -410,7 +410,10 @@ struct TrainingView: View {
     }
 
     private var emptyHint: String {
-        if session.isSimulating { return "正在采集，第一组完成后会显示在这里…" }
+        if session.isSimulating {
+            if let discard = session.lastDiscardMessage { return "上一段动作被丢弃：\(discard)" }
+            return "正在采集，第一组完成后会显示在这里…"
+        }
         if bleClient.state.isLive, !bleClient.dataStreamIsLive {
             return "已连上传感器，但 9949EA03 还没推帧——点开 GATT 诊断里的「重新激活数据流」，或断开重连。"
         }
