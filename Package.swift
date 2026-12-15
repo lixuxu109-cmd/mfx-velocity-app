@@ -10,7 +10,8 @@ let package = Package(
     products: [
         .library(name: "MFXCore", targets: ["MFXCore"]),
         .executable(name: "MFXScanTool", targets: ["MFXScanTool"]),
-        .executable(name: "VerifyCore", targets: ["VerifyCore"])
+        .executable(name: "VerifyCore", targets: ["VerifyCore"]),
+        .executable(name: "MFXReplay", targets: ["MFXReplay"])
     ],
     targets: [
         // Core layer: BLE client, data parser, session recorder, models.
@@ -37,6 +38,11 @@ let package = Package(
             name: "VerifyCore",
             dependencies: ["MFXCore"],
             path: "Sources/VerifyCore"
+        ),
+        .executableTarget(
+            name: "MFXReplay",
+            dependencies: ["MFXCore"],
+            path: "Sources/MFXReplay"
         ),
         .testTarget(
             name: "MFXAppTests",

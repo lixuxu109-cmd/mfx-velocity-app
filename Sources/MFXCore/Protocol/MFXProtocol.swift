@@ -37,8 +37,9 @@ public enum MFXProtocol {
 
     /// Accelerometer stream — the channel motion capture is built on.
     public static let accelerometerCharacteristicUUID = "9949EA03-2199-11E5-B753-0002A5D5C51B"
-    /// Gyroscope stream (same 20-byte layout, same rate). Not used by the rep
-    /// engine, kept for diagnostics / future orientation work.
+    /// Gyroscope stream (same 20-byte layout, same rate). Fed into the
+    /// engine's gravity propagation; disabled by default until its scale is
+    /// calibrated with a controlled rotation.
     public static let gyroscopeCharacteristicUUID = "9949EA04-2199-11E5-B753-0002A5D5C51B"
 
     /// Write a single `0x01` byte here to let the sensor start streaming.

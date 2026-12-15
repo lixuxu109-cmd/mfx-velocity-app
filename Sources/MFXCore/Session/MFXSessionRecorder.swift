@@ -71,6 +71,10 @@ public final class MFXSessionRecorder: ObservableObject {
     private var backgroundObservers: [NSObjectProtocol] = []
     /// Uniform sample clock reconstructed from the packet counter.
     private let packetClock = MFXPacketClock()
+    /// Separate counter clock for the gyroscope stream (EA04 has its own 16-bit counter).
+    private let gyroscopeClock = MFXPacketClock()
+    /// Offset that puts the gyroscope clock on the accelerometer time base.
+    private var gyroscopeTimeOffset: TimeInterval?
     /// Raw packets of the current session, stored in the JSON sidecar.
     private var rawPackets: [MFXSessionArchive.RawPacket] = []
     private static let rawPacketLimit = 60_000
@@ -130,14 +134,43 @@ public final class MFXSessionRecorder: ObservableObject {
         bleClient.simulate(data)
     }
 
+    /// Inject a raw gyroscope packet for tests / replay.
+    public func simulateGyroscope(_ data: Data) {
+        ingest(uuid: MFXProtocol.gyroscopeCharacteristicUUID, data: data)
+    }
+
     private func ingest(uuid: String, data: Data) {
-        // The gyroscope is not used by the motion engine yet, but its raw
-        // packets are stored so attitude fusion can be added/validated later.
+        // Gyroscope samples feed the engine's rolling gravity reference (EA04).
         if MFXProtocol.isGyroscope(uuid) {
-            guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
+            let samples = MFXProtocol.decodeAccelerometerSamples(data)
+            guard let packet = samples.first else { return }
             let now = clock()
-            let arrival = now - (timeOrigin ?? now)
-            appendRaw(t: arrival, arrival: arrival, kind: "g", counter: Int(packet.counter), data: data)
+            if timeOrigin == nil {
+                timeOrigin = now
+                originDate = Date()
+                sessionStartedAt = originDate
+            }
+            let relativeArrival = now - (timeOrigin ?? now)
+            guard let deviceTime = gyroscopeClock.step(
+                counter: packet.counter,
+                arrival: now
+            ) else { return }
+            if gyroscopeTimeOffset == nil {
+                gyroscopeTimeOffset = relativeArrival - deviceTime
+            }
+            let relative = deviceTime + (gyroscopeTimeOffset ?? 0)
+            appendRaw(
+                t: relative,
+                arrival: relativeArrival,
+                kind: "g",
+                counter: Int(packet.counter),
+                data: data
+            )
+            let spacing = gyroscopeClock.packetInterval / Double(max(samples.count, 1))
+            for (index, sample) in samples.enumerated() {
+                let offset = spacing * Double(samples.count - 1 - index)
+                engine.ingestGyro(axes: sample.axes, at: relative - offset)
+            }
             return
         }
         guard MFXProtocol.isAccelerometer(uuid) else { return }
@@ -389,6 +422,8 @@ public final class MFXSessionRecorder: ObservableObject {
         originDate = Date()
         sessionStartedAt = originDate
         packetClock.reset()
+        gyroscopeClock.reset()
+        gyroscopeTimeOffset = nil
         rawPackets.removeAll()
         lastArchiveURL = nil
         archiveError = nil

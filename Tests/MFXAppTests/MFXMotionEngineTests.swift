@@ -150,6 +150,64 @@ final class MFXMotionEngineTests: XCTestCase {
         XCTAssertEqual(rep.peakVelocity, depth * Double.pi / (2 * 1.20), accuracy: 0.02)
     }
 
+
+    // MARK: - Gyroscope attitude
+
+    /// A stationary bar that rolls about its own axis must not look like a
+    /// rep once the EA04 gyroscope propagates the gravity direction.
+    func testRollingSensorWithGyroscopeDoesNotCreateAFalseRep() {
+        let engine = MFXMotionEngine()
+        engine.gyroscopeEnabled = true
+        engine.gyroscopeScale = 0.0305
+        engine.gyroscopeAxisSigns = [1, 1, 1]
+        var reps = 0
+        engine.onRep = { _ in reps += 1 }
+
+        let g: Double = 10000
+        var gravity = [0.0, 0.0, -g]
+        let axis = [0.0, 1.0, 0.0]
+        let omegaDegreesPerSecond = 30.0
+        let dt = 0.01
+        let rawGyro = omegaDegreesPerSecond / engine.gyroscopeScale
+
+        func rotate(_ v: [Double], by w: [Double], dt: Double) -> [Double] {
+            let angle = (w[0]*w[0] + w[1]*w[1] + w[2]*w[2]).squareRoot() * dt
+            guard angle > 1e-12 else { return v }
+            let k = w.map { $0 / (angle / dt) }
+            let c = cos(angle), s = sin(angle)
+            let dot = k[0]*v[0] + k[1]*v[1] + k[2]*v[2]
+            let cross = [k[1]*v[2] - k[2]*v[1], k[2]*v[0] - k[0]*v[2], k[0]*v[1] - k[1]*v[0]]
+            return [v[0]*c + cross[0]*s + k[0]*dot*(1-c),
+                    v[1]*c + cross[1]*s + k[1]*dot*(1-c),
+                    v[2]*c + cross[2]*s + k[2]*dot*(1-c)]
+        }
+
+        var time = 0.0
+        // Calibrate and arm at rest.
+        for _ in 0..<150 {
+            engine.ingestGyro(axes: [0, 0, 0], at: time)
+            engine.ingest(MFXProtocol.AccelerometerPacket(counter: 0, x: gravity[0], y: gravity[1], z: gravity[2]), at: time)
+            time += dt
+        }
+        // Roll 30°/s for 0.6 s while the bar itself does not translate.
+        for _ in 0..<60 {
+            engine.ingestGyro(axes: [0, rawGyro, 0], at: time)
+            gravity = rotate(gravity, by: [0, -omegaDegreesPerSecond * Double.pi / 180, 0], dt: dt)
+            engine.ingest(MFXProtocol.AccelerometerPacket(counter: 0, x: gravity[0], y: gravity[1], z: gravity[2]), at: time)
+            time += dt
+        }
+        // Hold the new orientation at rest.
+        for _ in 0..<120 {
+            engine.ingestGyro(axes: [0, 0, 0], at: time)
+            engine.ingest(MFXProtocol.AccelerometerPacket(counter: 0, x: gravity[0], y: gravity[1], z: gravity[2]), at: time)
+            time += dt
+        }
+
+        XCTAssertEqual(reps, 0, "rolling a stationary bar must not create a rep")
+        XCTAssertLessThan(abs(engine.velocity), 0.05)
+        _ = axis
+    }
+
     // MARK: - Quiet sensor
 
     func testStillSensorNeverTriggers() {

@@ -165,6 +165,22 @@ public final class MFXMotionEngine {
     /// measured while the bar is at rest and frozen during the movement, so a
     /// constant offset is removed without distorting the motion waveform.
     public var biasTimeConstant: Double = 1.0
+    /// Gyroscope scale in degrees/second per LSB. Fitted on the
+    /// 2026-12-15 MFX-S-004666 session by integrating EA04 through the whole
+    /// session and matching the gravity direction at the rest windows
+    /// (minimum ~2.8° mean error at this value; the common ±1000 °/s / 16-bit
+    /// range is 0.0305 °/s/LSB, so this is also the physically plausible unit).
+    public var gyroscopeScale: Double = 0.0305
+    /// Per-axis sign for the EA04 raw readings (tests different chip axis conventions).
+    public var gyroscopeAxisSigns: [Double] = [1, 1, 1]
+    /// Off by default until the EA04 axis/scale is calibrated with a
+    /// controlled rotation. The 2026-12-15 session showed a fuse at
+    /// 0.0305 improving reps 1–2 but over-correcting reps 3–5.
+    public var gyroscopeEnabled: Bool = false
+    /// Slow bias learning while the bar is stationary.
+    public var gyroscopeBiasTimeConstant: Double = 10.0
+    /// Only readings below this magnitude (LSB) are treated as still for bias learning.
+    public var gyroscopeStillGate: Double = 60
     /// Light smoothing time constant of the integration signal, seconds.
     /// Kept very short: a longer filter delays the acceleration and shortens
     /// the measured ascent time (0.02 s already biased the mean by ~5%).
@@ -213,6 +229,10 @@ public final class MFXMotionEngine {
     private var gravity: [Double]?
     private var lastSampleTime: TimeInterval = 0
     private var hasLastSample = false
+    private var lastGyroTime: TimeInterval?
+    /// Resting gyro offset in raw LSB, subtracted before integrating rotation.
+    private var gyroBias: [Double] = [0, 0, 0]
+    private var hasGyroSample = false
     private var calibrationSeconds: Double = 0
     private var quietSeconds: Double = 0
     private var smoothedAcceleration: Double = 0
@@ -368,6 +388,63 @@ public final class MFXMotionEngine {
             )
         }
         previousLinear = smoothed
+    }
+
+    /// Feed one gyroscope sample (raw LSB). The recorder feeds the three
+    /// consecutive samples of each EA04 packet, about 66–100 Hz in total.
+    /// While the bar moves, the gyro propagates the gravity direction so the
+    /// projection stays aligned with world-up when the bar rolls about its own
+    /// axis; a frozen gravity vector otherwise biases a fast rep (the
+    /// 2026-12-15 video showed the ascent velocity losing ~0.5 m/s when the
+    /// bar rolled ~15-20 degrees).
+    public func ingestGyro(axes channels: [Double], at time: TimeInterval) {
+        guard channels.count == 3, gyroscopeEnabled else { return }
+        if !hasGyroSample {
+            hasGyroSample = true
+            lastGyroTime = time
+            // Seed the bias from the first reading only when it looks still.
+            if channels.reduce(0, { $0 + $1 * $1 }).squareRoot() < gyroscopeStillGate {
+                gyroBias = channels
+            }
+            return
+        }
+        guard let previous = lastGyroTime else { lastGyroTime = time; return }
+        let dt = min(max(time - previous, 0.002), 0.1)
+        lastGyroTime = time
+
+        let signs = gyroscopeAxisSigns.count == 3 ? gyroscopeAxisSigns : [1, 1, 1]
+        let corrected = [
+            (channels[0] - gyroBias[0]) * signs[0],
+            (channels[1] - gyroBias[1]) * signs[1],
+            (channels[2] - gyroBias[2]) * signs[2]
+        ]
+        let stillMagnitude = magnitude(corrected)
+
+        // Initial calibration: the bar should be still, so learn the bias
+        // quickly while the readings are small. After that only a very slow
+        // update is allowed; a slow bar roll must not be mistaken for bias.
+        if !isCalibrated {
+            if magnitude(channels) < gyroscopeStillGate {
+                let alpha = 1 - exp(-dt / 0.5)
+                for i in 0..<3 { gyroBias[i] += (channels[i] - gyroBias[i]) * alpha }
+            }
+        } else if repPhase == 0, quietSeconds >= 0.3, stillMagnitude < gyroscopeStillGate {
+            let alpha = 1 - exp(-dt / gyroscopeBiasTimeConstant)
+            for i in 0..<3 { gyroBias[i] += (channels[i] - gyroBias[i]) * alpha }
+        }
+
+        guard let current = gravity else { return }
+        let radiansPerSecond = gyroscopeScale * Double.pi / 180
+        let rotation = [
+            -corrected[0] * radiansPerSecond * dt,
+            -corrected[1] * radiansPerSecond * dt,
+            -corrected[2] * radiansPerSecond * dt
+        ]
+        let rotated = rotate(current, by: rotation)
+        gravity = rotated
+        if repPhase != 0 {
+            captureGravity = rotate(captureGravity, by: rotation)
+        }
     }
 
     // MARK: - Idle / capture start
@@ -637,6 +714,24 @@ public final class MFXMotionEngine {
             summit = count - 1
         }
 
+        // The global "biggest rise" can pick up a slow second lobe after the
+        // bar has already stopped at the top (visible with gyro attitude
+        // correction on the 2026-12-15 session). The real concentric phase
+        // ends at the first local maximum after the bottom that is already
+        // near the global top. Stop there; a later settling lobe must not
+        // lengthen the ascent time or inflate ROM.
+        if summit - bottom > 3, bestRise > 0 {
+            let threshold = bestRise * 0.8
+            for index in (bottom + 1)...(summit - 1) {
+                let isLocalMax = detrended[index] >= detrended[index - 1]
+                    && detrended[index] >= detrended[index + 1]
+                if isLocalMax, detrended[index] - detrended[bottom] >= threshold {
+                    summit = index
+                    break
+                }
+            }
+        }
+
         let ascentDistance = detrended[summit] - detrended[bottom]
         let ascentTime = window[summit].t - window[bottom].t
         // Mean concentric velocity = ascent distance / ascent time (the VBT
@@ -693,6 +788,9 @@ public final class MFXMotionEngine {
         gravity = nil
         lastSampleTime = 0
         hasLastSample = false
+        lastGyroTime = nil
+        gyroBias = [0, 0, 0]
+        hasGyroSample = false
         calibrationSeconds = 0
         quietSeconds = 0
         smoothedAcceleration = 0
@@ -713,6 +811,27 @@ public final class MFXMotionEngine {
         isCalibrated = false
         isArmed = false
         repCount = 0
+    }
+
+    /// Rodrigues rotation of a vector by a small rotation vector.
+    private func rotate(_ vector: [Double], by rotation: [Double]) -> [Double] {
+        guard vector.count == 3, rotation.count == 3 else { return vector }
+        let angle = magnitude(rotation)
+        guard angle > 1e-12 else { return vector }
+        let axis = rotation.map { $0 / angle }
+        let c = cos(angle)
+        let s = sin(angle)
+        let dot = axis[0] * vector[0] + axis[1] * vector[1] + axis[2] * vector[2]
+        let cross = [
+            axis[1] * vector[2] - axis[2] * vector[1],
+            axis[2] * vector[0] - axis[0] * vector[2],
+            axis[0] * vector[1] - axis[1] * vector[0]
+        ]
+        return [
+            vector[0] * c + cross[0] * s + axis[0] * dot * (1 - c),
+            vector[1] * c + cross[1] * s + axis[1] * dot * (1 - c),
+            vector[2] * c + cross[2] * s + axis[2] * dot * (1 - c)
+        ]
     }
 
     private func magnitude(_ values: [Double]) -> Double {
