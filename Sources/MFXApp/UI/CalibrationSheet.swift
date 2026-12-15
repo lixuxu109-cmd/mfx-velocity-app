@@ -13,6 +13,14 @@ struct CalibrationSheet: View {
 
     @State private var trueText = "0.500"
     @State private var applied: MFXCalibration?
+    @State private var gyroPhase: GyroPhase = .idle
+    @State private var gyroResult: MFXGyroCalibrationResult?
+    @State private var gyroError: String?
+    @State private var gyroTask: Task<Void, Never>?
+
+    private enum GyroPhase {
+        case idle, level, tilt, computing, done, failed
+    }
 
     private var trueDistance: Double? {
         Double(trueText.replacingOccurrences(of: ",", with: "."))
@@ -36,6 +44,7 @@ struct CalibrationSheet: View {
                     input
                     action
                     history
+                    gyroSection
                     footnote
                 }
                 .padding(.bottom, 28)
@@ -49,6 +58,11 @@ struct CalibrationSheet: View {
                 .ignoresSafeArea()
             }
             .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                gyroTask?.cancel()
+                gyroTask = nil
+                session.cancelGyroscopeCalibration()
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -185,6 +199,113 @@ struct CalibrationSheet: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 14)
+    }
+
+    private var gyroSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Rectangle().fill(Paper.rule).frame(height: 1)
+                .padding(.top, 18)
+            Text("陀螺仪姿态标定")
+                .font(Typeface.paperChinese(14, weight: .bold))
+                .foregroundStyle(Paper.ink)
+            Text("动作中杆会绕自身长轴滚动；当前引擎的陀螺仪融合默认关闭，避免未标定就改变读数。标定后会在本设备上启用 EA04 重力参考。")
+                .font(Typeface.paperChinese(10))
+                .lineSpacing(3)
+                .foregroundStyle(Paper.dim)
+
+            Text(gyroInstruction)
+                .font(Typeface.paperChinese(11, weight: gyroPhase == .idle ? .regular : .bold))
+                .foregroundStyle(gyroPhase == .failed ? Paper.red : Paper.ink)
+                .padding(.top, 2)
+
+            if gyroPhase == .idle || gyroPhase == .done || gyroPhase == .failed {
+                Button {
+                    startGyroCalibration()
+                } label: {
+                    Text(gyroPhase == .idle ? "开始 5 秒标定" : "重新标定")
+                        .font(Typeface.paperChinese(11, weight: .bold))
+                        .tracking(2)
+                        .foregroundStyle(Paper.bg)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Paper.ink)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    gyroTask?.cancel()
+                    gyroTask = nil
+                    session.cancelGyroscopeCalibration()
+                    gyroPhase = .idle
+                } label: {
+                    Text("取消")
+                        .font(Typeface.paperChinese(11))
+                        .foregroundStyle(Paper.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .overlay(Rectangle().stroke(Paper.red.opacity(0.4), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let current = gyroResult ?? session.gyroCalibration {
+                Text(String(format: "当前：%.4f °/s/LSB，残差 %.2f°，倾角 %.1f°",
+                            current.scale, current.residualDegrees, current.angleDegrees))
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.ink2)
+            } else {
+                Text("尚未标定：动作期陀螺仪不使用。")
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 4)
+    }
+
+    private var gyroInstruction: String {
+        switch gyroPhase {
+        case .idle:
+            return "点开始后：保持杠铃水平 2 秒 → 绕杆长轴缓慢滚到约 30° 并保持 → 自动计算。"
+        case .level:
+            return "第 1 步 · 保持杠铃水平（2 秒）…"
+        case .tilt:
+            return "第 2 步 · 慢慢滚到约 30°，保持住（3 秒）…"
+        case .computing:
+            return "正在计算陀螺仪标度…"
+        case .done:
+            return "完成，已应用到本设备。"
+        case .failed:
+            return "标定未通过：\(gyroError ?? "检查静止与倾角")"
+        }
+    }
+
+    @MainActor
+    private func startGyroCalibration() {
+        gyroTask?.cancel()
+        gyroResult = nil
+        gyroError = nil
+        gyroPhase = .level
+        session.startGyroscopeCalibration()
+        gyroTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            gyroPhase = .tilt
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            gyroPhase = .computing
+            let result = session.finishGyroscopeCalibration()
+            gyroResult = result
+            if let result, result.isValid {
+                gyroPhase = .done
+            } else {
+                gyroPhase = .failed
+                gyroError = result == nil
+                    ? "采样不足或转动角度不够"
+                    : String(format: "残差 %.1f°（应 ≤ 2°），倾角 %.1f°", result!.residualDegrees, result!.angleDegrees)
+            }
+            gyroTask = nil
+        }
     }
 
     private var footnote: some View {

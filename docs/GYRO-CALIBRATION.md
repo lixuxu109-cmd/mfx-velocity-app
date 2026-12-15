@@ -13,7 +13,14 @@
 5. 做一组正常深蹲（让 App 按现有逻辑自动存档；存档需要一组 rep）。
 6. 导出/取回 `sessions/mfx_*.json`，记住各段在会话里的时间（秒）。
 
-## 命令行拟合
+## App 内标定（推荐）
+
+行程标定页（CalibrationSheet）底部新增「陀螺仪姿态标定」：
+1. 点「开始 5 秒标定」，前 2 秒保持杠铃水平；
+2. 听到/看到第 2 步提示后，把杆绕长轴缓慢滚到约 30°，保持到 5 秒结束；
+3. 标定通过后自动把 `gyroscopeScale` 保存到本设备并启用 `gyroscopeEnabled`；失败会显示残差并要求重来。
+
+## 命令行拟合（可选）
 
 ```bash
 python3 Tools/gyro_calibrate.py mfx_xxx.json \

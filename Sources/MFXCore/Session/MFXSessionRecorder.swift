@@ -51,6 +51,10 @@ public final class MFXSessionRecorder: ObservableObject {
     public var archiveBaseDirectory: URL = MFXSessionArchive.appDocumentsDirectory
     /// Per-unit travel calibration (scale applied to velocity and displacement).
     @Published public private(set) var calibration: MFXCalibration
+    /// Per-device gyroscope attitude calibration (EA04).
+    @Published public private(set) var gyroCalibration: MFXGyroCalibrationResult?
+    /// Guided-tilt capture driven by the calibration screen.
+    public let gyroCalibrator = MFXGyroCalibrator()
     /// Where the per-device calibration is stored (tests inject a scratch store).
     public var calibrationDefaults: UserDefaults = .standard
     /// Most recent auto-archived session file (nil before the first rep).
@@ -88,7 +92,12 @@ public final class MFXSessionRecorder: ObservableObject {
         self.bleClient = bleClient
         self.engine = MFXMotionEngine()
         self.calibration = MFXCalibrationStore.load(device: nil, defaults: .standard)
+        self.gyroCalibration = MFXGyroCalibrationStore.load(device: nil, defaults: .standard)
         engine.scale = calibration.scale
+        if let gyroCalibration {
+            engine.gyroscopeScale = gyroCalibration.scale
+            engine.gyroscopeEnabled = true
+        }
         engine.onRep = { [weak self] record in self?.handleRep(record) }
         engine.onDiscard = { [weak self] reason in
             self?.lastDiscardMessage = reason.message
@@ -158,6 +167,16 @@ public final class MFXSessionRecorder: ObservableObject {
             if gyroscopeTimeOffset == nil {
                 gyroscopeTimeOffset = relativeArrival - deviceTime
             }
+            if gyroCalibrator.isCapturing, !samples.isEmpty {
+                var averaged = [0.0, 0.0, 0.0]
+                for sample in samples {
+                    for i in 0..<3 { averaged[i] += sample.axes[i] }
+                }
+                gyroCalibrator.ingestGyro(
+                    axes: averaged.map { $0 / Double(samples.count) },
+                    at: now
+                )
+            }
             let relative = deviceTime + (gyroscopeTimeOffset ?? 0)
             appendRaw(
                 t: relative,
@@ -183,6 +202,16 @@ public final class MFXSessionRecorder: ObservableObject {
         guard let packet = samples.first else { return }
 
         let now = clock()
+        if gyroCalibrator.isCapturing, !samples.isEmpty {
+            var averaged = [0.0, 0.0, 0.0]
+            for sample in samples {
+                for i in 0..<3 { averaged[i] += sample.axes[i] }
+            }
+            gyroCalibrator.ingestAccelerometer(
+                axes: averaged.map { $0 / Double(samples.count) },
+                at: now
+            )
+        }
         if timeOrigin == nil {
             timeOrigin = now
             originDate = Date()
@@ -294,6 +323,42 @@ public final class MFXSessionRecorder: ObservableObject {
         calibrationDevice = device
         calibration = MFXCalibrationStore.load(device: device, defaults: calibrationDefaults)
         engine.scale = calibration.scale
+        gyroCalibration = MFXGyroCalibrationStore.load(device: device, defaults: calibrationDefaults)
+        if let gyroCalibration {
+            engine.gyroscopeScale = gyroCalibration.scale
+            engine.gyroscopeEnabled = true
+        } else {
+            engine.gyroscopeEnabled = false
+        }
+    }
+
+    // MARK: - Gyroscope calibration
+
+    /// Start a guided 5-second tilt capture (the calibration screen drives it).
+    public func startGyroscopeCalibration() {
+        loadCalibrationIfNeeded()
+        gyroCalibrator.start(at: clock())
+    }
+
+    public func cancelGyroscopeCalibration() {
+        gyroCalibrator.cancel()
+    }
+
+    /// Finish the capture, apply it and persist it per device when valid.
+    @discardableResult
+    public func finishGyroscopeCalibration() -> MFXGyroCalibrationResult? {
+        guard let result = gyroCalibrator.finish(at: clock()) else { return nil }
+        if result.isValid {
+            gyroCalibration = result
+            engine.gyroscopeScale = result.scale
+            engine.gyroscopeEnabled = true
+            MFXGyroCalibrationStore.save(
+                result,
+                device: bleClient.lastConnectedDeviceName,
+                defaults: calibrationDefaults
+            )
+        }
+        return result
     }
 
     /// Calibrate the travel scale against a tape-measured distance.
@@ -411,6 +476,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Clear the session (reps, live values, counters).
     public func reset() {
         stopSimulation()
+        gyroCalibrator.cancel()
         engine.reset()
         reps.removeAll()
         frameCount = 0
