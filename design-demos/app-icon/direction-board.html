@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MFX App icon · three directions</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0f0e; color: #ebe7db; font-family: -apple-system, "SF Pro Text", "PingFang SC", sans-serif; }
+  .wrap { width: 1440px; padding: 56px 64px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid #2a2e2b; padding-bottom: 22px; }
+  h1 { font-size: 30px; letter-spacing: .02em; margin: 0; font-weight: 600; }
+  .meta { font-size: 13px; color: #8e948c; letter-spacing: .06em; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px; margin-top: 40px; }
+  .card { padding: 32px 30px 28px; border: 1px solid #242825; background: #111412; }
+  .card h2 { font-size: 19px; margin: 0 0 6px; font-weight: 600; }
+  .card p { font-size: 13px; line-height: 1.7; color: #9aa097; margin: 0 0 22px; min-height: 44px; }
+  .hero { display: block; width: 320px; height: 320px; border-radius: 72px; margin: 0 auto 26px; box-shadow: 0 18px 40px rgba(0,0,0,.38); }
+  .small-row { display: flex; align-items: center; justify-content: center; gap: 26px; padding-top: 20px; border-top: 1px solid #202421; }
+  .small-row img { width: 60px; height: 60px; border-radius: 15px; display: block; }
+  .palette { display: flex; gap: 8px; margin-top: 22px; justify-content: center; }
+  .chip { width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255,255,255,.16); }
+  .note { margin-top: 36px; font-size: 12px; color: #6f766e; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>MFX · App icon</h1>
+    <div class="meta">THREE DIRECTIONS · 1024 × 1024 · iOS</div>
+  </header>
+  <main class="grid">
+    <section class="card">
+      <h2>A · 仪器盘</h2>
+      <p>训练页的深炭黑 + 青柠。速度刻度弧 + 杠铃 + 传感器，像一台读得出成绩的仪器。</p>
+      <img class="hero" src="direction-A-instrument.png" alt="Direction A">
+      <div class="small-row"><img src="direction-A-instrument.png" alt=""><img src="direction-A-instrument.png" alt=""><img src="direction-A-instrument.png" alt=""></div>
+      <div class="palette"><span class="chip" style="background:#0b0d0f"></span><span class="chip" style="background:#b4e33d"></span><span class="chip" style="background:#e8e4d8"></span></div>
+    </section>
+    <section class="card">
+      <h2>B · 训练日志</h2>
+      <p>记录页的暖纸 + 墨黑 + 朱红。本场每组峰值做成账本上的三根条，朱红一根是当次最好。</p>
+      <img class="hero" src="direction-B-log.png" alt="Direction B">
+      <div class="small-row"><img src="direction-B-log.png" alt=""><img src="direction-B-log.png" alt=""><img src="direction-B-log.png" alt=""></div>
+      <div class="palette"><span class="chip" style="background:#eee3ce"></span><span class="chip" style="background:#17150f"></span><span class="chip" style="background:#b3351e"></span></div>
+    </section>
+    <section class="card">
+      <h2>C · MFX 的 X</h2>
+      <p>把品牌名里的 X 做成主形：杠铃是一画，青柠速度线是另一画，交叉处就是传感器。</p>
+      <img class="hero" src="direction-C-x.png" alt="Direction C">
+      <div class="small-row"><img src="direction-C-x.png" alt=""><img src="direction-C-x.png" alt=""><img src="direction-C-x.png" alt=""></div>
+      <div class="palette"><span class="chip" style="background:#0b0e0d"></span><span class="chip" style="background:#b4e33d"></span><span class="chip" style="background:#e8e4d7"></span></div>
+    </section>
+  </main>
+  <div class="note">初稿：方形 1024 直出，未烘圆角；iOS 图标会自行裁切。小尺寸列为 60 px 预览。图标里没有文字，避免缩小时变成噪点。</div>
+</div>
+</body>
+</html>

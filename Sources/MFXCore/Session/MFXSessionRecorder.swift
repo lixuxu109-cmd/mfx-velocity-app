@@ -142,7 +142,12 @@ public final class MFXSessionRecorder: ObservableObject {
         }
         guard MFXProtocol.isAccelerometer(uuid) else { return }
         loadCalibrationIfNeeded()
-        guard let packet = MFXProtocol.decodeAccelerometer(data) else { return }
+        // Each 20-byte packet carries three consecutive accelerometer
+        // samples. Feed all three (≈100 Hz) instead of averaging them; the
+        // averaged path silently threw away two thirds of the timing
+        // resolution before this.
+        let samples = MFXProtocol.decodeAccelerometerSamples(data)
+        guard let packet = samples.first else { return }
 
         let now = clock()
         if timeOrigin == nil {
@@ -158,7 +163,12 @@ public final class MFXSessionRecorder: ObservableObject {
         let arrival = now - (timeOrigin ?? now)
         appendRaw(t: relative, arrival: arrival, kind: "a", counter: Int(packet.counter), data: data)
 
-        engine.ingest(packet, at: relative)
+        let interval = packetClock.packetInterval
+        let sampleSpacing = interval / Double(max(samples.count, 1))
+        for (index, sample) in samples.enumerated() {
+            let offset = sampleSpacing * Double(samples.count - 1 - index)
+            engine.ingest(sample, at: relative - offset)
+        }
 
         frameCount += 1
         liveVelocity = engine.velocity
