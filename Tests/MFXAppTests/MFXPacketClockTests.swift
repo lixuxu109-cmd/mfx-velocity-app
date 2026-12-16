@@ -107,4 +107,52 @@ final class MFXPacketClockTests: XCTestCase {
         XCTAssertEqual(clock.step(counter: 1, arrival: 10), 0)
         XCTAssertTrue(clock.isStarted)
     }
+
+    /// A BLE delivery stall must not raise the estimated packet interval: the
+    /// 2026-12-15 capture was +0.43% fast during its first rep because a
+    /// multi-second delivery gap inflated the old sliding-span estimate.
+    func testDeliveryStallDoesNotBiasThePacketInterval() throws {
+        let clock = MFXPacketClock(initialInterval: 0.030)
+        let trueInterval = 0.030
+        var counter: UInt16 = 100
+        var arrival = 0.0
+        var delayedArrivals: [Double] = []
+        // 20 s of a clean 33.3 pkt/s stream...
+        for index in 0..<660 {
+            if index == 400 {
+                // ...with a 180 ms delivery stall: packets keep being produced
+                // but arrive in a burst once the transport recovers.
+                arrival += 0.18
+            }
+            counter &+= 1
+            arrival += trueInterval
+            if index >= 400, index < 406 {
+                // These six packets are delivered in the recovery burst, all
+                // after the stall, at the stall end.
+                delayedArrivals.append(arrival)
+            }
+            XCTAssertNotNil(clock.step(counter: counter, arrival: arrival))
+        }
+        _ = delayedArrivals
+        XCTAssertEqual(clock.packetInterval, trueInterval, accuracy: trueInterval * 0.004)
+    }
+
+    /// Real bursty capture: the web client delivered 1801 packets over 53.96 s
+    /// (43% of arrival deltas below 2 ms, gaps up to 135 ms). The estimated
+    /// interval must match the overall span-per-packet rate, not the rate
+    /// inside a delivery burst.
+    func testBurstyCaptureMatchesTheOverallSensorRate() throws {
+        let clock = MFXPacketClock(initialInterval: 0.030)
+        var lastArrival: Double = 0
+        for frame in MFXReplayFixture.frames {
+            lastArrival = frame.t
+            XCTAssertNotNil(clock.step(counter: counter(of: frame.data), arrival: frame.t))
+        }
+        let overall = lastArrival / Double(MFXReplayFixture.frames.count)
+        XCTAssertEqual(clock.packetInterval, overall, accuracy: overall * 0.005)
+    }
+
+    private func counter(of data: Data) -> UInt16 {
+        UInt16(data[data.startIndex]) | (UInt16(data[data.startIndex + 1]) << 8)
+    }
 }

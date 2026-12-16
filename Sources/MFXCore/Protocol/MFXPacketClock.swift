@@ -23,6 +23,15 @@ import Foundation
 /// whose low byte preserves the true gap (for example `0x50FF → 0x5000` is
 /// one interval, `0x50FE → 0x5000` is two). Treating all near-`0xFF00` jumps
 /// as one packet would hide a dropped packet at the wrap.
+///
+/// Rate estimation: a plain "span / packets" over a sliding window is easy to
+/// bias — one BLE delivery stall inflates the whole window, and the error then
+/// rides into every later timestamp (the 2026-12-15 capture was +0.43% during
+/// the first rep because of exactly that). The interval is therefore the
+/// median slope of pairs of packets separated by a fixed number of packets
+/// (about 1–3 s): a stall spoils the pairs that straddle it, the median over
+/// the rest ignores them, and a periodic burst pattern still averages out
+/// because every long pair covers the gaps.
 public final class MFXPacketClock {
 
     /// Current estimate of the interval between packets.
@@ -40,8 +49,18 @@ public final class MFXPacketClock {
     private var cumulativeCount: Int64 = 0
     /// Recent (arrival, cumulativeCount) pairs, used to estimate the packet rate.
     private var history: [(arrival: TimeInterval, count: Int64)] = []
-    private let historyLimit = 240
-    private let historyWindow: TimeInterval = 6.0
+    private let historyLimit = 800
+    /// Window the pairwise slopes are drawn from. Long enough to outvote a
+    /// multi-second delivery stall, short enough to follow real clock drift.
+    private let historyWindow: TimeInterval = 12.0
+    /// Packet separations (about 1 s, 2 s and 3 s at the sensor's ~33 pkt/s)
+    /// whose slopes are pooled. Short separations are noisy; long ones reject
+    /// bursts. The median takes whatever separation is not distorted.
+    private let slopeSeparations = [33, 66, 100]
+    /// Fewest pooled slopes before the estimate is updated.
+    private let minimumSlopes = 8
+    /// Weight of a new median estimate.
+    private let estimateSmoothing = 0.25
 
     public init(initialInterval: TimeInterval = 1.0 / 32.0) {
         self.packetInterval = initialInterval
@@ -116,20 +135,67 @@ public final class MFXPacketClock {
 
         if let fixed = fixedInterval {
             packetInterval = fixed
-        } else if let first = history.first, cumulativeCount > first.count {
-            let span = arrival - first.arrival
-            let packets = Double(cumulativeCount - first.count)
-            // Require a long span so a burst (buffered packets with the same
-            // arrival time) cannot pull the interval down.
-            if span > 0.5, span < historyWindow + 0.5, packets >= 8 {
-                let measured = span / packets
-                if measured >= 0.008, measured <= 0.08 {
-                    packetInterval = packetInterval * 0.8 + measured * 0.2
-                }
+        } else if let measured = pairwiseMedianInterval() {
+            if measured >= 0.008, measured <= 0.08 {
+                packetInterval += (measured - packetInterval) * estimateSmoothing
             }
+        } else if let measured = spanInterval(), measured >= 0.008, measured <= 0.08 {
+            // Session start: too few packets for the pairwise median yet.
+            // Converge quickly so the first movement is not mis-timed.
+            packetInterval += (measured - packetInterval) * 0.5
         }
 
         deviceTime += Double(delta) * packetInterval
         return deviceTime
+    }
+
+    /// Median slope of packet pairs separated by a fixed packet count.
+    ///
+    /// A delivery stall or a counter drop distorts only the pairs that straddle
+    /// it, so the median across the window stays on the true sensor rate. The
+    /// slope uses the packet-count difference (not the pair count) so dropped
+    /// packets keep the time base honest.
+    private func pairwiseMedianInterval() -> TimeInterval? {
+        let count = history.count
+        guard count >= (slopeSeparations.first ?? 1) + 1 else { return nil }
+        var slopes: [Double] = []
+        slopes.reserveCapacity(count * slopeSeparations.count)
+        for separation in slopeSeparations where separation < count {
+            for index in separation..<count {
+                let later = history[index]
+                let earlier = history[index - separation]
+                let packets = Double(later.count - earlier.count)
+                guard packets > 0 else { continue }
+                let span = later.arrival - earlier.arrival
+                guard span > 0 else { continue }
+                slopes.append(span / packets)
+            }
+        }
+        guard slopes.count >= minimumSlopes else { return nil }
+        slopes.sort()
+        let middle = slopes.count / 2
+        if slopes.count % 2 == 0 {
+            return (slopes[middle - 1] + slopes[middle]) / 2
+        }
+        return slopes[middle]
+    }
+
+    /// Bootstrap estimate over the short history available at session start.
+    ///
+    /// The pairwise median needs ~1.5 s of packets; before that the device
+    /// time would run on the initial interval (1/32 s), which is a few percent
+    /// off a 25–40 ms stream and shifts what the engine sees as "start". This
+    /// span estimate is the same quantity the clock always used, restricted to
+    /// the short window where it is the best information available.
+    private func spanInterval() -> TimeInterval? {
+        guard let first = history.first, let last = history.last,
+              history.count >= 8,
+              last.count > first.count else {
+            return nil
+        }
+        let span = last.arrival - first.arrival
+        let packets = Double(last.count - first.count)
+        guard span > 0, packets >= 8 else { return nil }
+        return span / packets
     }
 }

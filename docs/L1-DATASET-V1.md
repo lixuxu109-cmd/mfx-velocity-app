@@ -1174,7 +1174,7 @@ rep,video_distance_m,video_mean_mps,video_peak_mps,video_bottom_frame,video_top_
 | 10 | 旧文“峰值 25 ms 高斯平滑，窗口不同 ±0.05 m/s”；bench 真值默认列 `video_peak_mps_smooth25ms` | 旧峰值口径超过 `u_peak≤0.0167`；默认列名会误导 Dataset v1 | v1 用 SG n=13/2 阶、240 fps；truth CSV 用 `video_peak_mps`；manifest 显式 `truthColumns` 映射；记录窗口/敏感性/消融 |
 | 11 | 旧报告/文档未区分 `raw.t`（包计数器时钟）与 `raw.arrival`（墙钟到达）；`startedAt` ISO UTC 与文件名本地时间 | 对齐/分段/复跑用错时间基；时区歧义 | 对齐/分段用 `t`；`arrival` 仅诊断；capture record 写时区与偏移符号；`rep.start − startedAt` 与 `t` 同基 |
 | 12 | 原 `L1-ACCEPTANCE.md` 说“最好不同日/不同夹持”；任务要求“两场，理想不同日/装夹” | 装夹变化会使 gyro 标定/几何耦合变化；validation 又不许重标定 | 已对齐：默认同装夹（按标记复位）+不同日；若换装夹，作为迁移测试，仍用冻结配置并单独报告；不得用 validation 重新标定 |
-| 13 | `MFXPacketClock` 用 6 s 到达率 EMA 估包间隔；`ERROR-BUDGET.md` §2.4 | 2026-12-15b rep 1 被投递空洞带偏约 +0.43%；时间尺度在位移中进入两次（k²），等效 **+6.4 mm** 幅度（约 5 mm 预算的 128%）；8 位回绕跨丢包盲区已修，但时钟尺度仍受到达空洞影响 | 采集前把时钟估计改为对投递空洞稳健的局部速率/回归；Dataset v1 的 validation 必须复核 `raw.t`/局部包率，尤其 guard/rep1。未修前不要把 5 mm 结果全归给算法 |
+| 13 | `MFXPacketClock` 用 6 s 到达率 EMA 估包间隔；`ERROR-BUDGET.md` §2.4 | 2026-12-15b rep 1 被投递空洞带偏约 +0.43%；时间尺度在位移中进入两次（k²），等效 **+6.4 mm** 幅度（约 5 mm 预算的 128%） | **已修（2026-12-16）**：改为成对斜率中位数 + 短窗引导，rep 1 偏差降到约 0.00%；Dataset v1 的 validation 仍需复核长会话下的 `raw.t`/局部包率，尤其 guard/rep1 |
 | 14 | 引擎 `quietThreshold=800`、`triggerThreshold=3000` 直接按 LSB 比较；`ERROR-BUDGET.md` §1/§6 | 本机静止 \|g\|≈7386 LSB，不是 10000；实际阈值约 1.06/3.98 m/s²，而非注释的 0.08 g/0.3 g。慢速 0.5 m/1.2 s 峰值加速度仅 ~1.7 m/s² | 先与固件/厂商确认真实量程并统一 LSB 阈值/注释；在 Dataset v1 的 slow 块验证漏抓/提前静置。未确认前不要用旧“0.3 g”假设解释慢速结果 |
 
 ### 8.2 bench 必须对齐/确认的点

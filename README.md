@@ -40,7 +40,7 @@ open MFXApp.xcodeproj
 - **行程标定**：用卷尺量一次真实行程，按 `真值/实测` 生成每台设备自己的比例系数（速度与幅度同时生效），并显示标定后残差；见记录页「行程标定」
 - **精度验证（L1 内部验收）**：门限、参考充分性和验收规则见 [docs/L1-ACCEPTANCE.md](docs/L1-ACCEPTANCE.md)；当前基线见 [docs/L1-BASELINE.md](docs/L1-BASELINE.md)。只有 `validation` 数据且参考不确定度 ≤ 目标/3 才能判定通过/不通过；开发集只用于定位问题。**不要把这套指标当成 100× 精度承诺。**
 - **L1 基准台**：`bench/accuracy_bench.py` 从 session JSON 的原始包重放真实 Swift 引擎，对比视频真值并输出逐组/汇总误差、漏抓多抓、重复性 CV 和参考充分性；`MFXReplay --json` 提供机器可读回放。当前 2026-12-15b 基线是参考等级 C 的开发集，不能用于验收；拍摄标准见 [docs/L1-DATASET-V1.md](docs/L1-DATASET-V1.md)
-- **误差预算**：现有硬件的噪声/慢漂、姿态、采样与丢包预算见 [docs/ERROR-BUDGET.md](docs/ERROR-BUDGET.md)。2026-12-16 复核发现：(a) 该固件包计数器实际为低 8 位循环、高字节固定，`MFXPacketClock` 已修复跨回绕丢包被压缩的盲区；(b) 静止 \|g\| 与标称 0.1 mg/LSB 不一致，App 自标定后绝对量不受影响，但按 LSB 写死的阈值需后续复核；(c) 1.2 s 慢速动作的 5 mm 门限受静止慢漂限制很紧，需 Dataset v1 验证。
+- **误差预算**：现有硬件的噪声/慢漂、姿态、采样与丢包预算见 [docs/ERROR-BUDGET.md](docs/ERROR-BUDGET.md)。2026-12-16 复核与修复：(a) 该固件包计数器为低 8 位循环、高字节固定，跨回绕丢包被压缩的盲区已修；(b) 包间隔估计改为成对斜率中位数，去掉了一次投递停顿造成的 +0.43% 时钟偏差（相当于 6.4 mm 幅度）；(c) 静止 \|g\| 与标称 0.1 mg/LSB 不一致，App 自标定后绝对量不受影响，但按 LSB 写死的阈值仍需在 Dataset v1 上复核；(d) 1.2 s 慢速动作的 5 mm 门限受静止慢漂限制很紧，需 Dataset v1 验证。
 - **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
 
 ## 界面设计
@@ -64,7 +64,7 @@ MFXBLEClient ──(uuid, Data)──▶ MFXProtocol.decode ──▶ MFXMotionE
 - `MFXBLEClient`：懒加载 `CBCentralManager` → 扫描 → 连接 → 遍历 GATT → **顺序订阅**实时流特征（`EA03`/`EA04`，先加速度后陀螺）→ 无帧时写启动命令；暴露 `state` / `frameCounts` / `lastFrameHex` / `dataStreamIsLive` 给界面。
 - `MFXProtocol`：真机帧格式（20 字节 = 2B 计数器 + 3×XYZ int16，0.1 mg/LSB）与厂商 UUID；解码失败返回 nil（包头/残帧直接丢弃）。
 - `MFXMotionEngine`：重力 EMA + 方向投影 + 冻结测量快照 + 动作起点窗口 + 梯形积分 + 端点去趋势结算 ROM/向心均速，含四条丢弃规则（见 [docs/MFX-PROTOCOL.md](docs/MFX-PROTOCOL.md)）。
-- `MFXPacketClock`：用 16 位包计数器与到达时间滑动窗估计包间隔，重建均匀采样时钟（BLE 到达时间成簇）。
+- `MFXPacketClock`：用包计数器重建均匀采样时钟；包间隔取成对斜率中位数（约 1–3 s 的配对），单次 BLE 投递停顿不会把整窗速率带偏（BLE 到达时间成簇且会成段延迟）。
 - `MFXSessionRecorder`：把引擎输出接到会话状态（日期映射、峰值、rep 列表、CSV）；时钟可注入，测试/回放按真实采样率驱动；每组结束与退到后台时自动存档。
 - `MFXSessionArchive`：`Documents/sessions/` 下的会话文件——CSV 汇总（Excel 友好）+ JSON 侧车（含每组 `t/v/a` 逐帧波形、循环次数、设备名），保留最近 30 场，删旧时成对删除。
 - `MFXDemoPlayback`：25 Hz 合成 IMU 包（2 s 静置 + 3 s 深蹲动作 + 1.2 s 收尾），与真机同格式，因此模拟数据走的是**和生产完全相同的**解码与动作检测路径。
@@ -90,7 +90,7 @@ python3 bench/accuracy_bench.py \
 python3 -m unittest discover -s bench/tests -v
 ```
 
-55 个 XCTest / 51 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕、8 位回绕跨丢包、回退重启、16 位回绕丢包）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。另有 15 个 L1 基准台测试（指标、参考充分性、调参/验证隔离、漏抓、配对错位、CV 有效性、负参考拒绝、时间映射校验、`travelScale` 传递、`--fail-on-gate`、CLI 报告）。
+57 个 XCTest / 51 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕、8 位回绕跨丢包、回退重启、16 位回绕丢包、投递停顿不抬升间隔、真实突发抓包匹配总速率）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。另有 15 个 L1 基准台测试（指标、参考充分性、调参/验证隔离、漏抓、配对错位、CV 有效性、负参考拒绝、时间映射校验、`travelScale` 传递、`--fail-on-gate`、CLI 报告）。
 
 > 注意：解析真值/合成回放与 XCTest 全绿只证明算法实现和边界处理正确，不等于精度达标。真实视频真值的结果以 `bench/reports/` 为准。
 
