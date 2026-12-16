@@ -859,12 +859,11 @@ manifest 的 `reference` 取其中最大合成值。**bench 不校验这个计�
 
 ## 6. 真值提取（视频 → `video_truth.csv`）
 
-> 本节的工具/脚本由 bench/离线方案实现；bench 读取真值 CSV 的 4 个数值列
-> （rep、distance、mean、peak）和 bottom/top 时间列（时间配对 QA），不做视频
-> 分割、跟踪或参考预算计算。**真值提取工具、
-> 版本、参数必须预注册并写进 capture record；工具不在 bench 里，bench 无法替你
-> 发现跟踪错误。** 建议把跟踪/端点脚本放 `Tools/` 或 `bench/tools/` 并记录版本
-> （本轮只写文档，不改代码）。
+> 本节由 `Tools/truth_extract.py` 实现（见 [TRUTH-EXTRACT.md](TRUTH-EXTRACT.md)）：
+> 原生帧解码、圆标亚像素跟踪、亚帧端点、SG 峰值、参考预算，直接输出本节的
+> `video_truth.csv` 与 `truth_qa.json`。bench 只读取 4 个数值列和 bottom/top
+> 时间列（时间配对 QA），不做视频分割、跟踪或预算计算。**真值工具版本、参数、
+> `truth_qa.json` 必须随 capture record 一起归档**；bench 无法替你发现跟踪错误。
 
 ### 6.1 视频帧：原生 240 fps、PTS、帧数
 
@@ -1209,9 +1208,10 @@ rep,video_distance_m,video_mean_mps,video_peak_mps,video_bottom_frame,video_top_
    不验证预算计算；capture record 的分项表是唯一审计依据。v1 的 `reference`
    推荐 `absolute`（幅度 m、速度 m/s）、取逐 rep 最大值；幅度要让 MAE 可评估
    必须 ≤0.001667 m（1.667 mm）；若只 ≤0.003333 m，MAE 仍 `not_evaluable`。
-7. **真值提取不在 bench 内**：bench 不分割视频、不跟踪、不算参考预算；需要
-   一个经过验证的跟踪/端点/预算工具（或脚本）并记录版本/哈希；手动-only
-   不足以让 L1 通过。建议后续把 tracker 放 `bench/tools/` 并加自检。
+7. **真值提取不在 bench 内**：bench 不分割视频、不跟踪、不算参考预算。工具已就绪：
+   `Tools/truth_extract.py` + `docs/TRUTH-EXTRACT.md`，带单元测试和合成 240 fps
+   端到端测试（幅度误差 0.05 mm）。冻结时记录工具 commit/参数与 `truth_qa.json`；
+   手动-only 仍不足以让 L1 通过。
 8. **`video` 块**：bench 目前可选；v1 要求必填（原始视频路径/SHA-256/源帧率/
    分辨率/镜头/是否入库），用于审计；bench 可只展示不校验。
 9. **`gyroOrderShift`**：当前是回放侧参数；若在 tune 上调它而 App 没有等价

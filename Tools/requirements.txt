@@ -1,0 +1,5 @@
+# Python dependencies for the video-truth extractor (Tools/truth_extract.py).
+# Install into the repo virtualenv:
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r Tools/requirements.txt
+numpy>=1.24

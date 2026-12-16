@@ -41,6 +41,7 @@ open MFXApp.xcodeproj
 - **精度验证（L1 内部验收）**：门限、参考充分性和验收规则见 [docs/L1-ACCEPTANCE.md](docs/L1-ACCEPTANCE.md)；当前基线见 [docs/L1-BASELINE.md](docs/L1-BASELINE.md)。只有 `validation` 数据且参考不确定度 ≤ 目标/3 才能判定通过/不通过；开发集只用于定位问题。**不要把这套指标当成 100× 精度承诺。**
 - **L1 基准台**：`bench/accuracy_bench.py` 从 session JSON 的原始包重放真实 Swift 引擎，对比视频真值并输出逐组/汇总误差、漏抓多抓、重复性 CV 和参考充分性；`MFXReplay --json` 提供机器可读回放。当前 2026-12-15b 基线是参考等级 C 的开发集，不能用于验收；拍摄标准见 [docs/L1-DATASET-V1.md](docs/L1-DATASET-V1.md)
 - **误差预算**：现有硬件的噪声/慢漂、姿态、采样与丢包预算见 [docs/ERROR-BUDGET.md](docs/ERROR-BUDGET.md)。2026-12-16 复核与修复：(a) 该固件包计数器为低 8 位循环、高字节固定，跨回绕丢包被压缩的盲区已修；(b) 包间隔估计改为成对斜率中位数，去掉了一次投递停顿造成的 +0.43% 时钟偏差（相当于 6.4 mm 幅度）；(c) 静止 \|g\| 与标称 0.1 mg/LSB 不一致，App 自标定后绝对量不受影响，但按 LSB 写死的阈值仍需在 Dataset v1 上复核；(d) 1.2 s 慢速动作的 5 mm 门限受静止慢漂限制很紧，需 Dataset v1 验证。
+- **真值工具**：`Tools/truth_extract.py` 把 240 fps 原始视频（iPhone 慢动作容器）转成 `video_truth.csv`+预算 QA：原生帧/PTS、50 mm 圆标亚像素跟踪、亚帧端点、SG 峰值、参考不确定度；带单元测试与合成 240 fps 端到端测试（幅度误差 0.05 mm）。用法见 [docs/TRUTH-EXTRACT.md](docs/TRUTH-EXTRACT.md)
 - **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
 
 ## 界面设计
@@ -88,6 +89,8 @@ python3 bench/accuracy_bench.py \
   --out bench/reports/2026-12-15b-baseline.md \
   --json-out bench/reports/2026-12-15b-baseline.json
 python3 -m unittest discover -s bench/tests -v
+# 真值工具测试（需要 numpy + ffmpeg；见 docs/TRUTH-EXTRACT.md）
+.venv/bin/python -m unittest discover -s Tools/tests -v
 ```
 
 57 个 XCTest / 51 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕、8 位回绕跨丢包、回退重启、16 位回绕丢包、投递停顿不抬升间隔、真实突发抓包匹配总速率）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。另有 15 个 L1 基准台测试（指标、参考充分性、调参/验证隔离、漏抓、配对错位、CV 有效性、负参考拒绝、时间映射校验、`travelScale` 传递、`--fail-on-gate`、CLI 报告）。
