@@ -1,0 +1,1762 @@
+{
+  "schema": 1,
+  "dataset": "2026-12-15b",
+  "title": "2026-12-15 second-round video check (5 reps, one subject)",
+  "generatedAt": "2026-12-16T05:35:13+00:00",
+  "git": {
+    "commit": "7ea8a89616a5ae18bda5f27455e305487e1e12bf",
+    "branch": "feature/l1-accuracy-bench",
+    "engineDirty": false,
+    "benchDirty": false
+  },
+  "tool": {
+    "path": "bench/accuracy_bench.py",
+    "sha256": "ce5894fb463f2e19f9e44a1bc0fd6b9589ca5a7d88eda38b8cdf10fe2d5344e1"
+  },
+  "manifest": {
+    "path": "bench/manifests/2026-12-15b-baseline.json",
+    "sha256": "0973615e302d5c6289efcb2c1db3660a4815bdef4bc22a63a65f33adf6f4cb64"
+  },
+  "gates": {
+    "name": "L1-internal",
+    "path": "bench/l1_gates.json",
+    "sha256": "9f40182a931d10b348fc9a1a8709362d36f0edbff448baee36ac808c2df43531",
+    "definition": {
+      "schema": 1,
+      "name": "L1-internal",
+      "description": "Internal L1 accuracy gates approved on 2026-12-16. These are engineering targets, not external product claims.",
+      "evaluation": {
+        "acceptedRoles": [
+          "validation"
+        ],
+        "maxReferenceToTargetRatio": 0.3333333333333333,
+        "notes": [
+          "Only validation captures can pass or fail L1; development and tuning captures are informational.",
+          "A metric whose reference uncertainty is greater than one third of its target is not evaluable.",
+          "Repeatability CV is only evaluable on a declared same-amplitude block with at least 3 paired reps and truth CV <= the gate."
+        ]
+      },
+      "gates": [
+        {
+          "id": "amplitudeMaeMm",
+          "label": "幅度 MAE",
+          "unit": "mm",
+          "target": 5.0,
+          "comparison": "<=",
+          "reference": "amplitude",
+          "observed": "amplitudeMaeMm"
+        },
+        {
+          "id": "amplitudeMaxAbsMm",
+          "label": "幅度最差组绝对误差",
+          "unit": "mm",
+          "target": 10.0,
+          "comparison": "<=",
+          "reference": "amplitude",
+          "observed": "amplitudeMaxAbsMm"
+        },
+        {
+          "id": "meanVelocityMaeMps",
+          "label": "向心均速 MAE",
+          "unit": "m/s",
+          "target": 0.02,
+          "comparison": "<=",
+          "reference": "meanVelocity",
+          "observed": "meanVelocityMaeMps"
+        },
+        {
+          "id": "peakVelocityMaeMps",
+          "label": "峰值速度 MAE",
+          "unit": "m/s",
+          "target": 0.05,
+          "comparison": "<=",
+          "reference": "peakVelocity",
+          "observed": "peakVelocityMaeMps"
+        },
+        {
+          "id": "missedReps",
+          "label": "漏抓组数",
+          "unit": "reps",
+          "target": 0,
+          "comparison": "<=",
+          "reference": null,
+          "observed": "missedReps"
+        },
+        {
+          "id": "extraReps",
+          "label": "多抓组数",
+          "unit": "reps",
+          "target": 0,
+          "comparison": "<=",
+          "reference": null,
+          "observed": "extraReps"
+        },
+        {
+          "id": "pairingMismatches",
+          "label": "时间配对错位/超窗",
+          "unit": "reps",
+          "target": 0,
+          "comparison": "<=",
+          "reference": null,
+          "observed": "pairingMismatches"
+        },
+        {
+          "id": "amplitudeCv",
+          "label": "同幅度组幅度 CV",
+          "unit": "ratio",
+          "target": 0.03,
+          "comparison": "<=",
+          "reference": null,
+          "observed": "amplitudeCv",
+          "repeatability": true
+        }
+      ]
+    }
+  },
+  "captures": {
+    "2026-12-15b": {
+      "id": "2026-12-15b",
+      "title": "5 reps, standard Olympic bar, 0.70 m nominal travel",
+      "role": "development",
+      "session": "bench/data/2026-12-15b/mfx_20261215_155337.json",
+      "sessionSha256": "d782e21991741fb7233e98dcfe4fdc6fe8d84de1b54926c03a8347eed6216c4c",
+      "truth": "bench/data/2026-12-15b/video_truth.csv",
+      "truthSha256": "86b5ef9b18852f500dabe99ed7d61c2e638b3e303d1e4864fe2fa0f0c5aa80b5",
+      "truthColumns": {
+        "rep": "rep",
+        "distanceM": "video_distance_m",
+        "meanVelocityMps": "video_mean_mps",
+        "peakVelocityMps": "video_peak_mps_smooth25ms",
+        "bottomSessionS": "video_bottom_session_s",
+        "topSessionS": "video_top_session_s"
+      },
+      "device": "MFX-S-004666",
+      "notes": "Truth CSV pairs reps by index. The app_* columns in that CSV are from the pre-100 Hz build and are intentionally ignored; the bench always recomputes app values from raw packets. The session JSON does not record the App's live travel calibration, so all replay runs use the uncalibrated core engine travelScale=1.0; do not compare these numbers with the live App's tape-calibrated output.",
+      "video": {
+        "path": "analysis/2026-12-15b/IMG_9630.mov",
+        "sha256": "3bb8c92ec2e566c3b8efa5bc4bb08950efdb6c2e5d815f91493a6981cb46a96f",
+        "committed": false,
+        "fps": 120,
+        "notes": "120 fps source in a 30 fps 4x slow-motion container, 1080x1920. The 149 MB video stays local; only the truth CSV and raw session are committed."
+      },
+      "reference": {
+        "grade": "C",
+        "kind": "video",
+        "fps": 120,
+        "scaleMethod": "No on-plane 450 mm scale. Pixels converted with the standard 2200 mm bar / 1310 mm inner-collar geometry (about 1.95 mm/px); camera skew and bar-plane offset remain. Overall scale uncertainty treated as +/-5%.",
+        "amplitude": {
+          "type": "relative",
+          "value": 0.05
+        },
+        "meanVelocity": {
+          "type": "relative",
+          "value": 0.05
+        },
+        "peakVelocity": {
+          "type": "absolute",
+          "value": 0.05,
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        },
+        "notes": "Reference is good enough to expose rep 2 and the peak offsets, but not good enough for millimetre or 0.01 m/s comparisons."
+      },
+      "repeatability": {
+        "reps": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "sameAmplitude": true,
+        "truthAmplitudeCv": 0.020217814816261406,
+        "notes": "Truth CV across the five reps is 2.0%, so the block is treated as same-amplitude. App amplitude CV is computed in the bench."
+      }
+    }
+  },
+  "sessionInfo": {
+    "2026-12-15b": {
+      "device": "MFX-S-004666",
+      "schema": 2,
+      "rawPacketCount": 3534,
+      "rawKinds": {
+        "a": 1768,
+        "g": 1766
+      },
+      "storedRepCount": 5
+    }
+  },
+  "runs": [
+    {
+      "id": "gyro-off",
+      "title": "Production default (uncalibrated core engine, travelScale=1.0): EA04 off",
+      "primary": true,
+      "capture": "2026-12-15b",
+      "captureRole": "development",
+      "referenceGrade": "C",
+      "config": {
+        "gyroEnabled": false,
+        "gyroScale": 0.0305,
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      },
+      "replayConfig": {
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroEnabled": false,
+        "gyroOrderShift": 0,
+        "gyroScale": 0.0305,
+        "travelScale": 1
+      },
+      "discardReason": null,
+      "detection": {
+        "truthReps": 5,
+        "appReps": 5,
+        "matchedReps": 5,
+        "missingReps": [],
+        "extraReps": []
+      },
+      "reps": [
+        {
+          "rep": 1,
+          "app": {
+            "distanceM": 0.7453680140409273,
+            "meanVelocityMps": 1.1406255118352366,
+            "peakVelocityMps": 1.471161175377266,
+            "durationS": 2.6915968525701004,
+            "waveformSamples": 269,
+            "startS": 24.007471203804016,
+            "endS": 26.699068069458008
+          },
+          "truth": {
+            "distanceM": 0.757,
+            "meanVelocityMps": 1.146,
+            "peakVelocityMps": 1.871,
+            "bottomS": 24.83,
+            "topS": 25.49
+          },
+          "errors": {
+            "amplitudeMm": -11.631985959072665,
+            "meanVelocityMps": -0.005374488164763269,
+            "peakVelocityMps": -0.399838824622734
+          },
+          "errorsPct": {
+            "amplitude": -1.536589954963364,
+            "meanVelocity": -0.4689780248484528,
+            "peakVelocity": -21.370327344881563
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": false,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 2,
+          "app": {
+            "distanceM": 0.6604893744777417,
+            "meanVelocityMps": 1.0161349944337328,
+            "peakVelocityMps": 1.1944356542981784,
+            "durationS": 1.7301245152138307,
+            "waveformSamples": 174,
+            "startS": 28.23828661441803,
+            "endS": 29.968411087989807
+          },
+          "truth": {
+            "distanceM": 0.782,
+            "meanVelocityMps": 1.117,
+            "peakVelocityMps": 1.811,
+            "bottomS": 29.05,
+            "topS": 29.75
+          },
+          "errors": {
+            "amplitudeMm": -121.51062552225834,
+            "meanVelocityMps": -0.10086500556626721,
+            "peakVelocityMps": -0.6165643457018215
+          },
+          "errorsPct": {
+            "amplitude": -15.53844316141411,
+            "meanVelocity": -9.029991545771459,
+            "peakVelocity": -34.04551881291118
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 3,
+          "app": {
+            "distanceM": 0.7883974171211848,
+            "meanVelocityMps": 1.176749003937294,
+            "peakVelocityMps": 1.922589134247717,
+            "durationS": 1.8102195306193067,
+            "waveformSamples": 182,
+            "startS": 32.72834062576294,
+            "endS": 34.53856015205383
+          },
+          "truth": {
+            "distanceM": 0.785,
+            "meanVelocityMps": 1.138,
+            "peakVelocityMps": 1.92,
+            "bottomS": 33.53,
+            "topS": 34.22
+          },
+          "errors": {
+            "amplitudeMm": 3.397417121184798,
+            "meanVelocityMps": 0.03874900393729419,
+            "peakVelocityMps": 0.0025891342477171175
+          },
+          "errorsPct": {
+            "amplitude": 0.4327919899598469,
+            "meanVelocity": 3.405009133329894,
+            "peakVelocity": 0.13485074206859987
+          },
+          "outsideGate": {
+            "amplitude": false,
+            "meanVelocity": true,
+            "peakVelocity": false
+          }
+        },
+        {
+          "rep": 4,
+          "app": {
+            "distanceM": 0.800878494896587,
+            "meanVelocityMps": 1.213581292546294,
+            "peakVelocityMps": 1.8877765606815722,
+            "durationS": 1.9296094686429157,
+            "waveformSamples": 194,
+            "startS": 36.84869599342346,
+            "endS": 38.778305411338806
+          },
+          "truth": {
+            "distanceM": 0.801,
+            "meanVelocityMps": 1.195,
+            "peakVelocityMps": 1.88,
+            "bottomS": 37.71,
+            "topS": 38.38
+          },
+          "errors": {
+            "amplitudeMm": -0.12150510341302212,
+            "meanVelocityMps": 0.018581292546294037,
+            "peakVelocityMps": 0.0077765606815722865
+          },
+          "errorsPct": {
+            "amplitude": -0.015169176456057693,
+            "meanVelocity": 1.5549198783509652,
+            "peakVelocity": 0.4136468447644833
+          },
+          "outsideGate": {
+            "amplitude": false,
+            "meanVelocity": false,
+            "peakVelocity": false
+          }
+        },
+        {
+          "rep": 5,
+          "app": {
+            "distanceM": 0.7894129325391211,
+            "meanVelocityMps": 1.1781783967268544,
+            "peakVelocityMps": 1.8403841478902927,
+            "durationS": 1.819899355163237,
+            "waveformSamples": 183,
+            "startS": 41.39777445793152,
+            "endS": 43.217673897743225
+          },
+          "truth": {
+            "distanceM": 0.779,
+            "meanVelocityMps": 1.113,
+            "peakVelocityMps": 1.883,
+            "bottomS": 42.22,
+            "topS": 42.92
+          },
+          "errors": {
+            "amplitudeMm": 10.412932539121122,
+            "meanVelocityMps": 0.06517839672685444,
+            "peakVelocityMps": -0.04261585210970731
+          },
+          "errorsPct": {
+            "amplitude": 1.3367050756253047,
+            "meanVelocity": 5.856100334847659,
+            "peakVelocity": -2.2631891720503083
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": false
+          }
+        }
+      ],
+      "metrics": {
+        "amplitudeMaeMm": 29.41489324900999,
+        "amplitudeMaxAbsMm": 121.51062552225834,
+        "amplitudeBiasMm": -23.89075338488762,
+        "amplitudeRmseMm": 54.808980254721625,
+        "meanVelocityMaeMps": 0.04574963738829463,
+        "meanVelocityMaxAbsMps": 0.10086500556626721,
+        "meanVelocityBiasMps": 0.003253839895882438,
+        "meanVelocityRmseMps": 0.05709221945173077,
+        "peakVelocityMaeMps": 0.21387694347271044,
+        "peakVelocityMaxAbsMps": 0.6165643457018215,
+        "peakVelocityBiasMps": -0.20973066550099467,
+        "peakVelocityRmseMps": 0.32921299106494206,
+        "missedReps": 0,
+        "extraReps": 0,
+        "pairingMismatches": 0,
+        "amplitudeCv": 0.07649998073322009
+      },
+      "pairing": {
+        "available": true,
+        "checkedReps": 5,
+        "toleranceS": 0.1,
+        "mismatches": [],
+        "checks": [
+          {
+            "rep": 1,
+            "appStartS": 24.007471203804016,
+            "appEndS": 26.699068069458008,
+            "truthBottomS": 24.83,
+            "truthTopS": 25.49,
+            "startMarginS": 0.8225287961959822,
+            "endMarginS": 1.2090680694580094,
+            "consistent": true
+          },
+          {
+            "rep": 2,
+            "appStartS": 28.23828661441803,
+            "appEndS": 29.968411087989807,
+            "truthBottomS": 29.05,
+            "truthTopS": 29.75,
+            "startMarginS": 0.8117133855819709,
+            "endMarginS": 0.21841108798980713,
+            "consistent": true
+          },
+          {
+            "rep": 3,
+            "appStartS": 32.72834062576294,
+            "appEndS": 34.53856015205383,
+            "truthBottomS": 33.53,
+            "truthTopS": 34.22,
+            "startMarginS": 0.8016593742370617,
+            "endMarginS": 0.31856015205383414,
+            "consistent": true
+          },
+          {
+            "rep": 4,
+            "appStartS": 36.84869599342346,
+            "appEndS": 38.778305411338806,
+            "truthBottomS": 37.71,
+            "truthTopS": 38.38,
+            "startMarginS": 0.8613040065765389,
+            "endMarginS": 0.3983054113388036,
+            "consistent": true
+          },
+          {
+            "rep": 5,
+            "appStartS": 41.39777445793152,
+            "appEndS": 43.217673897743225,
+            "truthBottomS": 42.22,
+            "truthTopS": 42.92,
+            "startMarginS": 0.8222255420684803,
+            "endMarginS": 0.2976738977432234,
+            "consistent": true
+          }
+        ]
+      },
+      "repeatability": {
+        "reps": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "sameAmplitude": true,
+        "truthCv": 0.020217814816261406,
+        "appCv": 0.07649998073322009,
+        "target": 0.03,
+        "valid": true,
+        "reasons": []
+      },
+      "reference": {
+        "amplitude": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 39.040000000000006,
+          "unit": "mm",
+          "notes": ""
+        },
+        "meanVelocity": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 0.05709,
+          "unit": "m/s",
+          "notes": ""
+        },
+        "peakVelocity": {
+          "type": "absolute",
+          "value": 0.05,
+          "absolute": 0.05,
+          "unit": "m/s",
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      },
+      "referenceChecks": [
+        {
+          "family": "amplitude",
+          "label": "幅度",
+          "uncertainty": 39.040000000000006,
+          "unit": "mm",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 0.7808,
+          "strictestTarget": 5.0,
+          "allowed": 1.6666666666666665,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "meanVelocity",
+          "label": "向心均速",
+          "uncertainty": 0.05709,
+          "unit": "m/s",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 1.1418,
+          "strictestTarget": 0.02,
+          "allowed": 0.006666666666666666,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "peakVelocity",
+          "label": "峰值速度",
+          "uncertainty": 0.05,
+          "unit": "m/s",
+          "type": "absolute",
+          "value": 0.05,
+          "truthMean": 1.873,
+          "strictestTarget": 0.05,
+          "allowed": 0.016666666666666666,
+          "adequate": false,
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      ],
+      "gates": [
+        {
+          "id": "amplitudeMaeMm",
+          "label": "幅度 MAE",
+          "unit": "mm",
+          "target": 5.0,
+          "comparison": "<=",
+          "observed": 29.41489324900999,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 1.6666666666666665,
+            "ratio": 7.808000000000002,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeMaxAbsMm",
+          "label": "幅度最差组绝对误差",
+          "unit": "mm",
+          "target": 10.0,
+          "comparison": "<=",
+          "observed": 121.51062552225834,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 3.333333333333333,
+            "ratio": 3.904000000000001,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "meanVelocityMaeMps",
+          "label": "向心均速 MAE",
+          "unit": "m/s",
+          "target": 0.02,
+          "comparison": "<=",
+          "observed": 0.04574963738829463,
+          "observedPass": false,
+          "reference": {
+            "family": "meanVelocity",
+            "uncertainty": 0.05709,
+            "unit": "m/s",
+            "allowed": 0.006666666666666666,
+            "ratio": 2.8545,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "peakVelocityMaeMps",
+          "label": "峰值速度 MAE",
+          "unit": "m/s",
+          "target": 0.05,
+          "comparison": "<=",
+          "observed": 0.21387694347271044,
+          "observedPass": false,
+          "reference": {
+            "family": "peakVelocity",
+            "uncertainty": 0.05,
+            "unit": "m/s",
+            "allowed": 0.016666666666666666,
+            "ratio": 1.0,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "missedReps",
+          "label": "漏抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "extraReps",
+          "label": "多抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "pairingMismatches",
+          "label": "时间配对错位/超窗",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeCv",
+          "label": "同幅度组幅度 CV",
+          "unit": "ratio",
+          "target": 0.03,
+          "comparison": "<=",
+          "observed": 0.07649998073322009,
+          "observedPass": false,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": true,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        }
+      ],
+      "overall": {
+        "status": "informational",
+        "eligible": false,
+        "observedFailures": [
+          "amplitudeMaeMm",
+          "amplitudeMaxAbsMm",
+          "meanVelocityMaeMps",
+          "peakVelocityMaeMps",
+          "amplitudeCv"
+        ],
+        "observedPasses": [
+          "missedReps",
+          "extraReps",
+          "pairingMismatches"
+        ],
+        "notEvaluable": []
+      }
+    },
+    {
+      "id": "gyro-on-0.0305",
+      "title": "EA04 attitude propagation on, default scale",
+      "primary": false,
+      "capture": "2026-12-15b",
+      "captureRole": "development",
+      "referenceGrade": "C",
+      "config": {
+        "gyroEnabled": true,
+        "gyroScale": 0.0305,
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      },
+      "replayConfig": {
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroEnabled": true,
+        "gyroOrderShift": 0,
+        "gyroScale": 0.0305,
+        "travelScale": 1
+      },
+      "discardReason": null,
+      "detection": {
+        "truthReps": 5,
+        "appReps": 5,
+        "matchedReps": 5,
+        "missingReps": [],
+        "extraReps": []
+      },
+      "reps": [
+        {
+          "rep": 1,
+          "app": {
+            "distanceM": 0.7730566523621016,
+            "meanVelocityMps": 1.182997907895033,
+            "peakVelocityMps": 1.7481859004260019,
+            "durationS": 2.6915968525701004,
+            "waveformSamples": 269,
+            "startS": 24.007471203804016,
+            "endS": 26.699068069458008
+          },
+          "truth": {
+            "distanceM": 0.757,
+            "meanVelocityMps": 1.146,
+            "peakVelocityMps": 1.871,
+            "bottomS": 24.83,
+            "topS": 25.49
+          },
+          "errors": {
+            "amplitudeMm": 16.05665236210163,
+            "meanVelocityMps": 0.0369979078950331,
+            "peakVelocityMps": -0.12281409957399814
+          },
+          "errorsPct": {
+            "amplitude": 2.1210901403040463,
+            "meanVelocity": 3.2284387342960823,
+            "peakVelocity": -6.564088699839559
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 2,
+          "app": {
+            "distanceM": 0.728187741853754,
+            "meanVelocityMps": 1.0868226134584136,
+            "peakVelocityMps": 1.500686797185813,
+            "durationS": 1.720125654189566,
+            "waveformSamples": 173,
+            "startS": 28.23828661441803,
+            "endS": 29.958412289619446
+          },
+          "truth": {
+            "distanceM": 0.782,
+            "meanVelocityMps": 1.117,
+            "peakVelocityMps": 1.811,
+            "bottomS": 29.05,
+            "topS": 29.75
+          },
+          "errors": {
+            "amplitudeMm": -53.812258146246016,
+            "meanVelocityMps": -0.030177386541586415,
+            "peakVelocityMps": -0.31031320281418684
+          },
+          "errorsPct": {
+            "amplitude": -6.88136293430256,
+            "meanVelocity": -2.7016460646003955,
+            "peakVelocity": -17.134909045510042
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 3,
+          "app": {
+            "distanceM": 0.8364251546352306,
+            "meanVelocityMps": 1.212245578970351,
+            "peakVelocityMps": 2.1385713149009677,
+            "durationS": 1.8202194283194686,
+            "waveformSamples": 183,
+            "startS": 32.72834062576294,
+            "endS": 34.54856014251709
+          },
+          "truth": {
+            "distanceM": 0.785,
+            "meanVelocityMps": 1.138,
+            "peakVelocityMps": 1.92,
+            "bottomS": 33.53,
+            "topS": 34.22
+          },
+          "errors": {
+            "amplitudeMm": 51.42515463523056,
+            "meanVelocityMps": 0.07424557897035111,
+            "peakVelocityMps": 0.21857131490096782
+          },
+          "errorsPct": {
+            "amplitude": 6.550975112768224,
+            "meanVelocity": 6.524216078238235,
+            "peakVelocity": 11.383922651092075
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 4,
+          "app": {
+            "distanceM": 0.8340200994717216,
+            "meanVelocityMps": 1.2449377797399572,
+            "peakVelocityMps": 2.0527868806209146,
+            "durationS": 1.759758417678782,
+            "waveformSamples": 177,
+            "startS": 36.84869599342346,
+            "endS": 38.6084543466568
+          },
+          "truth": {
+            "distanceM": 0.801,
+            "meanVelocityMps": 1.195,
+            "peakVelocityMps": 1.88,
+            "bottomS": 37.71,
+            "topS": 38.38
+          },
+          "errors": {
+            "amplitudeMm": 33.02009947172158,
+            "meanVelocityMps": 0.04993777973995717,
+            "peakVelocityMps": 0.17278688062091474
+          },
+          "errorsPct": {
+            "amplitude": 4.122359484609436,
+            "meanVelocity": 4.178893702088465,
+            "peakVelocity": 9.190791522389082
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 5,
+          "app": {
+            "distanceM": 0.8184860878366947,
+            "meanVelocityMps": 1.2036049898532573,
+            "peakVelocityMps": 1.9807372881460357,
+            "durationS": 1.8298992300285803,
+            "waveformSamples": 184,
+            "startS": 41.39777445793152,
+            "endS": 43.22767376899719
+          },
+          "truth": {
+            "distanceM": 0.779,
+            "meanVelocityMps": 1.113,
+            "peakVelocityMps": 1.883,
+            "bottomS": 42.22,
+            "topS": 42.92
+          },
+          "errors": {
+            "amplitudeMm": 39.486087836694715,
+            "meanVelocityMps": 0.09060498985325727,
+            "peakVelocityMps": 0.09773728814603566
+          },
+          "errorsPct": {
+            "amplitude": 5.068817437316395,
+            "meanVelocity": 8.140610049708648,
+            "peakVelocity": 5.190509195222287
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        }
+      ],
+      "metrics": {
+        "amplitudeMaeMm": 38.7600504903989,
+        "amplitudeMaxAbsMm": 53.812258146246016,
+        "amplitudeBiasMm": 17.235147231900495,
+        "amplitudeRmseMm": 41.10377073433175,
+        "meanVelocityMaeMps": 0.05639272860003701,
+        "meanVelocityMaxAbsMps": 0.09060498985325727,
+        "meanVelocityBiasMps": 0.044321773983402445,
+        "meanVelocityRmseMps": 0.06081935855531139,
+        "peakVelocityMaeMps": 0.18444455721122063,
+        "peakVelocityMaxAbsMps": 0.31031320281418684,
+        "peakVelocityBiasMps": 0.01119363625594665,
+        "peakVelocityRmseMps": 0.19927814240470834,
+        "missedReps": 0,
+        "extraReps": 0,
+        "pairingMismatches": 0,
+        "amplitudeCv": 0.05840449464483882
+      },
+      "pairing": {
+        "available": true,
+        "checkedReps": 5,
+        "toleranceS": 0.1,
+        "mismatches": [],
+        "checks": [
+          {
+            "rep": 1,
+            "appStartS": 24.007471203804016,
+            "appEndS": 26.699068069458008,
+            "truthBottomS": 24.83,
+            "truthTopS": 25.49,
+            "startMarginS": 0.8225287961959822,
+            "endMarginS": 1.2090680694580094,
+            "consistent": true
+          },
+          {
+            "rep": 2,
+            "appStartS": 28.23828661441803,
+            "appEndS": 29.958412289619446,
+            "truthBottomS": 29.05,
+            "truthTopS": 29.75,
+            "startMarginS": 0.8117133855819709,
+            "endMarginS": 0.2084122896194458,
+            "consistent": true
+          },
+          {
+            "rep": 3,
+            "appStartS": 32.72834062576294,
+            "appEndS": 34.54856014251709,
+            "truthBottomS": 33.53,
+            "truthTopS": 34.22,
+            "startMarginS": 0.8016593742370617,
+            "endMarginS": 0.328560142517091,
+            "consistent": true
+          },
+          {
+            "rep": 4,
+            "appStartS": 36.84869599342346,
+            "appEndS": 38.6084543466568,
+            "truthBottomS": 37.71,
+            "truthTopS": 38.38,
+            "startMarginS": 0.8613040065765389,
+            "endMarginS": 0.22845434665679676,
+            "consistent": true
+          },
+          {
+            "rep": 5,
+            "appStartS": 41.39777445793152,
+            "appEndS": 43.22767376899719,
+            "truthBottomS": 42.22,
+            "truthTopS": 42.92,
+            "startMarginS": 0.8222255420684803,
+            "endMarginS": 0.3076737689971907,
+            "consistent": true
+          }
+        ]
+      },
+      "repeatability": {
+        "reps": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "sameAmplitude": true,
+        "truthCv": 0.020217814816261406,
+        "appCv": 0.05840449464483882,
+        "target": 0.03,
+        "valid": true,
+        "reasons": []
+      },
+      "reference": {
+        "amplitude": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 39.040000000000006,
+          "unit": "mm",
+          "notes": ""
+        },
+        "meanVelocity": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 0.05709,
+          "unit": "m/s",
+          "notes": ""
+        },
+        "peakVelocity": {
+          "type": "absolute",
+          "value": 0.05,
+          "absolute": 0.05,
+          "unit": "m/s",
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      },
+      "referenceChecks": [
+        {
+          "family": "amplitude",
+          "label": "幅度",
+          "uncertainty": 39.040000000000006,
+          "unit": "mm",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 0.7808,
+          "strictestTarget": 5.0,
+          "allowed": 1.6666666666666665,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "meanVelocity",
+          "label": "向心均速",
+          "uncertainty": 0.05709,
+          "unit": "m/s",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 1.1418,
+          "strictestTarget": 0.02,
+          "allowed": 0.006666666666666666,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "peakVelocity",
+          "label": "峰值速度",
+          "uncertainty": 0.05,
+          "unit": "m/s",
+          "type": "absolute",
+          "value": 0.05,
+          "truthMean": 1.873,
+          "strictestTarget": 0.05,
+          "allowed": 0.016666666666666666,
+          "adequate": false,
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      ],
+      "gates": [
+        {
+          "id": "amplitudeMaeMm",
+          "label": "幅度 MAE",
+          "unit": "mm",
+          "target": 5.0,
+          "comparison": "<=",
+          "observed": 38.7600504903989,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 1.6666666666666665,
+            "ratio": 7.808000000000002,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeMaxAbsMm",
+          "label": "幅度最差组绝对误差",
+          "unit": "mm",
+          "target": 10.0,
+          "comparison": "<=",
+          "observed": 53.812258146246016,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 3.333333333333333,
+            "ratio": 3.904000000000001,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "meanVelocityMaeMps",
+          "label": "向心均速 MAE",
+          "unit": "m/s",
+          "target": 0.02,
+          "comparison": "<=",
+          "observed": 0.05639272860003701,
+          "observedPass": false,
+          "reference": {
+            "family": "meanVelocity",
+            "uncertainty": 0.05709,
+            "unit": "m/s",
+            "allowed": 0.006666666666666666,
+            "ratio": 2.8545,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "peakVelocityMaeMps",
+          "label": "峰值速度 MAE",
+          "unit": "m/s",
+          "target": 0.05,
+          "comparison": "<=",
+          "observed": 0.18444455721122063,
+          "observedPass": false,
+          "reference": {
+            "family": "peakVelocity",
+            "uncertainty": 0.05,
+            "unit": "m/s",
+            "allowed": 0.016666666666666666,
+            "ratio": 1.0,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "missedReps",
+          "label": "漏抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "extraReps",
+          "label": "多抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "pairingMismatches",
+          "label": "时间配对错位/超窗",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeCv",
+          "label": "同幅度组幅度 CV",
+          "unit": "ratio",
+          "target": 0.03,
+          "comparison": "<=",
+          "observed": 0.05840449464483882,
+          "observedPass": false,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": true,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        }
+      ],
+      "overall": {
+        "status": "informational",
+        "eligible": false,
+        "observedFailures": [
+          "amplitudeMaeMm",
+          "amplitudeMaxAbsMm",
+          "meanVelocityMaeMps",
+          "peakVelocityMaeMps",
+          "amplitudeCv"
+        ],
+        "observedPasses": [
+          "missedReps",
+          "extraReps",
+          "pairingMismatches"
+        ],
+        "notEvaluable": []
+      }
+    },
+    {
+      "id": "gyro-on-0.0200",
+      "title": "EA04 attitude propagation on, lower-bound scale from exploratory sweep",
+      "primary": false,
+      "capture": "2026-12-15b",
+      "captureRole": "development",
+      "referenceGrade": "C",
+      "config": {
+        "gyroEnabled": true,
+        "gyroScale": 0.02,
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      },
+      "replayConfig": {
+        "gyroAxisSigns": [
+          1,
+          1,
+          1
+        ],
+        "gyroEnabled": true,
+        "gyroOrderShift": 0,
+        "gyroScale": 0.02,
+        "travelScale": 1
+      },
+      "discardReason": null,
+      "detection": {
+        "truthReps": 5,
+        "appReps": 5,
+        "matchedReps": 5,
+        "missingReps": [],
+        "extraReps": []
+      },
+      "reps": [
+        {
+          "rep": 1,
+          "app": {
+            "distanceM": 0.7644047676469184,
+            "meanVelocityMps": 1.1697580483244092,
+            "peakVelocityMps": 1.665714439785774,
+            "durationS": 2.6915968525701004,
+            "waveformSamples": 269,
+            "startS": 24.007471203804016,
+            "endS": 26.699068069458008
+          },
+          "truth": {
+            "distanceM": 0.757,
+            "meanVelocityMps": 1.146,
+            "peakVelocityMps": 1.871,
+            "bottomS": 24.83,
+            "topS": 25.49
+          },
+          "errors": {
+            "amplitudeMm": 7.404767646918442,
+            "meanVelocityMps": 0.02375804832440931,
+            "peakVelocityMps": -0.20528556021422606
+          },
+          "errorsPct": {
+            "amplitude": 0.9781727406761482,
+            "meanVelocity": 2.073128126039207,
+            "peakVelocity": -10.971970080931378
+          },
+          "outsideGate": {
+            "amplitude": false,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 2,
+          "app": {
+            "distanceM": 0.7069481114114906,
+            "meanVelocityMps": 1.071119814774061,
+            "peakVelocityMps": 1.4080173551903654,
+            "durationS": 1.720125654189566,
+            "waveformSamples": 173,
+            "startS": 28.23828661441803,
+            "endS": 29.958412289619446
+          },
+          "truth": {
+            "distanceM": 0.782,
+            "meanVelocityMps": 1.117,
+            "peakVelocityMps": 1.811,
+            "bottomS": 29.05,
+            "topS": 29.75
+          },
+          "errors": {
+            "amplitudeMm": -75.05188858850941,
+            "meanVelocityMps": -0.04588018522593895,
+            "peakVelocityMps": -0.4029826448096345
+          },
+          "errorsPct": {
+            "amplitude": -9.597428208249285,
+            "meanVelocity": -4.107447200173586,
+            "peakVelocity": -22.25194063001847
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 3,
+          "app": {
+            "distanceM": 0.8221745158438083,
+            "meanVelocityMps": 1.2091164344966179,
+            "peakVelocityMps": 2.0749378101311247,
+            "durationS": 1.8202194283194686,
+            "waveformSamples": 183,
+            "startS": 32.72834062576294,
+            "endS": 34.54856014251709
+          },
+          "truth": {
+            "distanceM": 0.785,
+            "meanVelocityMps": 1.138,
+            "peakVelocityMps": 1.92,
+            "bottomS": 33.53,
+            "topS": 34.22
+          },
+          "errors": {
+            "amplitudeMm": 37.174515843808265,
+            "meanVelocityMps": 0.07111643449661798,
+            "peakVelocityMps": 0.15493781013112473
+          },
+          "errorsPct": {
+            "amplitude": 4.735607113860926,
+            "meanVelocity": 6.249247319562213,
+            "peakVelocity": 8.06967761099608
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 4,
+          "app": {
+            "distanceM": 0.8221430137784931,
+            "meanVelocityMps": 1.2272089112125981,
+            "peakVelocityMps": 2.0024823755266508,
+            "durationS": 1.7697583691918268,
+            "waveformSamples": 178,
+            "startS": 36.84869599342346,
+            "endS": 38.618454337120056
+          },
+          "truth": {
+            "distanceM": 0.801,
+            "meanVelocityMps": 1.195,
+            "peakVelocityMps": 1.88,
+            "bottomS": 37.71,
+            "topS": 38.38
+          },
+          "errors": {
+            "amplitudeMm": 21.143013778493035,
+            "meanVelocityMps": 0.03220891121259806,
+            "peakVelocityMps": 0.12248237552665087
+          },
+          "errorsPct": {
+            "amplitude": 2.6395772507481943,
+            "meanVelocity": 2.695306377623268,
+            "peakVelocity": 6.515019974821855
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        },
+        {
+          "rep": 5,
+          "app": {
+            "distanceM": 0.8098870001275066,
+            "meanVelocityMps": 1.190959808672084,
+            "peakVelocityMps": 1.9394077662369764,
+            "durationS": 1.819899355163237,
+            "waveformSamples": 183,
+            "startS": 41.39777445793152,
+            "endS": 43.217673897743225
+          },
+          "truth": {
+            "distanceM": 0.779,
+            "meanVelocityMps": 1.113,
+            "peakVelocityMps": 1.883,
+            "bottomS": 42.22,
+            "topS": 42.92
+          },
+          "errors": {
+            "amplitudeMm": 30.88700012750656,
+            "meanVelocityMps": 0.07795980867208407,
+            "peakVelocityMps": 0.05640776623697641
+          },
+          "errorsPct": {
+            "amplitude": 3.964955086971317,
+            "meanVelocity": 7.004475172693987,
+            "peakVelocity": 2.9956328325531816
+          },
+          "outsideGate": {
+            "amplitude": true,
+            "meanVelocity": true,
+            "peakVelocity": true
+          }
+        }
+      ],
+      "metrics": {
+        "amplitudeMaeMm": 34.33223719704714,
+        "amplitudeMaxAbsMm": 75.05188858850941,
+        "amplitudeBiasMm": 4.311481761643378,
+        "amplitudeRmseMm": 41.15967687274177,
+        "meanVelocityMaeMps": 0.050184677586329676,
+        "meanVelocityMaxAbsMps": 0.07795980867208407,
+        "meanVelocityBiasMps": 0.03183260349595409,
+        "meanVelocityRmseMps": 0.05448326209351303,
+        "peakVelocityMaeMps": 0.18841923138372252,
+        "peakVelocityMaxAbsMps": 0.4029826448096345,
+        "peakVelocityBiasMps": -0.054888050625821715,
+        "peakVelocityRmseMps": 0.22213809518628813,
+        "missedReps": 0,
+        "extraReps": 0,
+        "pairingMismatches": 0,
+        "amplitudeCv": 0.06335674638032965
+      },
+      "pairing": {
+        "available": true,
+        "checkedReps": 5,
+        "toleranceS": 0.1,
+        "mismatches": [],
+        "checks": [
+          {
+            "rep": 1,
+            "appStartS": 24.007471203804016,
+            "appEndS": 26.699068069458008,
+            "truthBottomS": 24.83,
+            "truthTopS": 25.49,
+            "startMarginS": 0.8225287961959822,
+            "endMarginS": 1.2090680694580094,
+            "consistent": true
+          },
+          {
+            "rep": 2,
+            "appStartS": 28.23828661441803,
+            "appEndS": 29.958412289619446,
+            "truthBottomS": 29.05,
+            "truthTopS": 29.75,
+            "startMarginS": 0.8117133855819709,
+            "endMarginS": 0.2084122896194458,
+            "consistent": true
+          },
+          {
+            "rep": 3,
+            "appStartS": 32.72834062576294,
+            "appEndS": 34.54856014251709,
+            "truthBottomS": 33.53,
+            "truthTopS": 34.22,
+            "startMarginS": 0.8016593742370617,
+            "endMarginS": 0.328560142517091,
+            "consistent": true
+          },
+          {
+            "rep": 4,
+            "appStartS": 36.84869599342346,
+            "appEndS": 38.618454337120056,
+            "truthBottomS": 37.71,
+            "truthTopS": 38.38,
+            "startMarginS": 0.8613040065765389,
+            "endMarginS": 0.2384543371200536,
+            "consistent": true
+          },
+          {
+            "rep": 5,
+            "appStartS": 41.39777445793152,
+            "appEndS": 43.217673897743225,
+            "truthBottomS": 42.22,
+            "truthTopS": 42.92,
+            "startMarginS": 0.8222255420684803,
+            "endMarginS": 0.2976738977432234,
+            "consistent": true
+          }
+        ]
+      },
+      "repeatability": {
+        "reps": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "sameAmplitude": true,
+        "truthCv": 0.020217814816261406,
+        "appCv": 0.06335674638032965,
+        "target": 0.03,
+        "valid": true,
+        "reasons": []
+      },
+      "reference": {
+        "amplitude": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 39.040000000000006,
+          "unit": "mm",
+          "notes": ""
+        },
+        "meanVelocity": {
+          "type": "relative",
+          "value": 0.05,
+          "absolute": 0.05709,
+          "unit": "m/s",
+          "notes": ""
+        },
+        "peakVelocity": {
+          "type": "absolute",
+          "value": 0.05,
+          "absolute": 0.05,
+          "unit": "m/s",
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      },
+      "referenceChecks": [
+        {
+          "family": "amplitude",
+          "label": "幅度",
+          "uncertainty": 39.040000000000006,
+          "unit": "mm",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 0.7808,
+          "strictestTarget": 5.0,
+          "allowed": 1.6666666666666665,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "meanVelocity",
+          "label": "向心均速",
+          "uncertainty": 0.05709,
+          "unit": "m/s",
+          "type": "relative",
+          "value": 0.05,
+          "truthMean": 1.1418,
+          "strictestTarget": 0.02,
+          "allowed": 0.006666666666666666,
+          "adequate": false,
+          "notes": ""
+        },
+        {
+          "family": "peakVelocity",
+          "label": "峰值速度",
+          "uncertainty": 0.05,
+          "unit": "m/s",
+          "type": "absolute",
+          "value": 0.05,
+          "truthMean": 1.873,
+          "strictestTarget": 0.05,
+          "allowed": 0.016666666666666666,
+          "adequate": false,
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        }
+      ],
+      "gates": [
+        {
+          "id": "amplitudeMaeMm",
+          "label": "幅度 MAE",
+          "unit": "mm",
+          "target": 5.0,
+          "comparison": "<=",
+          "observed": 34.33223719704714,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 1.6666666666666665,
+            "ratio": 7.808000000000002,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeMaxAbsMm",
+          "label": "幅度最差组绝对误差",
+          "unit": "mm",
+          "target": 10.0,
+          "comparison": "<=",
+          "observed": 75.05188858850941,
+          "observedPass": false,
+          "reference": {
+            "family": "amplitude",
+            "uncertainty": 39.040000000000006,
+            "unit": "mm",
+            "allowed": 3.333333333333333,
+            "ratio": 3.904000000000001,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "meanVelocityMaeMps",
+          "label": "向心均速 MAE",
+          "unit": "m/s",
+          "target": 0.02,
+          "comparison": "<=",
+          "observed": 0.050184677586329676,
+          "observedPass": false,
+          "reference": {
+            "family": "meanVelocity",
+            "uncertainty": 0.05709,
+            "unit": "m/s",
+            "allowed": 0.006666666666666666,
+            "ratio": 2.8545,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "peakVelocityMaeMps",
+          "label": "峰值速度 MAE",
+          "unit": "m/s",
+          "target": 0.05,
+          "comparison": "<=",
+          "observed": 0.18841923138372252,
+          "observedPass": false,
+          "reference": {
+            "family": "peakVelocity",
+            "uncertainty": 0.05,
+            "unit": "m/s",
+            "allowed": 0.016666666666666666,
+            "ratio": 1.0,
+            "adequate": false
+          },
+          "referenceAdequate": false,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "missedReps",
+          "label": "漏抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "extraReps",
+          "label": "多抓组数",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "pairingMismatches",
+          "label": "时间配对错位/超窗",
+          "unit": "reps",
+          "target": 0.0,
+          "comparison": "<=",
+          "observed": 0,
+          "observedPass": true,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": null,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        },
+        {
+          "id": "amplitudeCv",
+          "label": "同幅度组幅度 CV",
+          "unit": "ratio",
+          "target": 0.03,
+          "comparison": "<=",
+          "observed": 0.06335674638032965,
+          "observedPass": false,
+          "reference": null,
+          "referenceAdequate": null,
+          "repeatabilityValid": true,
+          "status": "informational",
+          "reason": "capture role=development; accepted roles: validation"
+        }
+      ],
+      "overall": {
+        "status": "informational",
+        "eligible": false,
+        "observedFailures": [
+          "amplitudeMaeMm",
+          "amplitudeMaxAbsMm",
+          "meanVelocityMaeMps",
+          "peakVelocityMaeMps",
+          "amplitudeCv"
+        ],
+        "observedPasses": [
+          "missedReps",
+          "extraReps",
+          "pairingMismatches"
+        ],
+        "notEvaluable": []
+      }
+    }
+  ]
+}

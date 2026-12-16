@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "name": "L1-internal",
+  "description": "Internal L1 accuracy gates approved on 2026-12-16. These are engineering targets, not external product claims.",
+  "evaluation": {
+    "acceptedRoles": ["validation"],
+    "maxReferenceToTargetRatio": 0.3333333333333333,
+    "notes": [
+      "Only validation captures can pass or fail L1; development and tuning captures are informational.",
+      "A metric whose reference uncertainty is greater than one third of its target is not evaluable.",
+      "Repeatability CV is only evaluable on a declared same-amplitude block with at least 3 paired reps and truth CV <= the gate."
+    ]
+  },
+  "gates": [
+    {
+      "id": "amplitudeMaeMm",
+      "label": "幅度 MAE",
+      "unit": "mm",
+      "target": 5.0,
+      "comparison": "<=",
+      "reference": "amplitude",
+      "observed": "amplitudeMaeMm"
+    },
+    {
+      "id": "amplitudeMaxAbsMm",
+      "label": "幅度最差组绝对误差",
+      "unit": "mm",
+      "target": 10.0,
+      "comparison": "<=",
+      "reference": "amplitude",
+      "observed": "amplitudeMaxAbsMm"
+    },
+    {
+      "id": "meanVelocityMaeMps",
+      "label": "向心均速 MAE",
+      "unit": "m/s",
+      "target": 0.02,
+      "comparison": "<=",
+      "reference": "meanVelocity",
+      "observed": "meanVelocityMaeMps"
+    },
+    {
+      "id": "peakVelocityMaeMps",
+      "label": "峰值速度 MAE",
+      "unit": "m/s",
+      "target": 0.05,
+      "comparison": "<=",
+      "reference": "peakVelocity",
+      "observed": "peakVelocityMaeMps"
+    },
+    {
+      "id": "missedReps",
+      "label": "漏抓组数",
+      "unit": "reps",
+      "target": 0,
+      "comparison": "<=",
+      "reference": null,
+      "observed": "missedReps"
+    },
+    {
+      "id": "extraReps",
+      "label": "多抓组数",
+      "unit": "reps",
+      "target": 0,
+      "comparison": "<=",
+      "reference": null,
+      "observed": "extraReps"
+    },
+    {
+      "id": "pairingMismatches",
+      "label": "时间配对错位/超窗",
+      "unit": "reps",
+      "target": 0,
+      "comparison": "<=",
+      "reference": null,
+      "observed": "pairingMismatches"
+    },
+    {
+      "id": "amplitudeCv",
+      "label": "同幅度组幅度 CV",
+      "unit": "ratio",
+      "target": 0.03,
+      "comparison": "<=",
+      "reference": null,
+      "observed": "amplitudeCv",
+      "repeatability": true
+    }
+  ]
+}

@@ -38,7 +38,9 @@ open MFXApp.xcodeproj
 - 精度修复（2026-12-15，对照标准奥杆慢动作视频）：窗口从动作起点开始（不再等 0.3 g 阈值，基线慢速 1.71 m/s² 也能抓全）；包计数器重建均匀时钟；测量用冻结的重力/偏置快照；去掉高通与动作期 ZUPT；灵敏度修正 1.9%；解析真值误差 ≤2%
 - **精度**：梯形积分；CSV 6 位小数、JSON 全精度、界面 3 位小数；JSON 侧车新增 `raw`（EA03/EA04 原始包 + 到达时间），可离线复跑引擎做视频真值对比
 - **行程标定**：用卷尺量一次真实行程，按 `真值/实测` 生成每台设备自己的比例系数（速度与幅度同时生效），并显示标定后残差；见记录页「行程标定」
-- **精度验证**：慢动作视频真值拍摄标准见 [docs/VIDEO-CALIBRATION.md](docs/VIDEO-CALIBRATION.md)（240 fps、450 mm 杠铃片参照、逐帧标点→MAE/SEE）
+- **精度验证（L1 内部验收）**：门限、参考充分性和验收规则见 [docs/L1-ACCEPTANCE.md](docs/L1-ACCEPTANCE.md)；当前基线见 [docs/L1-BASELINE.md](docs/L1-BASELINE.md)。只有 `validation` 数据且参考不确定度 ≤ 目标/3 才能判定通过/不通过；开发集只用于定位问题。**不要把这套指标当成 100× 精度承诺。**
+- **L1 基准台**：`bench/accuracy_bench.py` 从 session JSON 的原始包重放真实 Swift 引擎，对比视频真值并输出逐组/汇总误差、漏抓多抓、重复性 CV 和参考充分性；`MFXReplay --json` 提供机器可读回放。当前 2026-12-15b 基线是参考等级 C 的开发集，不能用于验收；拍摄标准见 [docs/L1-DATASET-V1.md](docs/L1-DATASET-V1.md)
+- **误差预算**：现有硬件的噪声/慢漂、姿态、采样与丢包预算见 [docs/ERROR-BUDGET.md](docs/ERROR-BUDGET.md)。2026-12-16 复核发现：(a) 该固件包计数器实际为低 8 位循环、高字节固定，`MFXPacketClock` 已修复跨回绕丢包被压缩的盲区；(b) 静止 \|g\| 与标称 0.1 mg/LSB 不一致，App 自标定后绝对量不受影响，但按 LSB 写死的阈值需后续复核；(c) 1.2 s 慢速动作的 5 mm 门限受静止慢漂限制很紧，需 Dataset v1 验证。
 - **模拟数据回放**：无硬件时用同格式的合成 IMU 包驱动整条管线（`-mfx-demo` 或界面开关）
 
 ## 界面设计
@@ -79,9 +81,18 @@ xcodebuild -project MFXApp.xcodeproj -scheme MFXApp \
 
 # 没有 Xcode 时（纯 Swift 工具链）
 swift run VerifyCore
+
+# L1 精度基准：复跑基线 + 基准台自测
+python3 bench/accuracy_bench.py \
+  --manifest bench/manifests/2026-12-15b-baseline.json \
+  --out bench/reports/2026-12-15b-baseline.md \
+  --json-out bench/reports/2026-12-15b-baseline.json
+python3 -m unittest discover -s bench/tests -v
 ```
 
-50 个 XCTest / 49 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。
+55 个 XCTest / 51 条 VerifyCore 断言全部通过：协议解码（真实帧）、包计数器时钟（成簇/丢包/回绕、8 位回绕跨丢包、回退重启、16 位回绕丢包）、**解析真值恢复（正常/慢速/浅蹲，距离/均速/峰值误差 ≤2%）**、真实抓包回放（1 条完整离心→向心 rep）、静止噪声不触发、长动作丢弃、两次动作分别计数、单组波形与循环次数、自动存档（命名/追加/保留/JSON 波形 + 原始包）、行程标定（比例/重算/持久化/CSV 精度）、帧流接线、CSV、设备名匹配与 GATT 模型、速度分区边界与刻度映射。另有 15 个 L1 基准台测试（指标、参考充分性、调参/验证隔离、漏抓、配对错位、CV 有效性、负参考拒绝、时间映射校验、`travelScale` 传递、`--fail-on-gate`、CLI 报告）。
+
+> 注意：解析真值/合成回放与 XCTest 全绿只证明算法实现和边界处理正确，不等于精度达标。真实视频真值的结果以 `bench/reports/` 为准。
 
 ## 硬件联调（macOS CLI 探针）
 

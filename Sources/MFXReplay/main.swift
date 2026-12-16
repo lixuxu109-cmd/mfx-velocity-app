@@ -3,7 +3,11 @@ import MFXCore
 
 // Replay an App session JSON (raw EA03/EA04 packets) through the full
 // recorder → engine pipeline, for checking a fix against a recorded session.
-// Usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1]
+// Usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex]
+//                  [gyroAxisSigns x,y,z] [gyroOrderShift]
+//                  [--travel-scale 1.0] [--json]
+// `--json` prints one machine-readable JSON object instead of the human text;
+// the accuracy bench uses it so engine results never have to be scraped.
 
 extension Data {
     init?(hexString: String) {
@@ -20,27 +24,46 @@ extension Data {
     }
 }
 
-let args = CommandLine.arguments
-guard args.count >= 2,
-      let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[1]))) as? [String: Any],
+var rawArgs = Array(CommandLine.arguments.dropFirst())
+var travelScale = 1.0
+if let flagIndex = rawArgs.firstIndex(of: "--travel-scale") {
+    guard flagIndex + 1 < rawArgs.count,
+          let value = Double(rawArgs[flagIndex + 1]),
+          value > 0 else {
+        FileHandle.standardError.write(Data("--travel-scale requires a positive number\n".utf8))
+        exit(2)
+    }
+    travelScale = value
+    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+}
+let jsonMode = rawArgs.contains("--json")
+let wantsHelp = rawArgs.contains("--help") || rawArgs.contains("-h")
+let args = rawArgs.filter { $0 != "--json" && $0 != "--help" && $0 != "-h" }
+let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--json]\n"
+if wantsHelp || args.isEmpty {
+    FileHandle.standardOutput.write(Data(usage.utf8))
+    exit(wantsHelp ? 0 : 2)
+}
+guard let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[0]))) as? [String: Any],
       let raw = root["raw"] as? [[String: Any]] else {
-    FileHandle.standardError.write(Data("usage: MFXReplay <session.json> [gyroScale] [gyroEnabled]\n".utf8))
+    FileHandle.standardError.write(Data(usage.utf8))
     exit(2)
 }
-let scale = args.count > 2 ? (Double(args[2]) ?? 0.0305) : 0.0305
-let gyroEnabled = args.count > 3 ? (args[3] != "0") : true
+let scale = args.count > 1 ? (Double(args[1]) ?? 0.0305) : 0.0305
+let gyroEnabled = args.count > 2 ? (args[2] != "0") : true
 let signs: [Double] = {
-    guard args.count > 5 else { return [1, 1, 1] }
-    let parts = args[5].split(separator: ",").compactMap { Double($0) }
+    guard args.count > 4 else { return [1, 1, 1] }
+    let parts = args[4].split(separator: ",").compactMap { Double($0) }
     return parts.count == 3 ? parts : [1, 1, 1]
 }()
 
-let gyroOrderShift = args.count > 6 ? (Double(args[6]) ?? 0) : 0
+let gyroOrderShift = args.count > 5 ? (Double(args[5]) ?? 0) : 0
 
 let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
 recorder.engine.gyroscopeScale = scale
 recorder.engine.gyroscopeEnabled = gyroEnabled
 recorder.engine.gyroscopeAxisSigns = signs
+recorder.engine.scale = travelScale
 let archive = FileManager.default.temporaryDirectory
     .appendingPathComponent("mfx-replay-\(UUID().uuidString)", isDirectory: true)
 try? FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
@@ -53,16 +76,22 @@ struct Event {
     let arrival: Double
     let kind: String
     let data: Data
+    let sequence: Int
 }
 var events: [Event] = []
-for entry in raw {
+for (sequence, entry) in raw.enumerated() {
     guard let kind = entry["kind"] as? String,
           let hex = entry["hex"] as? String,
           let arrival = entry["arrival"] as? Double,
           let data = Data(hexString: hex) else { continue }
-    events.append(Event(arrival: arrival, kind: kind, data: data))
+    events.append(Event(arrival: arrival, kind: kind, data: data, sequence: sequence))
 }
-events.sort { ($0.arrival + ($0.kind == "g" ? gyroOrderShift : 0)) < ($1.arrival + ($1.kind == "g" ? gyroOrderShift : 0)) }
+events.sort {
+    let lhs = $0.arrival + ($0.kind == "g" ? gyroOrderShift : 0)
+    let rhs = $1.arrival + ($1.kind == "g" ? gyroOrderShift : 0)
+    if lhs != rhs { return lhs < rhs }
+    return $0.sequence < $1.sequence
+}
 
 for event in events {
     fakeTime = event.arrival
@@ -73,36 +102,68 @@ for event in events {
     }
 }
 
-print(String(format: "gyroScale=%.4f gyroEnabled=%@ reps=%d discards=%@",
-             scale, gyroEnabled ? "1" : "0",
-             recorder.reps.count, recorder.lastDiscardMessage ?? "-"))
-let dumpIndex = args.count > 4 ? (Int(args[4]) ?? 0) : 0
-for rep in recorder.reps {
-    print(String(format: "  rep %d dist=%.3f mean=%.3f peak=%.3f dur=%.2f samples=%d",
-                 rep.index, rep.distance, rep.meanVelocity, rep.peakVelocity,
-                 rep.duration, rep.waveform.count))
-    if rep.index == dumpIndex {
-        let w = rep.waveform
-        var pos = [Double](repeating: 0, count: w.count)
-        for i in 1..<w.count {
-            pos[i] = pos[i-1] + 0.5 * (w[i-1].velocity + w[i].velocity) * (w[i].timeOffset - w[i-1].timeOffset)
-        }
-        let first = pos[0], last = pos[pos.count-1]
-        let span = Double(max(pos.count-1, 1))
-        let det = pos.enumerated().map { idx, val in val - (first + (last-first) * Double(idx)/span) }
-        var valley = 0, bottom = 0, summit = 0, best = 0.0
-        for i in 1..<det.count {
-            if det[i] < det[valley] { valley = i }
-            if valley < i {
-                let rise = det[i] - det[valley]
-                if rise > best { best = rise; bottom = valley; summit = i }
+let dumpIndex = args.count > 3 ? (Int(args[3]) ?? 0) : 0
+
+if jsonMode {
+    let repObjects: [[String: Any]] = recorder.reps.map { rep in
+        [
+            "index": rep.index,
+            "distanceM": rep.distance,
+            "meanVelocityMps": rep.meanVelocity,
+            "peakVelocityMps": rep.peakVelocity,
+            "durationS": rep.duration,
+            "waveformSamples": rep.waveform.count,
+            "descentDriveCycles": rep.descentDriveCycles,
+            "startS": rep.startTime.timeIntervalSince(recorder.sessionStartDate),
+            "endS": rep.endTime.timeIntervalSince(recorder.sessionStartDate)
+        ]
+    }
+    let payload: [String: Any] = [
+        "schema": 1,
+        "config": [
+            "gyroScale": scale,
+            "gyroEnabled": gyroEnabled,
+            "gyroAxisSigns": signs,
+            "gyroOrderShift": gyroOrderShift,
+            "travelScale": travelScale
+        ],
+        "reps": repObjects,
+        "discardReason": recorder.lastDiscardMessage ?? NSNull()
+    ]
+    let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data("\n".utf8))
+} else {
+    print(String(format: "gyroScale=%.4f gyroEnabled=%@ travelScale=%.4f reps=%d discards=%@",
+                 scale, gyroEnabled ? "1" : "0", travelScale,
+                 recorder.reps.count, recorder.lastDiscardMessage ?? "-"))
+    for rep in recorder.reps {
+        print(String(format: "  rep %d dist=%.3f mean=%.3f peak=%.3f dur=%.2f samples=%d",
+                     rep.index, rep.distance, rep.meanVelocity, rep.peakVelocity,
+                     rep.duration, rep.waveform.count))
+        if rep.index == dumpIndex {
+            let w = rep.waveform
+            var pos = [Double](repeating: 0, count: w.count)
+            for i in 1..<w.count {
+                pos[i] = pos[i-1] + 0.5 * (w[i-1].velocity + w[i].velocity) * (w[i].timeOffset - w[i-1].timeOffset)
             }
-        }
-        print(String(format: "  dump rep %d bottom t=%.2f summit t=%.2f rise=%.3f ascent=%.2f",
-                     rep.index, w[bottom].timeOffset, w[summit].timeOffset, best,
-                     w[summit].timeOffset - w[bottom].timeOffset))
-        for i in stride(from: max(0, bottom-5), to: min(w.count, summit+15), by: 2) {
-            print(String(format: "    t=%.2f v=%.3f det=%.3f", w[i].timeOffset, w[i].velocity, det[i]))
+            let first = pos[0], last = pos[pos.count-1]
+            let span = Double(max(pos.count-1, 1))
+            let det = pos.enumerated().map { idx, val in val - (first + (last-first) * Double(idx)/span) }
+            var valley = 0, bottom = 0, summit = 0, best = 0.0
+            for i in 1..<det.count {
+                if det[i] < det[valley] { valley = i }
+                if valley < i {
+                    let rise = det[i] - det[valley]
+                    if rise > best { best = rise; bottom = valley; summit = i }
+                }
+            }
+            print(String(format: "  dump rep %d bottom t=%.2f summit t=%.2f rise=%.3f ascent=%.2f",
+                         rep.index, w[bottom].timeOffset, w[summit].timeOffset, best,
+                         w[summit].timeOffset - w[bottom].timeOffset))
+            for i in stride(from: max(0, bottom-5), to: min(w.count, summit+15), by: 2) {
+                print(String(format: "    t=%.2f v=%.3f det=%.3f", w[i].timeOffset, w[i].velocity, det[i]))
+            }
         }
     }
 }

@@ -18,3 +18,7 @@ verify_bin
 # Reverse-engineering captures (raw BLE logs, machine-specific)
 cap_*.bin
 cap_*.log
+
+# Local raw captures / ad-hoc analysis (large videos and .npy arrays).
+# Frozen, small inputs used by the L1 bench live under bench/data/.
+analysis/
