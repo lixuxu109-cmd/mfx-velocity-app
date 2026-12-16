@@ -31,6 +31,49 @@ python3 Tools/gyro_calibrate.py mfx_xxx.json \
 - 脚本用两段重力方向求夹角，再用同段陀螺仪积分拟合 `deg/s/LSB`；输出 `best scale` 和 `residual`。
 - 残差 > 2° 会警告：检查杆是否真的静止、转动是否基本绕单轴、有没有平移/偏航。
 
+## 离线拟合（v2，推荐用于 tune）
+
+2026-12-16 起 `Tools/gyro_calibrate.py` 支持**多段静止窗**拟合，并同时解出
+**scale、逐轴符号、零偏**：
+
+```bash
+python3 Tools/gyro_calibrate.py analysis/2026-12-20-l1-v1/tune/mfx_20261220_153000.json \
+  --segment 2.0,4.0,17.0,19.0 \
+  --segment 21.0,23.0,36.0,38.0 \
+  --json-out gyro_calibration.json
+```
+
+- `--segment PRE_A,PRE_B,POST_A,POST_B`：一次「保持 → 转动 → 保持」，可重复。
+  **至少两段**（回程或反向）——单段无法把 scale 和符号错误分开。
+- 旧的 `--pre/--post`（单段、固定符号）仍可用，但只建议诊断。
+- 拟合在 8 种轴符号组合 × scale 网格上搜索，再用更细网格收敛；残差按段平均，
+  每段 >2° 会警告。
+- 旧采集的 EA04 `t` 曾等于到达时间，工具会自动识别并改用到达时间配对；
+  新采集用设备时钟。
+
+### 把结果导入 App
+
+`--json-out` 写出的文件是 App 的导入信封：
+
+```json
+{ "device": "MFX-S-004666",
+  "result": { "scale": 0.0291, "axisSigns": [1, -1, 1], "biasLSB": [...],
+              "residualDegrees": 0.7, "angleDegrees": 29.6,
+              "calibratedAt": 800000000.0, "sampleCount": 180, "source": "offline-fit" } }
+```
+
+1. 把手机用数据线连电脑，或用「文件」App / AirDrop 把文件放进 App 的
+   **Documents** 目录；文件名必须是 `gyro_calibration.json`（`UIFileSharingEnabled`
+   已开启）。
+2. 重启 App：`MFXGyroCalibrationStore.importFromDocuments()` 会校验（scale 范围、
+   倾角 5–60°、残差 ≤2°、符号必须是 3 个），通过后写入该设备的标定并启用陀螺仪；
+   文件会被改名为 `gyro_calibration.imported.json`，避免重复应用。
+3. 校验不通过的文件同样会被改名，不会生效——**不会静默套用一个坏标定**。
+
+App 现在会把导入的 `axisSigns` 传给引擎（`MFXSessionRecorder.apply(_:)`），
+`gyroscopeEnabled` 随标定一起打开；App 内 5 秒标定仍保留作为快速路径，其
+`source` 记为 `app-5s`。
+
 ## 引擎中的使用
 
 - `MFXMotionEngine.ingestGyro(axes:at:)`：动作中用 EA04 传播重力方向（`gravity = rotate(gravity, -ω·dt)`），静止时用加速度计校正。

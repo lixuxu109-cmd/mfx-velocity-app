@@ -1191,11 +1191,15 @@ rep,video_distance_m,video_mean_mps,video_peak_mps,video_bottom_frame,video_top_
    `travelScale=1.0` 的回放结果对比；也不要同一个数据集里 tune 用 1.0、
    validation 用标定值而不说明。
 2. **Gyro 配置/部署路径**：manifest 的 run config 是**回放配置**，不一定等于
-   App 实际启用值（App 的 5 s 标定结果存 UserDefaults，不在 session JSON）。
-   validation 的 primary run 必须等于 App 冻结配置（enabled/scale/signs，以及
-   `gyroOrderShift` 若 App 有等价实现）；把 App 侧读数（标定页显示 scale/
-   residual/angle、是否启用）写进 capture record。若离线滚动拟合的 scale 要
-   用于生产，需要 App 能加载它（当前只有 5 s 标定 UI），否则只能验证 5 s 路径。
+   App 实际启用值（标定结果存 UserDefaults，不在 session JSON）。validation 的
+   primary run 必须等于 App 冻结配置（enabled/scale/signs，以及 `gyroOrderShift`
+   若 App 有等价实现）；把 App 侧读数（标定页显示的 scale/residual/angle/来源、
+   是否启用、导入时间）写进 capture record。
+   **离线路径已打通**（2026-12-16）：`Tools/gyro_calibrate.py --json-out` 生成
+   `gyro_calibration.json`，放进 App 的 Documents 后重启即导入（校验 scale/倾角/
+   残差/符号，失败会改名不生效），App 会把导入的 `axisSigns` 传给引擎；导出的 JSON
+   内容与 `source` 字段一并归档。validation 要验证的是**导入后的冻结配置**，
+   不是 tune 场的拟合过程。
 3. **真值列映射**：v1 用 `video_peak_mps`（SG n=13/2 阶），manifest 必须显式
    `truthColumns` 映射；旧默认 `video_peak_mps_smooth25ms` 不要用。
 4. **重复性组**：`repeatability.reps=[5,6,7,8,9]`、`sameAmplitude:true`；guard 1

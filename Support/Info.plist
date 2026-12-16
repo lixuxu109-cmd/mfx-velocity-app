@@ -6,5 +6,12 @@
 	<array>
 		<string>bluetooth-central</string>
 	</array>
+	<!-- Lets the operator drop gyro_calibration.json into the app's Documents
+	     folder through Files/AirDrop; MFXGyroCalibrationStore imports it on
+	     the next launch. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>
