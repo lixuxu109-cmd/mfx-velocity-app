@@ -111,6 +111,19 @@ runBlock("protocol-roundtrip", {
     assert(ne(decoded.z, 6400, 0.0001), "protocol-roundtrip", "z")
 })
 
+// MARK: — Packet clock —
+
+runBlock("packet-clock-wrap-gap", {
+    // MFX-S-004666 firmware 2.12: high byte stays 0x50, low byte wraps at
+    // 256. Losing the 0x50FF packet across the wrap must still count as two
+    // intervals, not one (0x50FE → 0x5000).
+    let clock = MFXPacketClock(initialInterval: 0.03)
+    _ = clock.step(counter: 0x50FE, arrival: 0)
+    let t = clock.step(counter: 0x5000, arrival: 0.06) ?? -1
+    assert(ne(t, clock.packetInterval * 2, 0.02), "packet-clock-wrap-gap", "two intervals after drop")
+    assert(t > clock.packetInterval * 1.5, "packet-clock-wrap-gap", "not compressed to one interval")
+})
+
 // MARK: — Engine —
 
 runBlock("engine-quiet-no-rep", {

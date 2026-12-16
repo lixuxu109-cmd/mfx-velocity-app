@@ -58,6 +58,48 @@ final class MFXPacketClockTests: XCTestCase {
         XCTAssertEqual(t, clock.packetInterval * 2, accuracy: 0.02)
     }
 
+    func testEightBitHighByteStaysConstantAcrossWrap() throws {
+        let clock = MFXPacketClock(initialInterval: 0.03)
+        _ = clock.step(counter: 0x50FF, arrival: 0)
+        // MFX-S-004666 keeps 0x50 in the high byte and wraps only the low byte.
+        let t = try XCTUnwrap(clock.step(counter: 0x5000, arrival: 0.03))
+        XCTAssertEqual(t, clock.packetInterval, accuracy: 0.02)
+    }
+
+    func testDroppedPacketAtEightBitWrapStillAdvancesTheGap() throws {
+        let clock = MFXPacketClock(initialInterval: 0.03)
+        _ = clock.step(counter: 0x50FE, arrival: 0)
+        // The 0x50FF packet (last before the 8-bit wrap) is missing: 0x50FE -> 0x5000.
+        // Treating 0xFF02 as a restart would compress 60 ms into 30 ms.
+        let t = try XCTUnwrap(clock.step(counter: 0x5000, arrival: 0.06))
+        XCTAssertEqual(t, clock.packetInterval * 2, accuracy: 0.02)
+    }
+
+    func testMultipleDroppedPacketsAtEightBitWrapKeepTheWholeGap() throws {
+        let clock = MFXPacketClock(initialInterval: 0.03)
+        _ = clock.step(counter: 0x50FD, arrival: 0)
+        // 0x50FE and 0x50FF are missing; the low byte difference is 3.
+        let t = try XCTUnwrap(clock.step(counter: 0x5000, arrival: 0.09))
+        XCTAssertEqual(t, clock.packetInterval * 3, accuracy: 0.02)
+    }
+
+    func testBackwardJumpIsNotTreatedAsAnEightBitWrap() {
+        let clock = MFXPacketClock(initialInterval: 0.03)
+        _ = clock.step(counter: 0x5000, arrival: 0)
+        // A backward/reordered counter changes the high byte; it is a restart,
+        // not a forward 8-bit wrap with 255 lost packets.
+        let t = clock.step(counter: 0x4FFF, arrival: 0.03) ?? -1
+        XCTAssertEqual(t, clock.packetInterval, accuracy: 0.02)
+    }
+
+    func testSixteenBitWrapWithDroppedPacketsKeepsTheGap() throws {
+        let clock = MFXPacketClock(initialInterval: 0.03)
+        _ = clock.step(counter: 0xFFFE, arrival: 0)
+        // 0xFFFF is missing; next is 0x0001 => three intervals.
+        let t = try XCTUnwrap(clock.step(counter: 0x0001, arrival: 0.09))
+        XCTAssertEqual(t, clock.packetInterval * 3, accuracy: 0.02)
+    }
+
     func testResetStartsANewSession() throws {
         let clock = MFXPacketClock()
         _ = clock.step(counter: 1000, arrival: 5)

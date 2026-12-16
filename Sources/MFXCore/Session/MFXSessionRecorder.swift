@@ -61,6 +61,8 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var lastArchiveURL: URL?
     /// Set when the auto-archive could not be written.
     @Published public private(set) var archiveError: String?
+    /// Wall-clock start of the current session (first packet or reset).
+    public var sessionStartDate: Date { sessionStartedAt }
 
     // MARK: Private state
 

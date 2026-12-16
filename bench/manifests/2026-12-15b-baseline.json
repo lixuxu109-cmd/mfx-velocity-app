@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "dataset": "2026-12-15b",
+  "title": "2026-12-15 second-round video check (5 reps, one subject)",
+  "description": "Baseline and diagnostic replay on the only session with both raw EA03/EA04 packets and a video-derived truth CSV. The reference is grade C: 120 fps, no on-plane 450 mm scale, bar geometry scale +/-5%, peak truth smoothed at 25 ms. This is a development set, not an L1 validation set.",
+  "captures": [
+    {
+      "id": "2026-12-15b",
+      "title": "5 reps, standard Olympic bar, 0.70 m nominal travel",
+      "role": "development",
+      "session": "bench/data/2026-12-15b/mfx_20261215_155337.json",
+      "sessionSha256": "d782e21991741fb7233e98dcfe4fdc6fe8d84de1b54926c03a8347eed6216c4c",
+      "truth": "bench/data/2026-12-15b/video_truth.csv",
+      "truthSha256": "86b5ef9b18852f500dabe99ed7d61c2e638b3e303d1e4864fe2fa0f0c5aa80b5",
+      "truthColumns": {
+        "rep": "rep",
+        "distanceM": "video_distance_m",
+        "meanVelocityMps": "video_mean_mps",
+        "peakVelocityMps": "video_peak_mps_smooth25ms",
+        "bottomSessionS": "video_bottom_session_s",
+        "topSessionS": "video_top_session_s"
+      },
+      "device": "MFX-S-004666",
+      "notes": "Truth CSV pairs reps by index. The app_* columns in that CSV are from the pre-100 Hz build and are intentionally ignored; the bench always recomputes app values from raw packets. The session JSON does not record the App's live travel calibration, so all replay runs use the uncalibrated core engine travelScale=1.0; do not compare these numbers with the live App's tape-calibrated output.",
+      "video": {
+        "path": "analysis/2026-12-15b/IMG_9630.mov",
+        "sha256": "3bb8c92ec2e566c3b8efa5bc4bb08950efdb6c2e5d815f91493a6981cb46a96f",
+        "committed": false,
+        "fps": 120,
+        "notes": "120 fps source in a 30 fps 4x slow-motion container, 1080x1920. The 149 MB video stays local; only the truth CSV and raw session are committed."
+      },
+      "reference": {
+        "grade": "C",
+        "kind": "video",
+        "fps": 120,
+        "scaleMethod": "No on-plane 450 mm scale. Pixels converted with the standard 2200 mm bar / 1310 mm inner-collar geometry (about 1.95 mm/px); camera skew and bar-plane offset remain. Overall scale uncertainty treated as +/-5%.",
+        "amplitude": {
+          "type": "relative",
+          "value": 0.05
+        },
+        "meanVelocity": {
+          "type": "relative",
+          "value": 0.05
+        },
+        "peakVelocity": {
+          "type": "absolute",
+          "value": 0.05,
+          "notes": "120 Hz track smoothed with a 25 ms Gaussian; changing the window moves the peak by about +/-0.05 m/s."
+        },
+        "notes": "Reference is good enough to expose rep 2 and the peak offsets, but not good enough for millimetre or 0.01 m/s comparisons."
+      },
+      "repeatability": {
+        "reps": [1, 2, 3, 4, 5],
+        "sameAmplitude": true,
+        "truthAmplitudeCv": 0.020217814816261406,
+        "notes": "Truth CV across the five reps is 2.0%, so the block is treated as same-amplitude. App amplitude CV is computed in the bench."
+      }
+    }
+  ],
+  "runs": [
+    {
+      "id": "gyro-off",
+      "title": "Production default (uncalibrated core engine, travelScale=1.0): EA04 off",
+      "capture": "2026-12-15b",
+      "primary": true,
+      "config": {
+        "gyroEnabled": false,
+        "gyroScale": 0.0305,
+        "gyroAxisSigns": [1, 1, 1],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      }
+    },
+    {
+      "id": "gyro-on-0.0305",
+      "title": "EA04 attitude propagation on, default scale",
+      "capture": "2026-12-15b",
+      "primary": false,
+      "config": {
+        "gyroEnabled": true,
+        "gyroScale": 0.0305,
+        "gyroAxisSigns": [1, 1, 1],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      }
+    },
+    {
+      "id": "gyro-on-0.0200",
+      "title": "EA04 attitude propagation on, lower-bound scale from exploratory sweep",
+      "capture": "2026-12-15b",
+      "primary": false,
+      "config": {
+        "gyroEnabled": true,
+        "gyroScale": 0.0200,
+        "gyroAxisSigns": [1, 1, 1],
+        "gyroOrderShift": 0.0,
+        "travelScale": 1.0
+      }
+    }
+  ]
+}
