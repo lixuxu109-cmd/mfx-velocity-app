@@ -191,3 +191,25 @@ iPhone 把 240 fps 素材存成 **30 fps 容器 + 8× 慢动作**。工具用 ff
 - 判定规则：[L1-ACCEPTANCE.md](L1-ACCEPTANCE.md)。
 - 基准台：[bench/README.md](../bench/README.md)（本工具的 CSV 直接喂它）。
 - 旧拍摄指南：[VIDEO-CALIBRATION.md](VIDEO-CALIBRATION.md)（仅供背景，不作 L1 依据）。
+## 6. 拍完当场自检（`Tools/capture_check.py`）
+
+视频处理完、人还没走之前跑一遍，避免整场因为漏抓/丢包/参考不足作废：
+
+```bash
+python3 Tools/capture_check.py \
+  --session analysis/2026-12-20-l1-v1/tune/mfx_20261220_153000.json \
+  --truth   bench/data/2026-12-20-l1-v1/tune/video_truth.csv \
+  --truth-qa bench/data/2026-12-20-l1-v1/tune/truth_qa.json \
+  --expect-reps 12 --require-validation
+```
+
+它检查：
+
+| 组 | 检查 |
+|---|---|
+| App 会话 | raw 包存在、EA03/EA04 双流、计数器丢包/重复（8 位回绕正确识别）、到达时间 vs 设备时钟、组数是否符合脚本、每组幅度/峰值/时长/波形是否合理、组时间顺序 |
+| 真值 | 行数与组数一致、每组真值窗口是否落在对应 App rep 区间（±0.10 s）、`truth_qa.json` 的跟踪质量/静态噪声/慢动作倍率 |
+| 参考 | 三项预算是否 ≤ L1 门限/3；`--require-validation` 时不足即 FAIL，否则只 WARN（可作 tune） |
+
+退出码：0 无失败、1 有失败、2 输入缺失。**FAIL 不要试图“后面再修”**——重拍比事后
+补救便宜；WARN 记进 capture record。
