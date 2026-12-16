@@ -2,10 +2,10 @@
   "schema": 1,
   "dataset": "2026-12-15b",
   "title": "2026-12-15 second-round video check (5 reps, one subject)",
-  "generatedAt": "2026-12-16T05:35:13+00:00",
+  "generatedAt": "2026-12-16T06:39:37+00:00",
   "git": {
-    "commit": "7ea8a89616a5ae18bda5f27455e305487e1e12bf",
-    "branch": "feature/l1-accuracy-bench",
+    "commit": "f2cd18d1fbf42bcb07284c5ce1eb771c55b0313c",
+    "branch": "feature/clock-robustness",
     "engineDirty": false,
     "benchDirty": false
   },
@@ -227,13 +227,13 @@
         {
           "rep": 1,
           "app": {
-            "distanceM": 0.7453680140409273,
-            "meanVelocityMps": 1.1406255118352366,
-            "peakVelocityMps": 1.471161175377266,
-            "durationS": 2.6915968525701004,
+            "distanceM": 0.7380476133002767,
+            "meanVelocityMps": 1.1354355120691373,
+            "peakVelocityMps": 1.4626370247136253,
+            "durationS": 2.68007339523081,
             "waveformSamples": 269,
-            "startS": 24.007471203804016,
-            "endS": 26.699068069458008
+            "startS": 23.97676658630371,
+            "endS": 26.656839966773987
           },
           "truth": {
             "distanceM": 0.757,
@@ -243,14 +243,14 @@
             "topS": 25.49
           },
           "errors": {
-            "amplitudeMm": -11.631985959072665,
-            "meanVelocityMps": -0.005374488164763269,
-            "peakVelocityMps": -0.399838824622734
+            "amplitudeMm": -18.952386699723323,
+            "meanVelocityMps": -0.01056448793086262,
+            "peakVelocityMps": -0.40836297528637466
           },
           "errorsPct": {
-            "amplitude": -1.536589954963364,
-            "meanVelocity": -0.4689780248484528,
-            "peakVelocity": -21.370327344881563
+            "amplitude": -2.5036177938868325,
+            "meanVelocity": -0.9218575855901066,
+            "peakVelocity": -21.825920645984752
           },
           "outsideGate": {
             "amplitude": true,
@@ -261,13 +261,13 @@
         {
           "rep": 2,
           "app": {
-            "distanceM": 0.6604893744777417,
-            "meanVelocityMps": 1.0161349944337328,
-            "peakVelocityMps": 1.1944356542981784,
-            "durationS": 1.7301245152138307,
+            "distanceM": 0.6606216285755274,
+            "meanVelocityMps": 1.016233004942654,
+            "peakVelocityMps": 1.1946633325953095,
+            "durationS": 1.730184049565505,
             "waveformSamples": 174,
-            "startS": 28.23828661441803,
-            "endS": 29.968411087989807
+            "startS": 28.19691562652588,
+            "endS": 29.92709970474243
           },
           "truth": {
             "distanceM": 0.782,
@@ -277,14 +277,14 @@
             "topS": 29.75
           },
           "errors": {
-            "amplitudeMm": -121.51062552225834,
-            "meanVelocityMps": -0.10086500556626721,
-            "peakVelocityMps": -0.6165643457018215
+            "amplitudeMm": -121.3783714244726,
+            "meanVelocityMps": -0.10076699505734599,
+            "peakVelocityMps": -0.6163366674046904
           },
           "errorsPct": {
-            "amplitude": -15.53844316141411,
-            "meanVelocity": -9.029991545771459,
-            "peakVelocity": -34.04551881291118
+            "amplitude": -15.521530872694706,
+            "meanVelocity": -9.021217104507251,
+            "peakVelocity": -34.03294684730483
           },
           "outsideGate": {
             "amplitude": true,
@@ -295,13 +295,13 @@
         {
           "rep": 3,
           "app": {
-            "distanceM": 0.7883974171211848,
-            "meanVelocityMps": 1.176749003937294,
-            "peakVelocityMps": 1.922589134247717,
-            "durationS": 1.8102195306193067,
+            "distanceM": 0.7883817410649036,
+            "meanVelocityMps": 1.1766583354544156,
+            "peakVelocityMps": 1.9229797260811108,
+            "durationS": 1.8100400592796433,
             "waveformSamples": 182,
-            "startS": 32.72834062576294,
-            "endS": 34.53856015205383
+            "startS": 32.687214732170105,
+            "endS": 34.497254729270935
           },
           "truth": {
             "distanceM": 0.785,
@@ -311,14 +311,14 @@
             "topS": 34.22
           },
           "errors": {
-            "amplitudeMm": 3.397417121184798,
-            "meanVelocityMps": 0.03874900393729419,
-            "peakVelocityMps": 0.0025891342477171175
+            "amplitudeMm": 3.3817410649035207,
+            "meanVelocityMps": 0.03865833545441566,
+            "peakVelocityMps": 0.002979726081110856
           },
           "errorsPct": {
-            "amplitude": 0.4327919899598469,
-            "meanVelocity": 3.405009133329894,
-            "peakVelocity": 0.13485074206859987
+            "amplitude": 0.43079504011509817,
+            "meanVelocity": 3.3970417798256296,
+            "peakVelocity": 0.15519406672452377
           },
           "outsideGate": {
             "amplitude": false,
@@ -329,13 +329,13 @@
         {
           "rep": 4,
           "app": {
-            "distanceM": 0.800878494896587,
-            "meanVelocityMps": 1.213581292546294,
-            "peakVelocityMps": 1.8877765606815722,
-            "durationS": 1.9296094686429157,
-            "waveformSamples": 194,
-            "startS": 36.84869599342346,
-            "endS": 38.778305411338806
+            "distanceM": 0.7954663823635394,
+            "meanVelocityMps": 1.2052151540276765,
+            "peakVelocityMps": 1.8866644588753003,
+            "durationS": 1.7700537128386955,
+            "waveformSamples": 178,
+            "startS": 36.807323813438416,
+            "endS": 38.57737755775452
           },
           "truth": {
             "distanceM": 0.801,
@@ -345,14 +345,14 @@
             "topS": 38.38
           },
           "errors": {
-            "amplitudeMm": -0.12150510341302212,
-            "meanVelocityMps": 0.018581292546294037,
-            "peakVelocityMps": 0.0077765606815722865
+            "amplitudeMm": -5.533617636460653,
+            "meanVelocityMps": 0.010215154027676476,
+            "peakVelocityMps": 0.0066644588753004275
           },
           "errorsPct": {
-            "amplitude": -0.015169176456057693,
-            "meanVelocity": 1.5549198783509652,
-            "peakVelocity": 0.4136468447644833
+            "amplitude": -0.6908386562372849,
+            "meanVelocity": 0.8548246048264834,
+            "peakVelocity": 0.354492493367044
           },
           "outsideGate": {
             "amplitude": false,
@@ -363,13 +363,13 @@
         {
           "rep": 5,
           "app": {
-            "distanceM": 0.7894129325391211,
-            "meanVelocityMps": 1.1781783967268544,
-            "peakVelocityMps": 1.8403841478902927,
-            "durationS": 1.819899355163237,
+            "distanceM": 0.7895104330161905,
+            "meanVelocityMps": 1.1783463477835794,
+            "peakVelocityMps": 1.8399233083744528,
+            "durationS": 1.8200468703376629,
             "waveformSamples": 183,
-            "startS": 41.39777445793152,
-            "endS": 43.217673897743225
+            "startS": 41.35746145248413,
+            "endS": 43.17750835418701
           },
           "truth": {
             "distanceM": 0.779,
@@ -379,14 +379,14 @@
             "topS": 42.92
           },
           "errors": {
-            "amplitudeMm": 10.412932539121122,
-            "meanVelocityMps": 0.06517839672685444,
-            "peakVelocityMps": -0.04261585210970731
+            "amplitudeMm": 10.510433016190479,
+            "meanVelocityMps": 0.0653463477835794,
+            "peakVelocityMps": -0.04307669162554717
           },
           "errorsPct": {
-            "amplitude": 1.3367050756253047,
-            "meanVelocity": 5.856100334847659,
-            "peakVelocity": -2.2631891720503083
+            "amplitude": 1.3492211830796508,
+            "meanVelocity": 5.871190277051159,
+            "peakVelocity": -2.2876628584995844
           },
           "outsideGate": {
             "amplitude": true,
@@ -396,22 +396,22 @@
         }
       ],
       "metrics": {
-        "amplitudeMaeMm": 29.41489324900999,
-        "amplitudeMaxAbsMm": 121.51062552225834,
-        "amplitudeBiasMm": -23.89075338488762,
-        "amplitudeRmseMm": 54.808980254721625,
-        "meanVelocityMaeMps": 0.04574963738829463,
-        "meanVelocityMaxAbsMps": 0.10086500556626721,
-        "meanVelocityBiasMps": 0.003253839895882438,
-        "meanVelocityRmseMps": 0.05709221945173077,
-        "peakVelocityMaeMps": 0.21387694347271044,
-        "peakVelocityMaxAbsMps": 0.6165643457018215,
-        "peakVelocityBiasMps": -0.20973066550099467,
-        "peakVelocityRmseMps": 0.32921299106494206,
+        "amplitudeMaeMm": 31.951309968350117,
+        "amplitudeMaxAbsMm": 121.3783714244726,
+        "amplitudeBiasMm": -26.394440335912517,
+        "amplitudeRmseMm": 55.21671542248326,
+        "meanVelocityMaeMps": 0.045110264050776026,
+        "meanVelocityMaxAbsMps": 0.10076699505734599,
+        "meanVelocityBiasMps": 0.0005776708554925847,
+        "meanVelocityRmseMps": 0.05680591014797022,
+        "peakVelocityMaeMps": 0.2154841038546047,
+        "peakVelocityMaxAbsMps": 0.6163366674046904,
+        "peakVelocityBiasMps": -0.2116264298720402,
+        "peakVelocityRmseMps": 0.3312220108366235,
         "missedReps": 0,
         "extraReps": 0,
         "pairingMismatches": 0,
-        "amplitudeCv": 0.07649998073322009
+        "amplitudeCv": 0.07596127910847479
       },
       "pairing": {
         "available": true,
@@ -421,52 +421,52 @@
         "checks": [
           {
             "rep": 1,
-            "appStartS": 24.007471203804016,
-            "appEndS": 26.699068069458008,
+            "appStartS": 23.97676658630371,
+            "appEndS": 26.656839966773987,
             "truthBottomS": 24.83,
             "truthTopS": 25.49,
-            "startMarginS": 0.8225287961959822,
-            "endMarginS": 1.2090680694580094,
+            "startMarginS": 0.8532334136962874,
+            "endMarginS": 1.1668399667739884,
             "consistent": true
           },
           {
             "rep": 2,
-            "appStartS": 28.23828661441803,
-            "appEndS": 29.968411087989807,
+            "appStartS": 28.19691562652588,
+            "appEndS": 29.92709970474243,
             "truthBottomS": 29.05,
             "truthTopS": 29.75,
-            "startMarginS": 0.8117133855819709,
-            "endMarginS": 0.21841108798980713,
+            "startMarginS": 0.8530843734741218,
+            "endMarginS": 0.17709970474243164,
             "consistent": true
           },
           {
             "rep": 3,
-            "appStartS": 32.72834062576294,
-            "appEndS": 34.53856015205383,
+            "appStartS": 32.687214732170105,
+            "appEndS": 34.497254729270935,
             "truthBottomS": 33.53,
             "truthTopS": 34.22,
-            "startMarginS": 0.8016593742370617,
-            "endMarginS": 0.31856015205383414,
+            "startMarginS": 0.8427852678298962,
+            "endMarginS": 0.2772547292709362,
             "consistent": true
           },
           {
             "rep": 4,
-            "appStartS": 36.84869599342346,
-            "appEndS": 38.778305411338806,
+            "appStartS": 36.807323813438416,
+            "appEndS": 38.57737755775452,
             "truthBottomS": 37.71,
             "truthTopS": 38.38,
-            "startMarginS": 0.8613040065765389,
-            "endMarginS": 0.3983054113388036,
+            "startMarginS": 0.9026761865615853,
+            "endMarginS": 0.19737755775451404,
             "consistent": true
           },
           {
             "rep": 5,
-            "appStartS": 41.39777445793152,
-            "appEndS": 43.217673897743225,
+            "appStartS": 41.35746145248413,
+            "appEndS": 43.17750835418701,
             "truthBottomS": 42.22,
             "truthTopS": 42.92,
-            "startMarginS": 0.8222255420684803,
-            "endMarginS": 0.2976738977432234,
+            "startMarginS": 0.862538547515868,
+            "endMarginS": 0.25750835418701,
             "consistent": true
           }
         ]
@@ -481,7 +481,7 @@
         ],
         "sameAmplitude": true,
         "truthCv": 0.020217814816261406,
-        "appCv": 0.07649998073322009,
+        "appCv": 0.07596127910847479,
         "target": 0.03,
         "valid": true,
         "reasons": []
@@ -557,7 +557,7 @@
           "unit": "mm",
           "target": 5.0,
           "comparison": "<=",
-          "observed": 29.41489324900999,
+          "observed": 31.951309968350117,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -578,7 +578,7 @@
           "unit": "mm",
           "target": 10.0,
           "comparison": "<=",
-          "observed": 121.51062552225834,
+          "observed": 121.3783714244726,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -599,7 +599,7 @@
           "unit": "m/s",
           "target": 0.02,
           "comparison": "<=",
-          "observed": 0.04574963738829463,
+          "observed": 0.045110264050776026,
           "observedPass": false,
           "reference": {
             "family": "meanVelocity",
@@ -620,7 +620,7 @@
           "unit": "m/s",
           "target": 0.05,
           "comparison": "<=",
-          "observed": 0.21387694347271044,
+          "observed": 0.2154841038546047,
           "observedPass": false,
           "reference": {
             "family": "peakVelocity",
@@ -683,7 +683,7 @@
           "unit": "ratio",
           "target": 0.03,
           "comparison": "<=",
-          "observed": 0.07649998073322009,
+          "observed": 0.07596127910847479,
           "observedPass": false,
           "reference": null,
           "referenceAdequate": null,
@@ -751,13 +751,13 @@
         {
           "rep": 1,
           "app": {
-            "distanceM": 0.7730566523621016,
-            "meanVelocityMps": 1.182997907895033,
-            "peakVelocityMps": 1.7481859004260019,
-            "durationS": 2.6915968525701004,
+            "distanceM": 0.7651556251757377,
+            "meanVelocityMps": 1.1771391032334493,
+            "peakVelocityMps": 1.7375003836395464,
+            "durationS": 2.68007339523081,
             "waveformSamples": 269,
-            "startS": 24.007471203804016,
-            "endS": 26.699068069458008
+            "startS": 23.97676658630371,
+            "endS": 26.656839966773987
           },
           "truth": {
             "distanceM": 0.757,
@@ -767,17 +767,17 @@
             "topS": 25.49
           },
           "errors": {
-            "amplitudeMm": 16.05665236210163,
-            "meanVelocityMps": 0.0369979078950331,
-            "peakVelocityMps": -0.12281409957399814
+            "amplitudeMm": 8.155625175737647,
+            "meanVelocityMps": 0.031139103233449372,
+            "peakVelocityMps": -0.1334996163604536
           },
           "errorsPct": {
-            "amplitude": 2.1210901403040463,
-            "meanVelocity": 3.2284387342960823,
-            "peakVelocity": -6.564088699839559
+            "amplitude": 1.0773613177988965,
+            "meanVelocity": 2.7171992350304865,
+            "peakVelocity": -7.1352013020017955
           },
           "outsideGate": {
-            "amplitude": true,
+            "amplitude": false,
             "meanVelocity": true,
             "peakVelocity": true
           }
@@ -785,13 +785,13 @@
         {
           "rep": 2,
           "app": {
-            "distanceM": 0.728187741853754,
-            "meanVelocityMps": 1.0868226134584136,
-            "peakVelocityMps": 1.500686797185813,
-            "durationS": 1.720125654189566,
+            "distanceM": 0.7283423049954705,
+            "meanVelocityMps": 1.0869630402466721,
+            "peakVelocityMps": 1.5008937110796972,
+            "durationS": 1.7201831450339213,
             "waveformSamples": 173,
-            "startS": 28.23828661441803,
-            "endS": 29.958412289619446
+            "startS": 28.19691562652588,
+            "endS": 29.91709876060486
           },
           "truth": {
             "distanceM": 0.782,
@@ -801,14 +801,14 @@
             "topS": 29.75
           },
           "errors": {
-            "amplitudeMm": -53.812258146246016,
-            "meanVelocityMps": -0.030177386541586415,
-            "peakVelocityMps": -0.31031320281418684
+            "amplitudeMm": -53.65769500452955,
+            "meanVelocityMps": -0.030036959753327874,
+            "peakVelocityMps": -0.3101062889203028
           },
           "errorsPct": {
-            "amplitude": -6.88136293430256,
-            "meanVelocity": -2.7016460646003955,
-            "peakVelocity": -17.134909045510042
+            "amplitude": -6.861597826666182,
+            "meanVelocity": -2.6890742840938118,
+            "peakVelocity": -17.123483651038253
           },
           "outsideGate": {
             "amplitude": true,
@@ -819,13 +819,13 @@
         {
           "rep": 3,
           "app": {
-            "distanceM": 0.8364251546352306,
-            "meanVelocityMps": 1.212245578970351,
-            "peakVelocityMps": 2.1385713149009677,
-            "durationS": 1.8202194283194686,
+            "distanceM": 0.8363664294052291,
+            "meanVelocityMps": 1.2120935066618421,
+            "peakVelocityMps": 2.1387960216717627,
+            "durationS": 1.8200403285704496,
             "waveformSamples": 183,
-            "startS": 32.72834062576294,
-            "endS": 34.54856014251709
+            "startS": 32.687214732170105,
+            "endS": 34.50725495815277
           },
           "truth": {
             "distanceM": 0.785,
@@ -835,14 +835,14 @@
             "topS": 34.22
           },
           "errors": {
-            "amplitudeMm": 51.42515463523056,
-            "meanVelocityMps": 0.07424557897035111,
-            "peakVelocityMps": 0.21857131490096782
+            "amplitudeMm": 51.36642940522906,
+            "meanVelocityMps": 0.07409350666184222,
+            "peakVelocityMps": 0.21879602167176282
           },
           "errorsPct": {
-            "amplitude": 6.550975112768224,
-            "meanVelocity": 6.524216078238235,
-            "peakVelocity": 11.383922651092075
+            "amplitude": 6.543494191748925,
+            "meanVelocity": 6.510852957982621,
+            "peakVelocity": 11.395626128737648
           },
           "outsideGate": {
             "amplitude": true,
@@ -853,13 +853,13 @@
         {
           "rep": 4,
           "app": {
-            "distanceM": 0.8340200994717216,
-            "meanVelocityMps": 1.2449377797399572,
-            "peakVelocityMps": 2.0527868806209146,
-            "durationS": 1.759758417678782,
+            "distanceM": 0.8340377303420643,
+            "meanVelocityMps": 1.2447942658935998,
+            "peakVelocityMps": 2.051633320938095,
+            "durationS": 1.7600534303617508,
             "waveformSamples": 177,
-            "startS": 36.84869599342346,
-            "endS": 38.6084543466568
+            "startS": 36.807323813438416,
+            "endS": 38.56737720966339
           },
           "truth": {
             "distanceM": 0.801,
@@ -869,14 +869,14 @@
             "topS": 38.38
           },
           "errors": {
-            "amplitudeMm": 33.02009947172158,
-            "meanVelocityMps": 0.04993777973995717,
-            "peakVelocityMps": 0.17278688062091474
+            "amplitudeMm": 33.03773034206425,
+            "meanVelocityMps": 0.0497942658935997,
+            "peakVelocityMps": 0.17163332093809514
           },
           "errorsPct": {
-            "amplitude": 4.122359484609436,
-            "meanVelocity": 4.178893702088465,
-            "peakVelocity": 9.190791522389082
+            "amplitude": 4.124560592018009,
+            "meanVelocity": 4.1668841751966275,
+            "peakVelocity": 9.129431964792294
           },
           "outsideGate": {
             "amplitude": true,
@@ -887,13 +887,13 @@
         {
           "rep": 5,
           "app": {
-            "distanceM": 0.8184860878366947,
-            "meanVelocityMps": 1.2036049898532573,
-            "peakVelocityMps": 1.9807372881460357,
-            "durationS": 1.8298992300285803,
+            "distanceM": 0.8184882686796431,
+            "meanVelocityMps": 1.2036312024462488,
+            "peakVelocityMps": 1.980302139919086,
+            "durationS": 1.8300470869609384,
             "waveformSamples": 184,
-            "startS": 41.39777445793152,
-            "endS": 43.22767376899719
+            "startS": 41.35746145248413,
+            "endS": 43.18750858306885
           },
           "truth": {
             "distanceM": 0.779,
@@ -903,14 +903,14 @@
             "topS": 42.92
           },
           "errors": {
-            "amplitudeMm": 39.486087836694715,
-            "meanVelocityMps": 0.09060498985325727,
-            "peakVelocityMps": 0.09773728814603566
+            "amplitudeMm": 39.488268679643056,
+            "meanVelocityMps": 0.09063120244624878,
+            "peakVelocityMps": 0.0973021399190861
           },
           "errorsPct": {
-            "amplitude": 5.068817437316395,
-            "meanVelocity": 8.140610049708648,
-            "peakVelocity": 5.190509195222287
+            "amplitude": 5.069097391481779,
+            "meanVelocity": 8.142965179357482,
+            "peakVelocity": 5.167399889489436
           },
           "outsideGate": {
             "amplitude": true,
@@ -920,22 +920,22 @@
         }
       ],
       "metrics": {
-        "amplitudeMaeMm": 38.7600504903989,
-        "amplitudeMaxAbsMm": 53.812258146246016,
-        "amplitudeBiasMm": 17.235147231900495,
-        "amplitudeRmseMm": 41.10377073433175,
-        "meanVelocityMaeMps": 0.05639272860003701,
-        "meanVelocityMaxAbsMps": 0.09060498985325727,
-        "meanVelocityBiasMps": 0.044321773983402445,
-        "meanVelocityRmseMps": 0.06081935855531139,
-        "peakVelocityMaeMps": 0.18444455721122063,
-        "peakVelocityMaxAbsMps": 0.31031320281418684,
-        "peakVelocityBiasMps": 0.01119363625594665,
-        "peakVelocityRmseMps": 0.19927814240470834,
+        "amplitudeMaeMm": 37.14114972144071,
+        "amplitudeMaxAbsMm": 53.65769500452955,
+        "amplitudeBiasMm": 15.678071719628893,
+        "amplitudeRmseMm": 40.58321701028457,
+        "meanVelocityMaeMps": 0.05513900759769359,
+        "meanVelocityMaxAbsMps": 0.09063120244624878,
+        "meanVelocityBiasMps": 0.04312422369636244,
+        "meanVelocityRmseMps": 0.06009191992870647,
+        "peakVelocityMaeMps": 0.1862674775619401,
+        "peakVelocityMaxAbsMps": 0.3101062889203028,
+        "peakVelocityBiasMps": 0.008825115449637533,
+        "peakVelocityRmseMps": 0.20039234535519249,
         "missedReps": 0,
         "extraReps": 0,
         "pairingMismatches": 0,
-        "amplitudeCv": 0.05840449464483882
+        "amplitudeCv": 0.05991719367001851
       },
       "pairing": {
         "available": true,
@@ -945,52 +945,52 @@
         "checks": [
           {
             "rep": 1,
-            "appStartS": 24.007471203804016,
-            "appEndS": 26.699068069458008,
+            "appStartS": 23.97676658630371,
+            "appEndS": 26.656839966773987,
             "truthBottomS": 24.83,
             "truthTopS": 25.49,
-            "startMarginS": 0.8225287961959822,
-            "endMarginS": 1.2090680694580094,
+            "startMarginS": 0.8532334136962874,
+            "endMarginS": 1.1668399667739884,
             "consistent": true
           },
           {
             "rep": 2,
-            "appStartS": 28.23828661441803,
-            "appEndS": 29.958412289619446,
+            "appStartS": 28.19691562652588,
+            "appEndS": 29.91709876060486,
             "truthBottomS": 29.05,
             "truthTopS": 29.75,
-            "startMarginS": 0.8117133855819709,
-            "endMarginS": 0.2084122896194458,
+            "startMarginS": 0.8530843734741218,
+            "endMarginS": 0.1670987606048584,
             "consistent": true
           },
           {
             "rep": 3,
-            "appStartS": 32.72834062576294,
-            "appEndS": 34.54856014251709,
+            "appStartS": 32.687214732170105,
+            "appEndS": 34.50725495815277,
             "truthBottomS": 33.53,
             "truthTopS": 34.22,
-            "startMarginS": 0.8016593742370617,
-            "endMarginS": 0.328560142517091,
+            "startMarginS": 0.8427852678298962,
+            "endMarginS": 0.28725495815277213,
             "consistent": true
           },
           {
             "rep": 4,
-            "appStartS": 36.84869599342346,
-            "appEndS": 38.6084543466568,
+            "appStartS": 36.807323813438416,
+            "appEndS": 38.56737720966339,
             "truthBottomS": 37.71,
             "truthTopS": 38.38,
-            "startMarginS": 0.8613040065765389,
-            "endMarginS": 0.22845434665679676,
+            "startMarginS": 0.9026761865615853,
+            "endMarginS": 0.18737720966338856,
             "consistent": true
           },
           {
             "rep": 5,
-            "appStartS": 41.39777445793152,
-            "appEndS": 43.22767376899719,
+            "appStartS": 41.35746145248413,
+            "appEndS": 43.18750858306885,
             "truthBottomS": 42.22,
             "truthTopS": 42.92,
-            "startMarginS": 0.8222255420684803,
-            "endMarginS": 0.3076737689971907,
+            "startMarginS": 0.862538547515868,
+            "endMarginS": 0.26750858306884595,
             "consistent": true
           }
         ]
@@ -1005,7 +1005,7 @@
         ],
         "sameAmplitude": true,
         "truthCv": 0.020217814816261406,
-        "appCv": 0.05840449464483882,
+        "appCv": 0.05991719367001851,
         "target": 0.03,
         "valid": true,
         "reasons": []
@@ -1081,7 +1081,7 @@
           "unit": "mm",
           "target": 5.0,
           "comparison": "<=",
-          "observed": 38.7600504903989,
+          "observed": 37.14114972144071,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -1102,7 +1102,7 @@
           "unit": "mm",
           "target": 10.0,
           "comparison": "<=",
-          "observed": 53.812258146246016,
+          "observed": 53.65769500452955,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -1123,7 +1123,7 @@
           "unit": "m/s",
           "target": 0.02,
           "comparison": "<=",
-          "observed": 0.05639272860003701,
+          "observed": 0.05513900759769359,
           "observedPass": false,
           "reference": {
             "family": "meanVelocity",
@@ -1144,7 +1144,7 @@
           "unit": "m/s",
           "target": 0.05,
           "comparison": "<=",
-          "observed": 0.18444455721122063,
+          "observed": 0.1862674775619401,
           "observedPass": false,
           "reference": {
             "family": "peakVelocity",
@@ -1207,7 +1207,7 @@
           "unit": "ratio",
           "target": 0.03,
           "comparison": "<=",
-          "observed": 0.05840449464483882,
+          "observed": 0.05991719367001851,
           "observedPass": false,
           "reference": null,
           "referenceAdequate": null,
@@ -1275,13 +1275,13 @@
         {
           "rep": 1,
           "app": {
-            "distanceM": 0.7644047676469184,
-            "meanVelocityMps": 1.1697580483244092,
-            "peakVelocityMps": 1.665714439785774,
-            "durationS": 2.6915968525701004,
+            "distanceM": 0.7566871365550781,
+            "meanVelocityMps": 1.164110918152308,
+            "peakVelocityMps": 1.6555347662198379,
+            "durationS": 2.68007339523081,
             "waveformSamples": 269,
-            "startS": 24.007471203804016,
-            "endS": 26.699068069458008
+            "startS": 23.97676658630371,
+            "endS": 26.656839966773987
           },
           "truth": {
             "distanceM": 0.757,
@@ -1291,31 +1291,31 @@
             "topS": 25.49
           },
           "errors": {
-            "amplitudeMm": 7.404767646918442,
-            "meanVelocityMps": 0.02375804832440931,
-            "peakVelocityMps": -0.20528556021422606
+            "amplitudeMm": -0.3128634449218737,
+            "meanVelocityMps": 0.01811091815230803,
+            "peakVelocityMps": -0.21546523378016214
           },
           "errorsPct": {
-            "amplitude": 0.9781727406761482,
-            "meanVelocity": 2.073128126039207,
-            "peakVelocity": -10.971970080931378
+            "amplitude": -0.0413293850623347,
+            "meanVelocity": 1.580359350114139,
+            "peakVelocity": -11.516046701237954
           },
           "outsideGate": {
             "amplitude": false,
-            "meanVelocity": true,
+            "meanVelocity": false,
             "peakVelocity": true
           }
         },
         {
           "rep": 2,
           "app": {
-            "distanceM": 0.7069481114114906,
-            "meanVelocityMps": 1.071119814774061,
-            "peakVelocityMps": 1.4080173551903654,
-            "durationS": 1.720125654189566,
+            "distanceM": 0.7070962907710616,
+            "meanVelocityMps": 1.071244434735483,
+            "peakVelocityMps": 1.4082341454194742,
+            "durationS": 1.7201831450339213,
             "waveformSamples": 173,
-            "startS": 28.23828661441803,
-            "endS": 29.958412289619446
+            "startS": 28.19691562652588,
+            "endS": 29.91709876060486
           },
           "truth": {
             "distanceM": 0.782,
@@ -1325,14 +1325,14 @@
             "topS": 29.75
           },
           "errors": {
-            "amplitudeMm": -75.05188858850941,
-            "meanVelocityMps": -0.04588018522593895,
-            "peakVelocityMps": -0.4029826448096345
+            "amplitudeMm": -74.90370922893841,
+            "meanVelocityMps": -0.04575556526451696,
+            "peakVelocityMps": -0.4027658545805257
           },
           "errorsPct": {
-            "amplitude": -9.597428208249285,
-            "meanVelocity": -4.107447200173586,
-            "peakVelocity": -22.25194063001847
+            "amplitude": -9.578479441040717,
+            "meanVelocity": -4.096290533976451,
+            "peakVelocity": -22.239969882966633
           },
           "outsideGate": {
             "amplitude": true,
@@ -1343,13 +1343,13 @@
         {
           "rep": 3,
           "app": {
-            "distanceM": 0.8221745158438083,
-            "meanVelocityMps": 1.2091164344966179,
-            "peakVelocityMps": 2.0749378101311247,
-            "durationS": 1.8202194283194686,
+            "distanceM": 0.8221322884857356,
+            "meanVelocityMps": 1.2089863966878482,
+            "peakVelocityMps": 2.075217698804579,
+            "durationS": 1.8200403285704496,
             "waveformSamples": 183,
-            "startS": 32.72834062576294,
-            "endS": 34.54856014251709
+            "startS": 32.687214732170105,
+            "endS": 34.50725495815277
           },
           "truth": {
             "distanceM": 0.785,
@@ -1359,14 +1359,14 @@
             "topS": 34.22
           },
           "errors": {
-            "amplitudeMm": 37.174515843808265,
-            "meanVelocityMps": 0.07111643449661798,
-            "peakVelocityMps": 0.15493781013112473
+            "amplitudeMm": 37.13228848573558,
+            "meanVelocityMps": 0.07098639668784834,
+            "peakVelocityMps": 0.15521769880457903
           },
           "errorsPct": {
-            "amplitude": 4.735607113860926,
-            "meanVelocity": 6.249247319562213,
-            "peakVelocity": 8.06967761099608
+            "amplitude": 4.730227832577781,
+            "meanVelocity": 6.2378204470868495,
+            "peakVelocity": 8.084255146071825
           },
           "outsideGate": {
             "amplitude": true,
@@ -1377,13 +1377,13 @@
         {
           "rep": 4,
           "app": {
-            "distanceM": 0.8221430137784931,
-            "meanVelocityMps": 1.2272089112125981,
-            "peakVelocityMps": 2.0024823755266508,
-            "durationS": 1.7697583691918268,
+            "distanceM": 0.822169212672832,
+            "meanVelocityMps": 1.2270806035473436,
+            "peakVelocityMps": 2.001368952558587,
+            "durationS": 1.7700537128386955,
             "waveformSamples": 178,
-            "startS": 36.84869599342346,
-            "endS": 38.618454337120056
+            "startS": 36.807323813438416,
+            "endS": 38.57737755775452
           },
           "truth": {
             "distanceM": 0.801,
@@ -1393,14 +1393,14 @@
             "topS": 38.38
           },
           "errors": {
-            "amplitudeMm": 21.143013778493035,
-            "meanVelocityMps": 0.03220891121259806,
-            "peakVelocityMps": 0.12248237552665087
+            "amplitudeMm": 21.169212672832003,
+            "meanVelocityMps": 0.032080603547343545,
+            "peakVelocityMps": 0.12136895255858704
           },
           "errorsPct": {
-            "amplitude": 2.6395772507481943,
-            "meanVelocity": 2.695306377623268,
-            "peakVelocity": 6.515019974821855
+            "amplitude": 2.642848024073908,
+            "meanVelocity": 2.6845693345057358,
+            "peakVelocity": 6.455795348861012
           },
           "outsideGate": {
             "amplitude": true,
@@ -1411,13 +1411,13 @@
         {
           "rep": 5,
           "app": {
-            "distanceM": 0.8098870001275066,
-            "meanVelocityMps": 1.190959808672084,
-            "peakVelocityMps": 1.9394077662369764,
-            "durationS": 1.819899355163237,
+            "distanceM": 0.8098768948515138,
+            "meanVelocityMps": 1.1909677121653366,
+            "peakVelocityMps": 1.9388604872371549,
+            "durationS": 1.8200468703376629,
             "waveformSamples": 183,
-            "startS": 41.39777445793152,
-            "endS": 43.217673897743225
+            "startS": 41.35746145248413,
+            "endS": 43.17750835418701
           },
           "truth": {
             "distanceM": 0.779,
@@ -1427,14 +1427,14 @@
             "topS": 42.92
           },
           "errors": {
-            "amplitudeMm": 30.88700012750656,
-            "meanVelocityMps": 0.07795980867208407,
-            "peakVelocityMps": 0.05640776623697641
+            "amplitudeMm": 30.876894851513793,
+            "meanVelocityMps": 0.0779677121653366,
+            "peakVelocityMps": 0.055860487237154866
           },
           "errorsPct": {
-            "amplitude": 3.964955086971317,
-            "meanVelocity": 7.004475172693987,
-            "peakVelocity": 2.9956328325531816
+            "amplitude": 3.9636578756757115,
+            "meanVelocity": 7.005185279904456,
+            "peakVelocity": 2.96656862650849
           },
           "outsideGate": {
             "amplitude": true,
@@ -1444,22 +1444,22 @@
         }
       ],
       "metrics": {
-        "amplitudeMaeMm": 34.33223719704714,
-        "amplitudeMaxAbsMm": 75.05188858850941,
-        "amplitudeBiasMm": 4.311481761643378,
-        "amplitudeRmseMm": 41.15967687274177,
-        "meanVelocityMaeMps": 0.050184677586329676,
-        "meanVelocityMaxAbsMps": 0.07795980867208407,
-        "meanVelocityBiasMps": 0.03183260349595409,
-        "meanVelocityRmseMps": 0.05448326209351303,
-        "peakVelocityMaeMps": 0.18841923138372252,
-        "peakVelocityMaxAbsMps": 0.4029826448096345,
-        "peakVelocityBiasMps": -0.054888050625821715,
-        "peakVelocityRmseMps": 0.22213809518628813,
+        "amplitudeMaeMm": 32.87899373678833,
+        "amplitudeMaxAbsMm": 74.90370922893841,
+        "amplitudeBiasMm": 2.792364667244218,
+        "amplitudeRmseMm": 40.965811572176726,
+        "meanVelocityMaeMps": 0.0489802391634707,
+        "meanVelocityMaxAbsMps": 0.0779677121653366,
+        "meanVelocityBiasMps": 0.030678013057663912,
+        "meanVelocityRmseMps": 0.053979208752960146,
+        "peakVelocityMaeMps": 0.19013564539220176,
+        "peakVelocityMaxAbsMps": 0.4027658545805257,
+        "peakVelocityBiasMps": -0.057156789952073385,
+        "peakVelocityRmseMps": 0.2238700298323342,
         "missedReps": 0,
         "extraReps": 0,
         "pairingMismatches": 0,
-        "amplitudeCv": 0.06335674638032965
+        "amplitudeCv": 0.06456958683191634
       },
       "pairing": {
         "available": true,
@@ -1469,52 +1469,52 @@
         "checks": [
           {
             "rep": 1,
-            "appStartS": 24.007471203804016,
-            "appEndS": 26.699068069458008,
+            "appStartS": 23.97676658630371,
+            "appEndS": 26.656839966773987,
             "truthBottomS": 24.83,
             "truthTopS": 25.49,
-            "startMarginS": 0.8225287961959822,
-            "endMarginS": 1.2090680694580094,
+            "startMarginS": 0.8532334136962874,
+            "endMarginS": 1.1668399667739884,
             "consistent": true
           },
           {
             "rep": 2,
-            "appStartS": 28.23828661441803,
-            "appEndS": 29.958412289619446,
+            "appStartS": 28.19691562652588,
+            "appEndS": 29.91709876060486,
             "truthBottomS": 29.05,
             "truthTopS": 29.75,
-            "startMarginS": 0.8117133855819709,
-            "endMarginS": 0.2084122896194458,
+            "startMarginS": 0.8530843734741218,
+            "endMarginS": 0.1670987606048584,
             "consistent": true
           },
           {
             "rep": 3,
-            "appStartS": 32.72834062576294,
-            "appEndS": 34.54856014251709,
+            "appStartS": 32.687214732170105,
+            "appEndS": 34.50725495815277,
             "truthBottomS": 33.53,
             "truthTopS": 34.22,
-            "startMarginS": 0.8016593742370617,
-            "endMarginS": 0.328560142517091,
+            "startMarginS": 0.8427852678298962,
+            "endMarginS": 0.28725495815277213,
             "consistent": true
           },
           {
             "rep": 4,
-            "appStartS": 36.84869599342346,
-            "appEndS": 38.618454337120056,
+            "appStartS": 36.807323813438416,
+            "appEndS": 38.57737755775452,
             "truthBottomS": 37.71,
             "truthTopS": 38.38,
-            "startMarginS": 0.8613040065765389,
-            "endMarginS": 0.2384543371200536,
+            "startMarginS": 0.9026761865615853,
+            "endMarginS": 0.19737755775451404,
             "consistent": true
           },
           {
             "rep": 5,
-            "appStartS": 41.39777445793152,
-            "appEndS": 43.217673897743225,
+            "appStartS": 41.35746145248413,
+            "appEndS": 43.17750835418701,
             "truthBottomS": 42.22,
             "truthTopS": 42.92,
-            "startMarginS": 0.8222255420684803,
-            "endMarginS": 0.2976738977432234,
+            "startMarginS": 0.862538547515868,
+            "endMarginS": 0.25750835418701,
             "consistent": true
           }
         ]
@@ -1529,7 +1529,7 @@
         ],
         "sameAmplitude": true,
         "truthCv": 0.020217814816261406,
-        "appCv": 0.06335674638032965,
+        "appCv": 0.06456958683191634,
         "target": 0.03,
         "valid": true,
         "reasons": []
@@ -1605,7 +1605,7 @@
           "unit": "mm",
           "target": 5.0,
           "comparison": "<=",
-          "observed": 34.33223719704714,
+          "observed": 32.87899373678833,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -1626,7 +1626,7 @@
           "unit": "mm",
           "target": 10.0,
           "comparison": "<=",
-          "observed": 75.05188858850941,
+          "observed": 74.90370922893841,
           "observedPass": false,
           "reference": {
             "family": "amplitude",
@@ -1647,7 +1647,7 @@
           "unit": "m/s",
           "target": 0.02,
           "comparison": "<=",
-          "observed": 0.050184677586329676,
+          "observed": 0.0489802391634707,
           "observedPass": false,
           "reference": {
             "family": "meanVelocity",
@@ -1668,7 +1668,7 @@
           "unit": "m/s",
           "target": 0.05,
           "comparison": "<=",
-          "observed": 0.18841923138372252,
+          "observed": 0.19013564539220176,
           "observedPass": false,
           "reference": {
             "family": "peakVelocity",
@@ -1731,7 +1731,7 @@
           "unit": "ratio",
           "target": 0.03,
           "comparison": "<=",
-          "observed": 0.06335674638032965,
+          "observed": 0.06456958683191634,
           "observedPass": false,
           "reference": null,
           "referenceAdequate": null,
