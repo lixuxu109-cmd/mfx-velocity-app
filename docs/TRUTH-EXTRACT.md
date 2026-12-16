@@ -27,9 +27,17 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s Tools/tests -v
 ```
 
-打印物料：[`assets/tracking-target.svg`](assets/tracking-target.svg)（A4，50 mm 圆标 + 100 mm 校准条，
-**按 100% 实际尺寸打印**，先用直尺核验 100 mm 条）。1 m 刚性尺按协议用现成尺/两条
-450 mm 片叠放，不建议打印拼接（接缝会破坏比例尺精度）。
+打印物料：
+
+- [`assets/tracking-target.pdf`](assets/tracking-target.pdf) — **直接用这个**。A4、真实尺寸、
+  50 mm 圆标 + 80×80 mm 裁切框 + 100 mm 打印比例校验条；PDF 里所有坐标都是物理单位，
+  用预览/AirPrint 打印不会像网页那样被悄悄缩放。生成脚本
+  [`Tools/make_tracking_target.py`](../Tools/make_tracking_target.py)。
+- [`assets/tracking-target.svg`](assets/tracking-target.svg) — 同样的版式，用于改尺寸/文字。
+
+打印后用直尺核验 100 mm 条（不是 100 mm 就说明打印机缩放了，改成 100%/实际尺寸）。
+**圆标本体不必精确 50 mm**，只有画面里的 1 m 刚性尺必须是真的。1 m 尺按协议用现成尺
+或两条 450 mm 片叠放，不建议打印拼接（接缝破坏比例尺精度）。
 
 产物：
 
