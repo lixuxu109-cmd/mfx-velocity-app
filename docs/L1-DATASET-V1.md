@@ -1121,6 +1121,9 @@ rep,video_distance_m,video_mean_mps,video_peak_mps,video_bottom_frame,video_top_
    `bench/reports/`。
 8. 保存/备份：原始视频 + session JSON/CSV + truth + capture record + manifest +
    报告；SHA-256；失败场也保留并标注；不要覆盖。
+9. **当场自检**：`python3 Tools/capture_check.py --session <json> --truth <csv>
+   --truth-qa <json> --expect-reps 12 [--require-validation]`；有 FAIL 就当场重拍，
+   不要等回到电脑前才发现。
 
 ### 7.3 指标失败时怎么做
 
