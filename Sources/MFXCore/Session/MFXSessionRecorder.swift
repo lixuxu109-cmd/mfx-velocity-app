@@ -90,15 +90,15 @@ public final class MFXSessionRecorder: ObservableObject {
     /// driven at its true sample rate instead of as fast as the CPU allows.
     public var clock: () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
 
-    public init(bleClient: MFXBLEClient) {
+    public init(bleClient: MFXBLEClient, calibrationDefaults: UserDefaults = .standard) {
         self.bleClient = bleClient
         self.engine = MFXMotionEngine()
-        self.calibration = MFXCalibrationStore.load(device: nil, defaults: .standard)
-        self.gyroCalibration = MFXGyroCalibrationStore.load(device: nil, defaults: .standard)
+        self.calibrationDefaults = calibrationDefaults
+        self.calibration = MFXCalibrationStore.load(device: nil, defaults: calibrationDefaults)
+        self.gyroCalibration = MFXGyroCalibrationStore.load(device: nil, defaults: calibrationDefaults)
         engine.scale = calibration.scale
         if let gyroCalibration {
-            engine.gyroscopeScale = gyroCalibration.scale
-            engine.gyroscopeEnabled = true
+            apply(gyroCalibration)
         }
         engine.onRep = { [weak self] record in self?.handleRep(record) }
         engine.onDiscard = { [weak self] reason in
@@ -327,11 +327,19 @@ public final class MFXSessionRecorder: ObservableObject {
         engine.scale = calibration.scale
         gyroCalibration = MFXGyroCalibrationStore.load(device: device, defaults: calibrationDefaults)
         if let gyroCalibration {
-            engine.gyroscopeScale = gyroCalibration.scale
-            engine.gyroscopeEnabled = true
+            apply(gyroCalibration)
         } else {
             engine.gyroscopeEnabled = false
+            engine.gyroscopeAxisSigns = [1, 1, 1]
         }
+    }
+
+    /// Apply a stored/imported calibration to the engine: scale, the per-axis
+    /// signs the offline fit resolved, and the attitude propagation toggle.
+    private func apply(_ calibration: MFXGyroCalibrationResult) {
+        engine.gyroscopeScale = calibration.scale
+        engine.gyroscopeAxisSigns = calibration.axisSigns ?? [1, 1, 1]
+        engine.gyroscopeEnabled = true
     }
 
     // MARK: - Gyroscope calibration
@@ -349,11 +357,20 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Finish the capture, apply it and persist it per device when valid.
     @discardableResult
     public func finishGyroscopeCalibration() -> MFXGyroCalibrationResult? {
-        guard let result = gyroCalibrator.finish(at: clock()) else { return nil }
+        guard let fitted = gyroCalibrator.finish(at: clock()) else { return nil }
+        let result = MFXGyroCalibrationResult(
+            scale: fitted.scale,
+            residualDegrees: fitted.residualDegrees,
+            angleDegrees: fitted.angleDegrees,
+            calibratedAt: fitted.calibratedAt,
+            sampleCount: fitted.sampleCount,
+            axisSigns: fitted.axisSigns,
+            biasLSB: fitted.biasLSB,
+            source: fitted.source ?? "app-5s"
+        )
         if result.isValid {
             gyroCalibration = result
-            engine.gyroscopeScale = result.scale
-            engine.gyroscopeEnabled = true
+            apply(result)
             MFXGyroCalibrationStore.save(
                 result,
                 device: bleClient.lastConnectedDeviceName,

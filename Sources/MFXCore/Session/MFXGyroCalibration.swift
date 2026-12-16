@@ -12,19 +12,34 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
     public let angleDegrees: Double
     public let calibratedAt: Date
     public let sampleCount: Int
+    /// Per-axis sign applied to the raw EA04 readings. Optional so that a
+    /// calibration saved before this field existed still decodes (missing key
+    /// → nil → the engine keeps its default `[+1, +1, +1]`).
+    public let axisSigns: [Double]?
+    /// Resting gyroscope offset in raw LSB, if the fit produced one.
+    public let biasLSB: [Double]?
+    /// `app-5s` for the guided in-app tilt, `offline-fit` for a
+    /// `Tools/gyro_calibrate.py` fit imported through Documents.
+    public let source: String?
 
     public init(
         scale: Double,
         residualDegrees: Double,
         angleDegrees: Double,
         calibratedAt: Date = Date(),
-        sampleCount: Int = 0
+        sampleCount: Int = 0,
+        axisSigns: [Double]? = nil,
+        biasLSB: [Double]? = nil,
+        source: String? = nil
     ) {
         self.scale = scale
         self.residualDegrees = residualDegrees
         self.angleDegrees = angleDegrees
         self.calibratedAt = calibratedAt
         self.sampleCount = sampleCount
+        self.axisSigns = axisSigns
+        self.biasLSB = biasLSB
+        self.source = source
     }
 
     /// A usable calibration must have moved enough and left a small residual.
@@ -32,6 +47,7 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
         scale >= 0.001 && scale <= 0.2
             && angleDegrees >= 5 && angleDegrees <= 60
             && residualDegrees <= 2
+            && (axisSigns == nil || axisSigns?.count == 3)
     }
 }
 
@@ -183,6 +199,22 @@ public final class MFXGyroCalibrator {
 /// Persists one gyroscope calibration per device name.
 public enum MFXGyroCalibrationStore {
     static let keyPrefix = "com.mfx.gyrocalibration."
+    /// Drop-in file name in the app's Documents folder. `Tools/gyro_calibrate.py
+    /// --json-out` writes exactly this envelope; the operator copies it into
+    /// the app through Files/AirDrop and the next launch imports it.
+    public static let importFileName = "gyro_calibration.json"
+
+    /// Envelope written by the offline fit: which unit the calibration belongs
+    /// to, plus the result itself.
+    public struct ImportEnvelope: Codable, Sendable {
+        public let device: String?
+        public let result: MFXGyroCalibrationResult
+
+        public init(device: String?, result: MFXGyroCalibrationResult) {
+            self.device = device
+            self.result = result
+        }
+    }
 
     public static func key(for device: String?) -> String {
         let name = (device?.isEmpty == false ? device! : "default")
@@ -207,5 +239,49 @@ public enum MFXGyroCalibrationStore {
 
     public static func reset(device: String?, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(for: device))
+    }
+
+    /// Import `Documents/gyro_calibration.json` if it is there.
+    ///
+    /// The file is validated exactly like an in-app calibration (scale range,
+    /// tilt size, residual ≤ 2°) and then renamed to
+    /// `gyro_calibration.imported.json`, so a broken file is not re-read on
+    /// every launch and a good one cannot silently re-apply after a reset.
+    /// Returns the device name it was stored for, or nil when there was
+    /// nothing to import.
+    @discardableResult
+    public static func importFromDocuments(
+        in directory: URL = MFXSessionArchive.appDocumentsDirectory,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        let fileURL = directory.appendingPathComponent(importFileName)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        let decoder = JSONDecoder()
+        // The in-app store encodes Date with the default strategy (seconds
+        // since 2001); accept an ISO-8601 string too so a hand-edited file
+        // still imports.
+        var envelope = try? decoder.decode(ImportEnvelope.self, from: data)
+        if envelope == nil {
+            decoder.dateDecodingStrategy = .iso8601
+            envelope = try? decoder.decode(ImportEnvelope.self, from: data)
+        }
+        guard let envelope else {
+            moveImportedFile(fileURL, in: directory)
+            return nil
+        }
+        guard envelope.result.isValid else {
+            moveImportedFile(fileURL, in: directory)
+            return nil
+        }
+        let device = envelope.device?.isEmpty == false ? envelope.device : nil
+        save(envelope.result, device: device, defaults: defaults)
+        moveImportedFile(fileURL, in: directory)
+        return device ?? "default"
+    }
+
+    private static func moveImportedFile(_ fileURL: URL, in directory: URL) {
+        let imported = directory.appendingPathComponent("gyro_calibration.imported.json")
+        try? FileManager.default.removeItem(at: imported)
+        try? FileManager.default.moveItem(at: fileURL, to: imported)
     }
 }

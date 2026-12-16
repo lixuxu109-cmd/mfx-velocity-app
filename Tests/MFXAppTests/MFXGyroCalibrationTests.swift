@@ -113,4 +113,89 @@ final class MFXGyroCalibrationTests: XCTestCase {
         MFXGyroCalibrationStore.reset(device: "MFX-S-1", defaults: defaults)
         XCTAssertNil(MFXGyroCalibrationStore.load(device: "MFX-S-1", defaults: defaults))
     }
+
+    /// The offline fit (Tools/gyro_calibrate.py) is delivered as a JSON file in
+    /// the app's Documents folder. Importing it must store the scale *and* the
+    /// resolved axis signs, and must consume the file so a stale calibration is
+    /// not applied again after a reset.
+    func testImportsOfflineCalibrationEnvelope() throws {
+        let defaults = UserDefaults(suiteName: "mfx.gyro.import.\(UUID().uuidString)")!
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-gyro-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let result = MFXGyroCalibrationResult(
+            scale: 0.0291,
+            residualDegrees: 0.7,
+            angleDegrees: 29.6,
+            sampleCount: 180,
+            axisSigns: [1, -1, 1],
+            biasLSB: [12.5, -3.0, 0.5],
+            source: "offline-fit"
+        )
+        let envelope = MFXGyroCalibrationStore.ImportEnvelope(device: "MFX-S-1", result: result)
+        let data = try JSONEncoder().encode(envelope)
+        let fileURL = directory.appendingPathComponent(MFXGyroCalibrationStore.importFileName)
+        try data.write(to: fileURL)
+
+        let device = MFXGyroCalibrationStore.importFromDocuments(in: directory, defaults: defaults)
+        XCTAssertEqual(device, "MFX-S-1")
+        let loaded = try XCTUnwrap(
+            MFXGyroCalibrationStore.load(device: "MFX-S-1", defaults: defaults),
+            "imported calibration should be loaded for the device"
+        )
+        XCTAssertEqual(loaded.scale, 0.0291, accuracy: 1e-9)
+        XCTAssertEqual(loaded.axisSigns, [1, -1, 1])
+        XCTAssertEqual(loaded.source, "offline-fit")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: fileURL.path),
+            "the imported file must be moved away so it is not applied twice"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent("gyro_calibration.imported.json").path
+            )
+        )
+    }
+
+    func testRejectsAnInvalidImportedCalibration() throws {
+        let defaults = UserDefaults(suiteName: "mfx.gyro.import.bad.\(UUID().uuidString)")!
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-gyro-import-bad-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let result = MFXGyroCalibrationResult(
+            scale: 0.0291,
+            residualDegrees: 5.0,  // above the 2 deg acceptance limit
+            angleDegrees: 29.6,
+            sampleCount: 180
+        )
+        let envelope = MFXGyroCalibrationStore.ImportEnvelope(device: "MFX-S-1", result: result)
+        try JSONEncoder().encode(envelope).write(
+            to: directory.appendingPathComponent(MFXGyroCalibrationStore.importFileName)
+        )
+        XCTAssertNil(MFXGyroCalibrationStore.importFromDocuments(in: directory, defaults: defaults))
+        XCTAssertNil(MFXGyroCalibrationStore.load(device: "MFX-S-1", defaults: defaults))
+    }
+
+    /// A stored calibration with axis signs must reach the engine: the offline
+    /// fit can resolve a chip axis convention that is not [+1, +1, +1].
+    func testRecorderAppliesImportedAxisSigns() throws {
+        let defaults = UserDefaults(suiteName: "mfx.gyro.apply.\(UUID().uuidString)")!
+        let result = MFXGyroCalibrationResult(
+            scale: 0.0291,
+            residualDegrees: 0.5,
+            angleDegrees: 29.0,
+            sampleCount: 120,
+            axisSigns: [-1, 1, -1],
+            source: "offline-fit"
+        )
+        MFXGyroCalibrationStore.save(result, device: nil, defaults: defaults)
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient(), calibrationDefaults: defaults)
+        XCTAssertTrue(recorder.engine.gyroscopeEnabled)
+        XCTAssertEqual(recorder.engine.gyroscopeScale, 0.0291, accuracy: 1e-9)
+        XCTAssertEqual(recorder.engine.gyroscopeAxisSigns, [-1, 1, -1])
+    }
 }

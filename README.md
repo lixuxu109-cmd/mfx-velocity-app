@@ -37,6 +37,7 @@ open MFXApp.xcodeproj
 - 向心段 = 位置曲线最大抬升（谷→峰）：幅度 = 上升段位移，均速 = 上升段位移/时间，峰值 = 上升段最大速度；符号为**向上/向心为正**（旧版符号相反，曾把离心段当向心）
 - 精度修复（2026-12-15，对照标准奥杆慢动作视频）：窗口从动作起点开始（不再等 0.3 g 阈值，基线慢速 1.71 m/s² 也能抓全）；包计数器重建均匀时钟；测量用冻结的重力/偏置快照；去掉高通与动作期 ZUPT；灵敏度修正 1.9%；解析真值误差 ≤2%
 - **精度**：梯形积分；CSV 6 位小数、JSON 全精度、界面 3 位小数；JSON 侧车新增 `raw`（EA03/EA04 原始包 + 到达时间），可离线复跑引擎做视频真值对比
+- **陀螺仪标定**：App 内 5 秒引导倾斜（快速路径）；或用 `Tools/gyro_calibrate.py` 多段受控滚动离线拟合 scale/逐轴符号/零偏，生成 `gyro_calibration.json` 放进 App 的 Documents 后重启自动导入（校验失败不生效）。见 [docs/GYRO-CALIBRATION.md](docs/GYRO-CALIBRATION.md)
 - **行程标定**：用卷尺量一次真实行程，按 `真值/实测` 生成每台设备自己的比例系数（速度与幅度同时生效），并显示标定后残差；见记录页「行程标定」
 - **精度验证（L1 内部验收）**：门限、参考充分性和验收规则见 [docs/L1-ACCEPTANCE.md](docs/L1-ACCEPTANCE.md)；当前基线见 [docs/L1-BASELINE.md](docs/L1-BASELINE.md)。只有 `validation` 数据且参考不确定度 ≤ 目标/3 才能判定通过/不通过；开发集只用于定位问题。**不要把这套指标当成 100× 精度承诺。**
 - **L1 基准台**：`bench/accuracy_bench.py` 从 session JSON 的原始包重放真实 Swift 引擎，对比视频真值并输出逐组/汇总误差、漏抓多抓、重复性 CV 和参考充分性；`MFXReplay --json` 提供机器可读回放。当前 2026-12-15b 基线是参考等级 C 的开发集，不能用于验收；拍摄标准见 [docs/L1-DATASET-V1.md](docs/L1-DATASET-V1.md)
