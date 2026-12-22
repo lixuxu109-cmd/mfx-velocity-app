@@ -51,6 +51,40 @@ public enum MFXSessionArchive {
         }
     }
 
+    // MARK: - History
+
+    /// One session as it exists on disk. The record page lists these instead
+    /// of the in-memory `reps`, so the history survives a relaunch and a
+    /// capture that never produced a rep still shows up (as a capture row).
+    public struct ArchivedSession: Identifiable, Equatable, Sendable {
+        /// `mfx_yyyyMMdd_HHmmss` — the identity shared by a session's files.
+        public let baseName: String
+        /// Session start, recovered from the file name (local time when saved).
+        public let startedAt: Date
+        public let repCount: Int
+        public let peakVelocity: Double
+        public let totalDistance: Double
+        /// `MFX-S-…` when the JSON sidecar is present.
+        public let deviceName: String?
+        public let csvURL: URL?
+        public let jsonURL: URL?
+        /// Raw-packet sidecar written when the engine did not detect a rep.
+        public let captureURL: URL?
+
+        public var id: String { baseName }
+        public var hasReps: Bool { repCount > 0 }
+        public var isCaptureOnly: Bool { captureURL != nil && csvURL == nil }
+
+        /// Every file that belongs to this session (for sharing/export).
+        public var fileURLs: [URL] {
+            [csvURL, jsonURL, captureURL].compactMap { $0 }
+        }
+    }
+
+    /// Header of the combined export (all sessions in one spreadsheet).
+    public static let historyCSVHeader =
+        "session,kind,rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s"
+
     // MARK: - Paths
 
     public static func directory(in base: URL) -> URL {
@@ -78,7 +112,8 @@ public enum MFXSessionArchive {
         baseName(for: start) + ".json"
     }
 
-    private static func baseName(for start: Date) -> String {
+    /// Session key used by every file of one session (`mfx_yyyyMMdd_HHmmss`).
+    public static func baseName(for start: Date) -> String {
         "mfx_\(fileNameFormatter.string(from: start))"
     }
 
@@ -139,7 +174,18 @@ public enum MFXSessionArchive {
             raw: raw
         ) {
             let jsonURL = directory.appendingPathComponent(jsonFileName(for: startedAt))
-            try? json.write(to: jsonURL, options: .atomic)
+            do {
+                try json.write(to: jsonURL, options: .atomic)
+                // The JSON sidecar now carries the raw packets; the
+                // capture-only file written before the first rep would
+                // otherwise be an orphan (and would count as a second session
+                // in the retention pass).
+                try? FileManager.default.removeItem(
+                    at: directory.appendingPathComponent(captureFileName(for: startedAt))
+                )
+            } catch {
+                // Keep the capture sidecar if the sidecar could not be written.
+            }
         }
 
         prune(in: directory, keeping: retention)
@@ -173,6 +219,12 @@ public enum MFXSessionArchive {
         let savedAt: String
         let reps: [Rep]
         let raw: [RawPacket]
+    }
+
+    /// Decode-only view of a sidecar: skips `raw`, which can be tens of
+    /// thousands of packets. The detail sheet only needs the rep summaries.
+    private struct SessionRepsFile: Decodable {
+        let reps: [SessionFile.Rep]
     }
 
     /// Build the JSON sidecar payload. Internal + separate so the tests can
@@ -227,6 +279,373 @@ public enum MFXSessionArchive {
         ))
     }
 
+    // MARK: - Capture sidecar（没有 rep 也要落盘）
+
+    /// A session that never produced a rep (the engine did not see a complete
+    /// movement) still has to reach disk: otherwise the take is lost and the
+    /// video cannot be aligned with the sensor. This sidecar keeps the raw
+    /// packets of the current capture so the offline engine can replay it.
+    struct CaptureFile: Codable {
+        let schema: Int
+        let kind: String
+        let device: String
+        let startedAt: String
+        let savedAt: String
+        let packetCount: Int
+        let raw: [RawPacket]
+    }
+
+    private struct DeviceHeader: Decodable {
+        let device: String
+    }
+
+    private struct CaptureHeader: Decodable {
+        let packetCount: Int
+        let device: String
+        let startedAt: String
+    }
+
+    /// File name for a capture sidecar: `mfx_<yyyyMMdd_HHmmss>_capture.json`.
+    public static func captureFileName(for start: Date) -> String {
+        baseName(for: start) + "_capture.json"
+    }
+
+    static func captureData(
+        startedAt: Date,
+        deviceName: String?,
+        savedAt: Date = Date(),
+        raw: [RawPacket]
+    ) throws -> Data {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let payload = CaptureFile(
+            schema: jsonSchemaVersion,
+            kind: "capture",
+            device: deviceName ?? "unknown",
+            startedAt: formatter.string(from: startedAt),
+            savedAt: formatter.string(from: savedAt),
+            packetCount: raw.count,
+            raw: raw
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(payload)
+    }
+
+    /// Write (or rewrite) the capture sidecar for a session that has no rep yet.
+    @discardableResult
+    public static func saveCapture(
+        startedAt: Date,
+        in base: URL = appDocumentsDirectory,
+        deviceName: String? = nil,
+        raw: [RawPacket]
+    ) throws -> URL? {
+        guard !raw.isEmpty else { return nil }
+        let directory = directory(in: base)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let url = directory.appendingPathComponent(captureFileName(for: startedAt))
+        let data = try captureData(
+            startedAt: startedAt,
+            deviceName: deviceName,
+            raw: raw
+        )
+        try data.write(to: url, options: .atomic)
+        prune(in: directory, keeping: retentionLimit)
+        return url
+    }
+
+    // MARK: - Reading history
+
+    /// List the sessions stored under `<base>/sessions/`, newest first.
+    ///
+    /// A session can contribute up to three files (CSV, JSON sidecar and the
+    /// capture sidecar). They are grouped by the `mfx_<timestamp>` prefix so
+    /// the record page shows one row per training session. CSV-only sessions
+    /// from older builds are supported; the summary is read from the CSV.
+    public static func archivedSessions(in base: URL = appDocumentsDirectory) -> [ArchivedSession] {
+        let directory = directory(in: base)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var groups: [String: [URL]] = [:]
+        for url in files {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "csv" || ext == "json" else { continue }
+            groups[baseKey(for: url), default: []].append(url)
+        }
+
+        let sessions = groups.compactMap { key, urls -> ArchivedSession? in
+            guard key.hasPrefix("mfx_") else { return nil }
+            let csv = urls.first { $0.pathExtension.lowercased() == "csv" }
+            let capture = urls.first { $0.lastPathComponent.hasSuffix("_capture.json") }
+            let json = urls.first {
+                $0.pathExtension.lowercased() == "json"
+                    && !$0.lastPathComponent.hasSuffix("_capture.json")
+            }
+            let startedAt = date(fromBaseName: key)
+                ?? modificationDate(of: csv ?? json ?? capture)
+                ?? Date.distantPast
+
+            var repCount = 0
+            var peak = 0.0
+            var distance = 0.0
+            if let csv, let rows = csvRows(at: csv) {
+                repCount = rows.count
+                peak = rows.compactMap { $0.count > 2 ? Double($0[2]) : nil }.max() ?? 0
+                distance = rows.reduce(0) { $0 + ($1.count > 4 ? Double($1[4]) ?? 0 : 0) }
+            }
+
+            return ArchivedSession(
+                baseName: key,
+                startedAt: startedAt,
+                repCount: repCount,
+                peakVelocity: peak,
+                totalDistance: distance,
+                deviceName: nil,
+                csvURL: csv,
+                jsonURL: json,
+                captureURL: capture
+            )
+        }
+
+        return sessions.sorted {
+            if $0.startedAt == $1.startedAt { return $0.baseName > $1.baseName }
+            return $0.startedAt > $1.startedAt
+        }
+    }
+
+    /// Rebuild the rep list of an archived session (detail sheet).
+    ///
+    /// The JSON sidecar keeps the waveform and the exact timestamps; a
+    /// CSV-only session (older builds) is reconstructed from its rows.
+    public static func reps(for session: ArchivedSession) -> [RepSummary] {
+        if let jsonURL = session.jsonURL,
+           let data = try? Data(contentsOf: jsonURL),
+           let file = try? JSONDecoder().decode(SessionRepsFile.self, from: data) {
+            return file.reps.map { rep in
+                RepSummary(
+                    index: rep.index,
+                    startTime: isoDate(rep.start) ?? session.startedAt,
+                    endTime: isoDate(rep.end) ?? session.startedAt,
+                    peakVelocity: rep.peakVelocity,
+                    meanVelocity: rep.meanVelocity,
+                    distance: rep.distance,
+                    duration: rep.duration,
+                    waveform: rep.samples.map {
+                        MFXRepSample(id: 0, timeOffset: $0.t, velocity: $0.v, acceleration: $0.a)
+                    },
+                    descentDriveCycles: rep.descentDriveCycles
+                )
+            }
+        }
+
+        guard let csvURL = session.csvURL, let rows = csvRows(at: csvURL) else { return [] }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return rows.compactMap { row in
+            guard row.count >= 6,
+                  let index = Int(row[0]),
+                  let peak = Double(row[2]),
+                  let mean = Double(row[3]),
+                  let distance = Double(row[4]),
+                  let duration = Double(row[5])
+            else { return nil }
+            let start = formatter.date(from: row[1]) ?? session.startedAt
+            return RepSummary(
+                index: index,
+                startTime: start,
+                endTime: start.addingTimeInterval(duration),
+                peakVelocity: peak,
+                meanVelocity: mean,
+                distance: distance,
+                duration: duration
+            )
+        }
+    }
+
+    /// Raw packet count / device of a capture-only session (for its row).
+    public struct CaptureSummary: Equatable, Sendable {
+        public let packetCount: Int
+        public let deviceName: String
+        public let startedAt: Date?
+    }
+
+    public static func captureSummary(for session: ArchivedSession) -> CaptureSummary? {
+        guard let url = session.captureURL,
+              let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(CaptureHeader.self, from: data)
+        else { return nil }
+        return CaptureSummary(
+            packetCount: file.packetCount,
+            deviceName: file.device,
+            startedAt: isoDate(file.startedAt)
+        )
+    }
+
+    /// Device recorded in the JSON sidecar. Reads the payload only when the
+    /// detail sheet is opened (the history list itself stays cheap).
+    public static func deviceName(for session: ArchivedSession) -> String? {
+        let decoder = JSONDecoder()
+        for url in [session.jsonURL, session.captureURL].compactMap({ $0 }) {
+            guard let data = try? Data(contentsOf: url),
+                  let header = try? decoder.decode(DeviceHeader.self, from: data)
+            else { continue }
+            return header.device
+        }
+        return nil
+    }
+
+    // MARK: - Export
+
+    /// All sessions in one spreadsheet: one row per rep, plus a marker row for
+    /// captures that never produced a rep. Oldest first.
+    public static func mergedCSV(for sessions: [ArchivedSession]) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        var lines = [historyCSVHeader]
+
+        for session in sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
+            let sessionStamp = formatter.string(from: session.startedAt)
+            if let csvURL = session.csvURL, let rows = csvRows(at: csvURL) {
+                for row in rows where row.count >= 6 {
+                    // session,kind,rep,timestamp,peak,mean,distance,duration
+                    lines.append(
+                        [sessionStamp, "rep", row[0], row[1], row[2], row[3], row[4], row[5]]
+                            .joined(separator: ",")
+                    )
+                }
+            } else if session.captureURL != nil {
+                lines.append("\(sessionStamp),capture,,,,,,")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Write the combined CSV into `<base>/exports/` and return its URL.
+    @discardableResult
+    public static func exportMergedCSV(
+        sessions: [ArchivedSession],
+        in base: URL = appDocumentsDirectory
+    ) throws -> URL {
+        let folder = exportsDirectory(in: base)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = exportStamp()
+        let url = folder.appendingPathComponent("mfx_export_\(stamp).csv")
+        try Data((mergedCSV(for: sessions) + "\n").utf8).write(to: url, options: .atomic)
+        pruneExports(in: folder)
+        return url
+    }
+
+    /// Zip the entire `sessions/` folder (CSV + JSON + capture) into one file.
+    /// Uses the system's coordinated for-uploading copy, so no ZIP dependency
+    /// is needed.
+    public static func exportArchiveZip(in base: URL = appDocumentsDirectory) throws -> URL {
+        let source = directory(in: base)
+        guard FileManager.default.fileExists(atPath: source.path) else {
+            throw NSError(
+                domain: "MFXSessionArchive",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "还没有可导出的存档"]
+            )
+        }
+
+        let coordinator = NSFileCoordinator()
+        var coordinationError: NSError?
+        var destination: URL?
+        var copyError: Error?
+
+        coordinator.coordinate(
+            readingItemAt: source,
+            options: .forUploading,
+            error: &coordinationError
+        ) { zipped in
+            let folder = exportsDirectory(in: base)
+            let target = folder.appendingPathComponent("mfx_sessions_\(exportStamp()).zip")
+            do {
+                try FileManager.default.createDirectory(
+                    at: folder,
+                    withIntermediateDirectories: true
+                )
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.copyItem(at: zipped, to: target)
+                destination = target
+            } catch {
+                copyError = error
+            }
+        }
+
+        if let coordinationError { throw coordinationError }
+        if let copyError { throw copyError }
+        guard let destination else {
+            throw NSError(
+                domain: "MFXSessionArchive",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "打包失败"]
+            )
+        }
+        pruneExports(in: destination.deletingLastPathComponent())
+        return destination
+    }
+
+    /// Folder inside Documents that receives user-facing exports.
+    public static func exportsDirectory(in base: URL) -> URL {
+        base.appendingPathComponent("exports", isDirectory: true)
+    }
+
+    private static func exportStamp() -> String {
+        fileNameFormatter.string(from: Date())
+    }
+
+    private static func pruneExports(in folder: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? []
+        guard files.count > 20 else { return }
+        let sorted = files.sorted {
+            modificationDate(of: $0) ?? .distantPast < modificationDate(of: $1) ?? .distantPast
+        }
+        for url in sorted.prefix(sorted.count - 20) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Small parsers
+
+    /// CSV body rows (header skipped), split on commas with whitespace intact.
+    private static func csvRows(at url: URL) -> [[String]]? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard !lines.isEmpty else { return nil }
+        return lines.dropFirst().map { $0.split(separator: ",", omittingEmptySubsequences: false).map(String.init) }
+    }
+
+    private static func date(fromBaseName name: String) -> Date? {
+        guard name.hasPrefix("mfx_") else { return nil }
+        let stamp = String(name.dropFirst("mfx_".count))
+        return fileNameFormatter.date(from: stamp)
+    }
+
+    private static func modificationDate(of url: URL?) -> Date? {
+        guard let url else { return nil }
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate
+    }
+
+    private static func isoDate(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: text)
+    }
+
     /// Delete the oldest sessions beyond `keeping`, removing each session's
     /// CSV and JSON sidecar together.
     private static func prune(in directory: URL, keeping: Int) {
@@ -234,7 +653,7 @@ public enum MFXSessionArchive {
         let sessions = Dictionary(grouping: (try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil
-        )) ?? []) { $0.deletingPathExtension().lastPathComponent }
+        )) ?? []) { baseKey(for: $0) }
         let names = sessions.keys.sorted()
 
         guard names.count > keeping else { return }
@@ -243,5 +662,14 @@ public enum MFXSessionArchive {
                 try? FileManager.default.removeItem(at: url)
             }
         }
+    }
+
+    /// `mfx_…_capture.json` and `mfx_….json` belong to the same session.
+    private static func baseKey(for url: URL) -> String {
+        var name = url.deletingPathExtension().lastPathComponent
+        if name.hasSuffix("_capture") {
+            name = String(name.dropLast("_capture".count))
+        }
+        return name
     }
 }

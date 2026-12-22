@@ -1,0 +1,148 @@
+# AGENTS.md · MFX Velocity App
+
+> 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
+> 最后核对：2026-12-21。
+
+## 1. 这是什么
+
+iPhone 客户端（SwiftUI）+ iOS 框架 `MFXCore`：连 **Move FactorX（MFX）** VBT 传感器，
+从 BLE 包实时积分出**速度 / 位移**，做动作（rep）检测、存档、导出；配套一套**视频真值**工具，
+用来判定 App 的精度（L1 验收）。
+
+- Bundle：`com.mfx.velocityapp`（Display `MFX`）
+- 工程：`MFXApp.xcodeproj`（由 `project.yml` + XcodeGen 生成；改了目录/target 才需要 `xcodegen generate`）
+- 位置：`~/.dsh/bots/workspace/mfx-velocity-app`
+- 最低 iOS 17；SwiftPM 包 `Package.swift` 供 `MFXCore` 的 CLI/测试在 macOS 上跑
+
+## 2. 目录
+
+```
+Sources/MFXCore/        BLE 客户端、协议解析、运动引擎、会话存档（跨端共用）
+  Session/MFXSessionArchive.swift    CSV + JSON sidecar + capture sidecar、保留 30 条
+  Session/MFXSessionRecorder.swift   会话生命周期、rep 回调、自动存档
+Sources/MFXApp/         SwiftUI 界面（训练盘 / 训练日志 / 单组回看）
+Support/Info.plist      UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace（真机取数靠它）
+Tools/                  truth_extract.py（视频→真值）、capture_check.py、accuracy_bench.py、
+                        gyro_calibrate.py、make_tracking_target.py、pull_sessions.sh、renew_install.sh
+docs/                   PROTOCOL / TRUTH-EXTRACT / VIDEO-CALIBRATION / L1-ACCEPTANCE /
+                        L1-DATASET-V1 / ERROR-BUDGET / GYRO-CALIBRATION / INSTALL / PRECISION-100X
+bench/                  精度台：从 session JSON 的 raw 包重放真实 Swift 引擎
+```
+
+**深文档优先级**：协议 → `docs/MFX-PROTOCOL.md`；真值 → `docs/TRUTH-EXTRACT.md`；
+拍摄 → `docs/VIDEO-CALIBRATION.md`；验收 → `docs/L1-ACCEPTANCE.md` + `L1-DATASET-V1.md`；
+精度预算 → `docs/ERROR-BUDGET.md`。本文件只写"最容易踩的"和"最近发生了什么"。
+
+## 3. 构建 / 安装 / 续签
+
+```bash
+# 命令行构建（必须显式给 TEAM；工程里没有写 DEVELOPMENT_TEAM 时会报
+# "Signing for MFXApp requires a development team"）
+xcodebuild -project MFXApp.xcodeproj -scheme MFXApp -configuration Debug \
+  -destination 'id=<UDID>' -derivedDataPath /tmp/mfx-dd \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM=37ZHPDH28U CODE_SIGN_STYLE=Automatic build
+
+xcrun devicectl device install app --device <UDID> /tmp/mfx-dd/Build/Products/Debug-iphoneos/MFX.app
+
+# 免费个人 Team 的签名只有 7 天：到期图标变灰，跑这个覆盖安装（数据不丢）
+Tools/renew_install.sh [UDID]
+```
+
+- 找设备：`xcrun devicectl list devices`（找 `connected` + `physical` 那行）。
+- 覆盖安装**保留** `Documents/sessions/`；但重装前若能取数，先取。
+- 模拟器演示：Run 参数 `-mfx-demo`（自动播合成深蹲流）、`-mfx-tab-session`（直接进记录页）、
+  `-mfx-show-archive-detail`（再自动打开最新一场历史明细，截图用）。
+
+## 4. 取数（AI / 人都不用手点导出）
+
+```bash
+Tools/pull_sessions.sh                 # 自动挑连着的 iPhone → ~/Documents/mfx-pull/
+Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
+```
+
+原理：App 把每次会话写进自己的 `Documents/sessions/`，Info.plist 已开文件共享，
+`devicectl device copy from --domain-type appDataContainer --domain-identifier com.mfx.velocityapp
+--source Documents/sessions` 就能拉。Finder 的设备页也能看到。
+
+**没有 rep 也要落盘**（2026-12-21 起）：`archiveSession()` 不再 `guard !reps.isEmpty`，
+没有 rep 时写 `mfx_<yyyyMMdd_HHmmss>_capture.json`（全部原始包，5 s 节流重写）。
+之所以加这条：12-21 有一条视频在、传感器侧全空——引擎没判出 rep，旧代码什么都不写，整条丢失。
+**见到 `_capture.json` = 引擎没判出 rep 的原始记录**，可直接离线重放。
+
+## 5. 数据格式
+
+- `mfx_<ts>.csv`：`rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s`（6 位小数）
+- `mfx_<ts>.json`：`schema:2` + `device/startedAt/savedAt/reps[{samples:{t,v,a}}]/raw[]`
+- `mfx_<ts>_capture.json`：`kind:"capture"` + `packetCount` + `raw[]`（没有 reps）
+- `raw` 每项：`t`（设备时间，秒，自首个加速度包）、`arrival`（会话开始后的墙钟秒）、`kind`（`a`=EA03 / `g`=EA04）、`counter`（16 bit）、`hex`（20 字节原包）
+
+## 6. 协议要点（详见 docs/MFX-PROTOCOL.md）
+
+- 特征：`9949EA03` 加速度（20 B/包，**包内 3 个连续样本**，约 66–100 Hz）、`9949EA04` 陀螺（同样 20 B / 3 样本）
+- 订阅后 2.5 s 无帧 → 向 `EA01/EA02` 写 `0x01` 启动推流
+- 包计数器是**低 8 位循环、高字节固定**：跨回绕的丢包盲区已修，别再按 16 位全量算
+- 时间：包计数器重建均匀时钟（成对斜率中位数估包间隔）
+
+## 7. 视频真值（精度判定）
+
+**正式标准**：`docs/VIDEO-CALIBRATION.md` + `docs/L1-DATASET-V1.md`
+（240 fps、1× 主摄、2.5–3 m、光轴垂直运动平面、锁 AE/AF、尺与杆**同一平面**、对齐信号、5 次同幅度）。
+
+**工具链**：
+
+```bash
+.venv/bin/python Tools/truth_extract.py --video <mov> --source-fps 240 \
+  --tracker circle --target-center X,Y --target-radius R \
+  --scale-points x1,y1,x2,y2 --scale-mm 1000 --offset <对齐时刻> \
+  --out bench/data/<场次>/video_truth.csv --qa-json .../truth_qa.json
+.venv/bin/python Tools/capture_check.py ...     # 拍完当场自检
+.venv/bin/python bench/accuracy_bench.py ...    # 真值 vs 引擎
+```
+
+**本周试片（2026-12-18→21）的简化口径**，记录在 `~/Documents/deepseek-harness/default-workspace/tracking-storyboard/`：
+`试片-拍摄要求.md`（动作：横向 0.6–0.8 m / 6–8 s，头尾各 1 s 静止）、`film/试片-实拍-A0x-*.md`
+（每条实拍的判定）、`film/A09-位置真值.*`（240 fps 亚像素真值 CSV）、`film/CAL-*`（定标帧）。
+
+## 8. 拍摄 / 判读的硬性口径（吃了很多次亏换来）
+
+1. **帧率**：交**原始 240 fps `.mov`**。慢动作导出（30 fps）也能用来看，但时间轴是变速斜坡，**不能拿它算速度**。
+   判是不是原片：`ffprobe` 里 video 流是不是 ~240 fps。
+2. **尺度源**：画面里的 1 m 尺，**必须和靶同一平面**。本周有一次尺放在前景三脚架上（比杆近 27%），
+   直接把位移算小了四分之一。
+3. **靶大小**：圆盘（Ø60）在画面里 **≥ 45 px**（1080p）。不够就 2× 或靠近，别数码变焦。
+4. **定标**：卡片 80 mm / 圆盘 60 mm / 尺 1000 mm 三源互校；暗光下小目标边缘虚 2–3 px，
+   1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
+5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
+
+## 9. 当前状态（2026-12-21）
+
+- App：**0.2.0**（记录页改为读 `Documents/sessions/` 的全部存档；版本号没动）。
+  记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
+  （`session,kind,rep,…`）或整目录 ZIP（写到 `Documents/exports/`）；单场点开可单独分享 CSV/JSON。
+  退出后台、断连、按 ↺、停止模拟都会强制补写 capture 尾部（不再受 5 s 节流影响）。
+- 精度：`docs/L1-BASELINE.md` 里的 2026-12-15b 是**开发集、参考等级 C，不能用于验收**。
+- 本周视频侧：A01–A09 方向已收敛（A09：0.75 m / 6.4 s / 117 mm/s，位置真值已成 CSV）；
+  T01（12-21）视频侧 0.83 m / 5.2 s / 160 mm/s（按 Ø60 盘定尺度），**设备侧丢失、需重录**。
+- 12 组 tune 场计划见 `tracking-storyboard/tune-场次表.md`（T01–T12，含"哪些必须开硬件"）。
+- 设备侧数据一旦拿到：按拍杆尖峰对齐 → 残差 / RMS / 相位差 / scale，再谈 12 组。
+
+## 10. 坑清单
+
+- **慢放导出 ≠ 原片**：5.85× 或 8× 的 30 fps 文件，速度会被算错 5–8 倍；音频也被拉慢。
+- **`guard !reps.isEmpty`**：没判出 rep 的会话以前直接丢——已改为写 capture sidecar。
+- **实心圆靶**：读不出朝向，滚动时姿态信号断；用 L1v2（环+十字+45° 缺口）。
+- **devicectl 复制**：`~/Documents` 顶层被 TCC 挡（`ls` 会报 Operation not permitted），但子目录可读；
+  Spotlight（`mdfind`）看不到工程里的 `.xcodeproj`——找工程靠 DerivedData 的 `MFXApp-*` 或 `strings`。
+- **签名**：命令行 `xcodebuild` 必须显式 `DEVELOPMENT_TEAM=37ZHPDH28U`；7 天后用 `renew_install.sh`。
+- **别把 `bench/` 的开发集数字当验收**：只有 `validation` 数据 + 参考不确定度 ≤ 目标/3 才能判定。
+
+## 11. 改完代码先跑什么
+
+```bash
+swift test                                   # MFXCore 单元测试（macOS）
+xcodebuild -project MFXApp.xcodeproj -scheme MFXApp -destination 'platform=iOS Simulator,name=iPhone 17' test
+.venv/bin/python -m unittest discover -s Tools/tests -v   # 真值工具
+```
+
+**改引擎/协议/存档格式**时，必须同时更新：`docs/MFX-PROTOCOL.md`（如涉及）、`docs/TRUTH-EXTRACT.md`
+（如涉及真值格式）、以及本文件第 5 节的格式说明。
