@@ -10,15 +10,25 @@ import UIKit
 /// Warm paper, ink numerals, a ruled ledger of every rep, the velocity-zone
 /// distribution written into the margin, and a coach-style note computed from
 /// the session instead of decorative copy.
+///
+/// The page also lists every session archived under `Documents/sessions/`, so
+/// the record survives a relaunch and a capture that never produced a rep (a
+/// `_capture.json` sidecar) still has a row. Export lives in the header and
+/// covers the current session, the combined CSV, or a ZIP of the archive.
 struct SessionView: View {
+    @EnvironmentObject private var bleClient: MFXBLEClient
     @EnvironmentObject private var session: MFXSessionRecorder
 
-    @State private var exportedURL: URL?
+    @State private var shareItems: [Any] = []
     @State private var isSharing = false
     @State private var errorMessage: String?
     /// Rep opened from the ledger → wave-form review sheet.
     @State private var selectedRep: RepSummary?
+    /// Archived session opened from the history list.
+    @State private var selectedArchive: MFXSessionArchive.ArchivedSession?
     @State private var showCalibration = false
+    /// Sessions found on disk; reloaded whenever the archive is rewritten.
+    @State private var history: [MFXSessionArchive.ArchivedSession] = []
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -33,7 +43,51 @@ struct SessionView: View {
         return formatter
     }()
 
+    private static let historyDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+
+    private static let historyDateWithYearFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
+
     private var reps: [RepSummary] { session.reps }
+
+    /// The session currently being captured; it is shown in the live section
+    /// and excluded from the history list so it does not appear twice.
+    private var currentBaseName: String {
+        MFXSessionArchive.baseName(for: session.sessionStartDate)
+    }
+
+    /// True while the sensor (or the demo stream) is still feeding packets.
+    private var isLiveCapture: Bool {
+        session.isSimulating || bleClient.state.isLive
+    }
+
+    /// The in-progress capture is shown above the list; once the stream has
+    /// stopped it belongs in the history like any other session.
+    private var showsLiveCaptureCard: Bool {
+        reps.isEmpty && session.rawPacketCount > 0 && isLiveCapture
+    }
+
+    private var pastSessions: [MFXSessionArchive.ArchivedSession] {
+        let currentIsShownAbove = !reps.isEmpty || showsLiveCaptureCard
+        return history.filter { !(currentIsShownAbove && $0.baseName == currentBaseName) }
+    }
+
+    private var hasAnyRecord: Bool {
+        !reps.isEmpty || !history.isEmpty || session.rawPacketCount > 0
+    }
+
+    private var hasExportableData: Bool {
+        hasAnyRecord
+    }
 
     private var peakOfSession: Double {
         reps.map(\.peakVelocity).max() ?? 0
@@ -55,16 +109,30 @@ struct SessionView: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
-            ScrollView {
-                if reps.isEmpty {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+
+                if !hasAnyRecord {
                     emptyState
                 } else {
-                    journal
+                    if !reps.isEmpty {
+                        currentSession
+                    } else if showsLiveCaptureCard {
+                        liveCaptureCard
+                    }
+
+                    if !pastSessions.isEmpty {
+                        historySection
+                    }
                 }
+
+                archiveNote
+                footnote
+                Color.clear.frame(height: 104) // clears the floating tab bar
             }
-            .scrollIndicators(.hidden)
         }
+        .scrollIndicators(.hidden)
         .background {
             ZStack {
                 Paper.bg
@@ -74,16 +142,27 @@ struct SessionView: View {
             .ignoresSafeArea()
         }
         .sheet(isPresented: $isSharing) {
-            if let url = exportedURL {
-                ShareSheet(items: [url])
-            }
+            ShareSheet(items: shareItems)
         }
         .sheet(item: $selectedRep) { rep in
             RepDetailSheet(rep: rep)
         }
+        .sheet(item: $selectedArchive) { entry in
+            ArchivedSessionDetailView(entry: entry)
+        }
         .sheet(isPresented: $showCalibration) {
             CalibrationSheet(session: session)
         }
+        .onAppear {
+            refreshHistory()
+            // Screenshot hook: open the newest archived session on launch.
+            if ProcessInfo.processInfo.arguments.contains("-mfx-show-archive-detail") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if selectedArchive == nil { selectedArchive = history.first }
+                }
+            }
+        }
+        .onChange(of: session.archiveRevision) { _, _ in refreshHistory() }
         .onChange(of: session.reps.count) { _, count in
             // Screenshot hook: open the newest rep's trace once a second rep
             // has landed, so the review sheet can be captured headlessly.
@@ -103,22 +182,7 @@ struct SessionView: View {
         }
     }
 
-    // MARK: - Journal
-
-    private var journal: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            totals
-            ledger
-            zoneDistribution
-            marginNote
-            exportStamp
-            calibrationStamp
-            archiveNote
-            footnote
-        }
-        .padding(.bottom, 104) // clears the floating tab bar
-    }
+    // MARK: - Header
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -133,9 +197,15 @@ struct SessionView: View {
                     .foregroundStyle(Paper.dim2)
             }
 
-            Text("本次训练 · \(reps.count) 组 · \(timeRangeText)")
-                .font(Typeface.paperChinese(11))
-                .foregroundStyle(Paper.dim)
+            HStack(alignment: .center, spacing: 10) {
+                Text(headerSubtitle)
+                    .font(Typeface.paperChinese(11))
+                    .foregroundStyle(Paper.dim)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+                exportMenu
+            }
 
             Rectangle()
                 .fill(Paper.rule)
@@ -144,6 +214,72 @@ struct SessionView: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 10)
+    }
+
+    private var headerSubtitle: String {
+        if !reps.isEmpty {
+            return "本次训练 · \(reps.count) 组 · \(timeRangeText)"
+        }
+        if showsLiveCaptureCard {
+            return "本次采集 · \(session.rawPacketCount) 包 · 尚未识别动作"
+        }
+        if !pastSessions.isEmpty {
+            let latest = pastSessions[0]
+            return "已存档 \(pastSessions.count) 场 · 最近 \(Self.historyDateFormatter.string(from: latest.startedAt))"
+        }
+        return "还没有训练记录"
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            Button {
+                exportMergedCSV()
+            } label: {
+                Label("全部记录 · CSV 汇总", systemImage: "tablecells")
+            }
+
+            Button {
+                exportArchiveZip()
+            } label: {
+                Label("全部存档 · ZIP 原始文件", systemImage: "archivebox")
+            }
+
+            if !reps.isEmpty {
+                Button {
+                    exportCurrentSession()
+                } label: {
+                    Label("本次训练 CSV", systemImage: "doc.text")
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("导出数据")
+                    .font(Typeface.paperChinese(11, weight: .bold))
+                    .tracking(1)
+            }
+            .foregroundStyle(Paper.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay(Rectangle().stroke(Paper.rule, lineWidth: 1))
+        }
+        .disabled(!hasExportableData)
+        .opacity(hasExportableData ? 1 : 0.35)
+        .accessibilityLabel("导出训练数据")
+    }
+
+    // MARK: - Current session
+
+    private var currentSession: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            totals
+            ledger
+            zoneDistribution
+            marginNote
+            exportStamp
+            calibrationStamp
+        }
     }
 
     private var totals: some View {
@@ -181,24 +317,17 @@ struct SessionView: View {
 
     private var ledger: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ledgerHeader("组", width: 34, alignment: .leading)
-                ledgerHeader("", width: 26, alignment: .center)
-                ledgerHeader("峰值", width: nil, alignment: .trailing)
-                ledgerHeader("均值", width: 62, alignment: .trailing)
-                ledgerHeader("幅度", width: 56, alignment: .trailing)
-                ledgerHeader("时长", width: 50, alignment: .trailing)
-            }
-            .padding(.vertical, 8)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Paper.rule).frame(height: 1)
-            }
+            RepLedgerHeader()
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Paper.rule).frame(height: 1)
+                }
 
             ForEach(reps) { rep in
                 Button {
                     selectedRep = rep
                 } label: {
-                    ledgerRow(rep)
+                    RepLedgerRow(rep: rep)
                 }
                 .buttonStyle(.plain)
             }
@@ -211,53 +340,6 @@ struct SessionView: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 16)
-    }
-
-    private func ledgerHeader(_ text: String, width: CGFloat?, alignment: Alignment) -> some View {
-        Text(text)
-            .font(Typeface.paperChinese(9))
-            .foregroundStyle(Paper.dim2)
-            .frame(width: width, alignment: alignment)
-            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
-    }
-
-    private func ledgerRow(_ rep: RepSummary) -> some View {
-        let zone = VelocityZone.zone(for: rep.meanVelocity)
-        return HStack(spacing: 0) {
-            Text(String(format: "%02d", rep.index))
-                .font(Typeface.paperNumber(12))
-                .foregroundStyle(Paper.ink)
-                .frame(width: 34, alignment: .leading)
-
-            Text(zone.shortLabel)
-                .font(Typeface.paperChinese(9))
-                .foregroundStyle(Paper.red)
-                .frame(width: 26, alignment: .center)
-
-            Text(String(format: "%.3f", rep.peakVelocity))
-                .font(Typeface.paperNumber(13))
-                .foregroundStyle(Paper.ink)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-
-            Text(String(format: "%.3f", rep.meanVelocity))
-                .font(Typeface.paperNumber(13))
-                .foregroundStyle(Paper.ink)
-                .frame(width: 62, alignment: .trailing)
-
-            Text(String(format: "%.3f", rep.distance))
-                .font(Typeface.paperNumber(12))
-                .foregroundStyle(Paper.dim)
-                .frame(width: 56, alignment: .trailing)
-
-            Text(String(format: "%.2f", rep.duration))
-                .font(Typeface.paperNumber(12))
-                .foregroundStyle(Paper.dim2)
-                .frame(width: 50, alignment: .trailing)
-        }
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Paper.line).frame(height: 1)
-        }
     }
 
     // MARK: - Zone distribution
@@ -353,7 +435,9 @@ struct SessionView: View {
     }
 
     private var exportStamp: some View {
-        Button(action: export) {
+        Button {
+            exportCurrentSession()
+        } label: {
             Text("导出 CSV · \(reps.count) 组")
                 .font(Typeface.paperChinese(12, weight: .bold))
                 .tracking(3)
@@ -390,6 +474,163 @@ struct SessionView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Live capture (no rep yet)
+
+    private var liveCaptureCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Paper.red)
+                        .frame(width: 5, height: 5)
+                    Text("本次采集 · 进行中")
+                        .font(Typeface.paperChinese(12, weight: .bold))
+                        .foregroundStyle(Paper.ink)
+                }
+                Spacer()
+                Text("\(session.rawPacketCount) 包 · \(session.frameCount) 帧")
+                    .font(Typeface.paperNumber(11))
+                    .foregroundStyle(Paper.dim)
+            }
+
+            Text("传感器数据正在写入记录，暂时还没有识别出完整动作。")
+                .font(Typeface.paperChinese(11))
+                .lineSpacing(4)
+                .foregroundStyle(Paper.ink2)
+
+            Text("原始包每 5 秒自动存档；结束后会出现在下方「历史记录」里，可单独导出或回放。")
+                .font(Typeface.paperChinese(10))
+                .lineSpacing(3)
+                .foregroundStyle(Paper.dim)
+
+            if let discard = session.lastDiscardMessage {
+                Text("上一段动作被丢弃：\(discard)")
+                    .font(Typeface.paperChinese(9))
+                    .foregroundStyle(Paper.red)
+            }
+        }
+        .padding(14)
+        .background(Paper.bg2)
+        .overlay(Rectangle().stroke(Paper.line, lineWidth: 1))
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+    }
+
+    // MARK: - History
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("历史记录")
+                    .font(Typeface.paperChinese(12, weight: .bold))
+                    .tracking(2)
+                    .foregroundStyle(Paper.ink)
+                Spacer()
+                Text("\(pastSessions.count) 场 · 自动存档")
+                    .font(Typeface.paperChinese(9))
+                    .foregroundStyle(Paper.dim2)
+            }
+            .padding(.bottom, 8)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Paper.rule).frame(height: 1)
+            }
+
+            ForEach(pastSessions) { entry in
+                historyRow(entry)
+            }
+
+            Text("点一场看明细；↗ 直接分享该场的 CSV / JSON。")
+                .font(Typeface.paperChinese(9))
+                .foregroundStyle(Paper.dim2)
+                .padding(.top, 8)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+    }
+
+    private func historyRow(_ entry: MFXSessionArchive.ArchivedSession) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Button {
+                selectedArchive = entry
+            } label: {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text(historyDateText(entry.startedAt))
+                                .font(Typeface.paperNumber(13))
+                                .foregroundStyle(Paper.ink)
+                            if entry.isCaptureOnly {
+                                Text("原始记录")
+                                    .font(Typeface.paperChinese(8, weight: .bold))
+                                    .tracking(1)
+                                    .foregroundStyle(Paper.red)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 0.5))
+                            }
+                        }
+
+                        if entry.hasReps {
+                            Text(String(
+                                format: "%d 组 · 峰值 %.3f m/s · 幅度 %.3f m",
+                                entry.repCount,
+                                entry.peakVelocity,
+                                entry.totalDistance
+                            ))
+                            .font(Typeface.paperChinese(10))
+                            .foregroundStyle(Paper.dim)
+                        } else {
+                            Text(captureRowDetail(entry))
+                                .font(Typeface.paperChinese(10))
+                                .foregroundStyle(Paper.dim)
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Paper.dim2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                share(entry.fileURLs, failure: "这场记录没有可导出的文件")
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Paper.red)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("导出这场训练")
+        }
+        .padding(.vertical, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+    }
+
+    private func historyDateText(_ date: Date) -> String {
+        let year = Calendar.current.component(.year, from: date)
+        let now = Calendar.current.component(.year, from: Date())
+        return year == now
+            ? Self.historyDateFormatter.string(from: date)
+            : Self.historyDateWithYearFormatter.string(from: date)
+    }
+
+    private func captureRowDetail(_ entry: MFXSessionArchive.ArchivedSession) -> String {
+        guard let url = entry.captureURL,
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        else { return "未识别动作 · 原始包已存档" }
+        let text = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        return "未识别动作 · 原始包 \(text)"
+    }
+
+    // MARK: - Archive status
+
     /// Live status of the automatic archive: every rep is written to
     /// Documents/sessions, so a session survives the app being killed.
     private var archiveNote: some View {
@@ -399,59 +640,377 @@ struct SessionView: View {
             } else if let error = session.archiveError {
                 Text("自动存档失败：\(error)")
             } else {
-                Text("完成第一组后会自动存档到 App 文稿")
+                Text("采集到的原始数据会每 5 秒自动存档，完成第一组后同时写入 CSV / JSON")
             }
         }
         .font(Typeface.paperChinese(9))
         .foregroundStyle(session.archiveError == nil ? Paper.dim2 : Paper.red)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.horizontal, 24)
-        .padding(.top, 8)
+        .padding(.top, 14)
     }
 
     private var footnote: some View {
-        Text("记录来自 MFX 传感器；每完成一组都会自动写入 App 文稿（sessions/），CSV 导出后可继续在表格软件中做周/月对比。")
+        Text("记录来自 MFX 传感器；每场训练自动写入 App 文稿（sessions/），导出文件在（exports/）。ZIP 里含 CSV 汇总与全分辨率原始包，可离线回放。")
             .font(Typeface.paperChinese(10))
             .foregroundStyle(Paper.dim2)
             .padding(.horizontal, 24)
-            .padding(.top, 14)
+            .padding(.top, 10)
     }
 
     // MARK: - Empty state
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("训练记录")
-                .font(Typeface.paperChinese(24, weight: .bold))
-                .tracking(2)
-                .foregroundStyle(Paper.ink)
-
-            Rectangle().fill(Paper.rule).frame(height: 2).padding(.top, 6)
-
             Text("还没有训练记录")
                 .font(Typeface.paperChinese(18, weight: .bold))
                 .foregroundStyle(Paper.ink)
                 .padding(.top, 10)
 
-            Text("在「训练」页连接设备或打开模拟数据，\n完成的每一组动作都会记录在这里。")
+            Text("在「训练」页连接设备或打开模拟数据，\n完成的每一组动作都会记录在这里。\n没有识别出动作的采集也会以原始包留档。")
                 .font(Typeface.paperChinese(12))
                 .lineSpacing(5)
                 .foregroundStyle(Paper.dim)
+
+            Text("每场结束后，用右上角「导出数据」带走 CSV 或 ZIP。")
+                .font(Typeface.paperChinese(11))
+                .lineSpacing(4)
+                .foregroundStyle(Paper.dim2)
+                .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24)
-        .padding(.top, 10)
+        .padding(.top, 6)
     }
 
-    // MARK: - Export
+    // MARK: - Actions
 
-    private func export() {
+    /// Reload the on-disk session list. Cheap: it reads the small CSVs and the
+    /// file names, not the raw-packet JSON.
+    private func refreshHistory() {
+        history = MFXSessionArchive.archivedSessions(in: session.archiveBaseDirectory)
+    }
+
+    private func presentShare(_ items: [Any], failure: String? = nil) {
+        guard !items.isEmpty else {
+            if let failure { errorMessage = failure }
+            return
+        }
+        shareItems = items
+        isSharing = true
+    }
+
+    private func share(_ items: [URL], failure: String? = nil) {
+        presentShare(items, failure: failure)
+    }
+
+    private func exportCurrentSession() {
         do {
-            exportedURL = try session.exportCSV()
-            isSharing = true
+            let url = try session.exportCSV()
+            presentShare([url])
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func exportMergedCSV() {
+        session.flushArchive()
+        refreshHistory()
+        guard !history.isEmpty else {
+            errorMessage = "还没有可导出的存档"
+            return
+        }
+        do {
+            let url = try MFXSessionArchive.exportMergedCSV(
+                sessions: history,
+                in: session.archiveBaseDirectory
+            )
+            presentShare([url])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func exportArchiveZip() {
+        session.flushArchive()
+        refreshHistory()
+        do {
+            let url = try MFXSessionArchive.exportArchiveZip(in: session.archiveBaseDirectory)
+            presentShare([url])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Ledger rows (shared with the archived-session sheet)
+
+struct RepLedgerHeader: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            headerCell("组", width: 34, alignment: .leading)
+            headerCell("", width: 26, alignment: .center)
+            headerCell("峰值", width: nil, alignment: .trailing)
+            headerCell("均值", width: 62, alignment: .trailing)
+            headerCell("幅度", width: 56, alignment: .trailing)
+            headerCell("时长", width: 50, alignment: .trailing)
+        }
+    }
+
+    private func headerCell(_ text: String, width: CGFloat?, alignment: Alignment) -> some View {
+        Text(text)
+            .font(Typeface.paperChinese(9))
+            .foregroundStyle(Paper.dim2)
+            .frame(width: width, alignment: alignment)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+    }
+}
+
+struct RepLedgerRow: View {
+    let rep: RepSummary
+
+    var body: some View {
+        let zone = VelocityZone.zone(for: rep.meanVelocity)
+        return HStack(spacing: 0) {
+            Text(String(format: "%02d", rep.index))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.ink)
+                .frame(width: 34, alignment: .leading)
+
+            Text(zone.shortLabel)
+                .font(Typeface.paperChinese(9))
+                .foregroundStyle(Paper.red)
+                .frame(width: 26, alignment: .center)
+
+            Text(String(format: "%.3f", rep.peakVelocity))
+                .font(Typeface.paperNumber(13))
+                .foregroundStyle(Paper.ink)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+
+            Text(String(format: "%.3f", rep.meanVelocity))
+                .font(Typeface.paperNumber(13))
+                .foregroundStyle(Paper.ink)
+                .frame(width: 62, alignment: .trailing)
+
+            Text(String(format: "%.3f", rep.distance))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.dim)
+                .frame(width: 56, alignment: .trailing)
+
+            Text(String(format: "%.2f", rep.duration))
+                .font(Typeface.paperNumber(12))
+                .foregroundStyle(Paper.dim2)
+                .frame(width: 50, alignment: .trailing)
+        }
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+    }
+}
+
+// MARK: - Archived session detail
+
+/// One session from the history list: its ledger (or capture note) and a
+/// share action that exports exactly this session's files.
+struct ArchivedSessionDetailView: View {
+    let entry: MFXSessionArchive.ArchivedSession
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var reps: [RepSummary] = []
+    @State private var capture: MFXSessionArchive.CaptureSummary?
+    @State private var deviceName: String?
+    @State private var shareItems: [Any] = []
+    @State private var isSharing = false
+    @State private var errorMessage: String?
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
+
+    private var peak: Double { reps.map(\.peakVelocity).max() ?? entry.peakVelocity }
+    private var totalDistance: Double {
+        reps.isEmpty ? entry.totalDistance : reps.reduce(0) { $0 + $1.distance }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+
+                    if entry.hasReps {
+                        totals
+                        ledger
+                        shareButton(
+                            title: entry.jsonURL != nil
+                                ? "导出本场 · CSV + JSON"
+                                : "导出本场 · CSV"
+                        )
+                    } else {
+                        captureNote
+                        shareButton(title: "导出本场 · 原始包")
+                    }
+
+                    Color.clear.frame(height: 24)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .background {
+                ZStack {
+                    Paper.bg
+                    RuledPaper().opacity(0.5)
+                }
+                .ignoresSafeArea()
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(Paper.red)
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+        .task {
+            reps = MFXSessionArchive.reps(for: entry)
+            deviceName = MFXSessionArchive.deviceName(for: entry)
+            if !entry.hasReps {
+                capture = MFXSessionArchive.captureSummary(for: entry)
+            }
+        }
+        .sheet(isPresented: $isSharing) {
+            ShareSheet(items: shareItems)
+        }
+        .alert("导出失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(entry.hasReps ? "训练明细" : "原始采集")
+                    .font(Typeface.paperChinese(20, weight: .bold))
+                    .tracking(2)
+                    .foregroundStyle(Paper.ink)
+                Spacer()
+                if entry.isCaptureOnly {
+                    Text("未识别动作")
+                        .font(Typeface.paperChinese(9, weight: .bold))
+                        .foregroundStyle(Paper.red)
+                }
+            }
+
+            Text(Self.dateFormatter.string(from: entry.startedAt))
+                .font(Typeface.paperChinese(11))
+                .foregroundStyle(Paper.dim)
+
+            if let name = deviceName ?? capture?.deviceName ?? entry.deviceName, !name.isEmpty {
+                Text("设备 \(name)")
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim2)
+            }
+
+            Rectangle()
+                .fill(Paper.rule)
+                .frame(height: 2)
+                .padding(.top, 6)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+    }
+
+    private var totals: some View {
+        HStack(spacing: 0) {
+            totalCell(String(format: "%02d", reps.count), "组数")
+            Rectangle().fill(Paper.line).frame(width: 1, height: 40)
+            totalCell(String(format: "%.3f", peak), "最高峰值 m/s")
+            Rectangle().fill(Paper.line).frame(width: 1, height: 40)
+            totalCell(String(format: "%.3f", totalDistance), "总幅度 m")
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func totalCell(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(Typeface.paperNumber(26))
+                .foregroundStyle(Paper.ink)
+            Text(label)
+                .font(Typeface.paperChinese(10))
+                .foregroundStyle(Paper.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
+    }
+
+    private var ledger: some View {
+        VStack(spacing: 0) {
+            RepLedgerHeader()
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Paper.rule).frame(height: 1)
+                }
+            ForEach(reps) { rep in
+                RepLedgerRow(rep: rep)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+    }
+
+    private var captureNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("这场采集没有识别出完整动作，但原始包已经完整留档。")
+                .font(Typeface.paperChinese(12))
+                .lineSpacing(4)
+                .foregroundStyle(Paper.ink2)
+            Text("原始包可用于离线重放引擎：时间戳、包计数器与 20 字节原始负载都在 JSON 里。")
+                .font(Typeface.paperChinese(10))
+                .lineSpacing(4)
+                .foregroundStyle(Paper.dim)
+            if let capture {
+                Text("共 \(capture.packetCount) 个包 · 设备 \(capture.deviceName)")
+                    .font(Typeface.paperNumber(11))
+                    .foregroundStyle(Paper.dim)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+    }
+
+    private func shareButton(title: String) -> some View {
+        Button {
+            guard !entry.fileURLs.isEmpty else {
+                errorMessage = "这场记录没有可导出的文件"
+                return
+            }
+            shareItems = entry.fileURLs
+            isSharing = true
+        } label: {
+            Text(title)
+                .font(Typeface.paperChinese(12, weight: .bold))
+                .tracking(2)
+                .foregroundStyle(Paper.ink)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .overlay(Rectangle().stroke(Paper.rule, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 24)
+        .padding(.top, 20)
     }
 }
 
