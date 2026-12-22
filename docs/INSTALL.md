@@ -38,6 +38,27 @@ Xcode → Settings（⌘,）→ **Accounts** → 左下 **+** → Apple ID → �
 | Apple Developer Program（$99/年） | **1 年** | 可 TestFlight 发给别人、Ad Hoc 分发 |
 | AltStore / SideStore | 7 天自动续签 | 第三方工具，需要电脑/手机配合，非官方 |
 
+## 5. 7 天到期后怎么续（不想开 Xcode 的话）
+
+到期表现为：iPhone 上 MFX 图标还能看到，但点开就闪退或提示「无法验证 App」。**数据不会丢**，覆盖安装会保留 `Documents/sessions/`。
+
+```bash
+Tools/renew_install.sh          # 自动挑当前连着的 iPhone，重新签名 + 覆盖安装
+Tools/renew_install.sh <UDID>   # 指定设备
+```
+
+脚本做的事和 Xcode 里按 ⌘R 一样，只是把 `xcodebuild -allowProvisioningUpdates` 和 `devicectl install` 串起来，最后打印新的到期时间。前提不变：Xcode → Settings → Accounts 里登录着 Apple ID、iPhone 连着并解锁。
+
+**注意：账号登录态会掉。** 描述文件续不出来时，先看是不是这个：
+
+```bash
+defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists   # 空的就是没登录
+```
+
+报 `No Accounts` 就是这个原因 —— 证书还在 keychain 里，但 Xcode 没有账号去 Portal 换新描述文件。重新登录一次即可，跟证书、bundle id 无关。
+
+**想彻底免掉每 7 天一次**：Apple Developer Program（$99/年）签出来的证书一年有效，还能用 TestFlight 给别人装（90 天一轮），不用连电脑。
+
 ## 常见报错
 
 - **No devices found**：开发者模式没开 / 没信任电脑 / 线是充电线；看 Xcode → Devices and Simulators 里设备是否出现。
