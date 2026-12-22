@@ -9,6 +9,9 @@ import MFXCore
 /// that is applied to velocity and displacement from then on.
 struct CalibrationSheet: View {
     @ObservedObject var session: MFXSessionRecorder
+    /// Horizontal mode measures the horizontal axis only; the gyroscope stays
+    /// off and this calibration is only useful after switching back.
+    var isHorizontal: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var trueText = "0.500"
@@ -208,7 +211,9 @@ struct CalibrationSheet: View {
             Text("陀螺仪姿态标定")
                 .font(Typeface.paperChinese(14, weight: .bold))
                 .foregroundStyle(Paper.ink)
-            Text("动作中杆会绕自身长轴滚动；当前引擎的陀螺仪融合默认关闭，避免未标定就改变读数。标定后会在本设备上启用 EA04 重力参考。")
+            Text(isHorizontal
+                 ? "水平模式按水平面内的净位移积分，陀螺仪默认关闭、不参与；本节只影响之后切回竖直模式时的姿态参考。"
+                 : "动作中杆会绕自身长轴滚动；当前引擎的陀螺仪融合默认关闭，避免未标定就改变读数。标定后会在本设备上启用 EA04 重力参考。")
                 .font(Typeface.paperChinese(10))
                 .lineSpacing(3)
                 .foregroundStyle(Paper.dim)
@@ -309,7 +314,9 @@ struct CalibrationSheet: View {
     }
 
     private var footnote: some View {
-        Text("做法：用卷尺量出杠铃（或手柄）从起始位到最低点的真实行程，做 3 次同样幅度的动作，把真值填进来。系数同时修正速度与位移；标定后同一动作的均速与幅度应分别落在 ±0.02 m/s、±3 mm 量级（传感器噪声与采样率是剩下的下限）。")
+        Text(isHorizontal
+             ? "做法：用卷尺量出滑车从起点到终点的净行程（尺与滑车同一直线、同一平面），做 3 次同样行程的推进，把真值填进来。系数同时修正速度与位移；标定后同一推进的均速与幅度应分别落在 ±0.02 m/s、±3 mm 量级（传感器噪声与采样率是剩下的下限）。"
+             : "做法：用卷尺量出杠铃（或手柄）从起始位到最低点的真实行程，做 3 次同样幅度的动作，把真值填进来。系数同时修正速度与位移；标定后同一动作的均速与幅度应分别落在 ±0.02 m/s、±3 mm 量级（传感器噪声与采样率是剩下的下限）。")
             .font(Typeface.paperChinese(9))
             .lineSpacing(4)
             .foregroundStyle(Paper.dim2)

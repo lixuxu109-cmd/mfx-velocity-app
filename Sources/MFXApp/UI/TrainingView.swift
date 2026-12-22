@@ -13,15 +13,48 @@ struct TrainingView: View {
     @State private var showDevicePicker = false
     @State private var showGATTInspector = false
 
+    /// Action direction, persisted as "vertical" / "horizontal". Defaults to
+    /// vertical (squat / press), the only direction the first engine shipped.
+    @AppStorage(MFXMotionModePreference.key)
+    private var storedMotionMode = MFXMotionMode.vertical.rawValue
+
+    /// Direction picked while a rep was being captured. The engine keeps the
+    /// basis it started with, so the change lands when that rep closes.
+    @State private var pendingMotionMode: MFXMotionMode?
+
     /// Zones describe how fast the bar is moving, regardless of direction, so
     /// an eccentric 0.75 m/s reads 力量速度 instead of falling back to 力量.
     private var zone: VelocityZone { VelocityZone.zone(for: abs(session.liveVelocity)) }
+
+    private var motionMode: MFXMotionMode {
+        MFXMotionMode(rawValue: storedMotionMode) ?? .vertical
+    }
+
+    private var isHorizontal: Bool { motionMode == .horizontal }
+
+    /// The engine must not change its measurement axis mid-rep. Read the
+    /// engine's own flag (updated synchronously per frame) rather than the
+    /// recorder's published copy, which trails by one frame.
+    private var isRecording: Bool { session.engine.isCapturingRep }
 
     private var sessionMeanVelocity: Double {
         guard !session.reps.isEmpty else { return 0 }
         let total = session.reps.reduce(0) { $0 + $1.meanVelocity }
         return total / Double(session.reps.count)
     }
+
+    /// Horizontal pushes are signed by the net travel; the live screen only
+    /// reports magnitude and leaves the sign out of the readout.
+    private var displayedPeak: Double {
+        isHorizontal ? abs(session.peakVelocity) : session.peakVelocity
+    }
+
+    private var displayedMean: Double {
+        isHorizontal ? abs(sessionMeanVelocity) : sessionMeanVelocity
+    }
+
+    /// Full scale of the displacement bar: a sled push is 1–2 m, a squat 0.7 m.
+    private var displacementFullScale: Double { isHorizontal ? 2.0 : 0.70 }
 
     private var hasGATTData: Bool {
         !bleClient.gattServices.isEmpty || bleClient.state.isLive
@@ -49,7 +82,7 @@ struct TrainingView: View {
                 liveReadout
                     .padding(.horizontal, 22)
 
-                VelocitySparkline(samples: session.recentVelocities, style: .instrument)
+                VelocitySparkline(samples: session.recentVelocities, style: sparklineStyle)
                     .frame(height: 30)
                     .padding(.horizontal, 26)
                     .padding(.top, 10)
@@ -80,41 +113,112 @@ struct TrainingView: View {
             if ProcessInfo.processInfo.arguments.contains("-mfx-show-picker") {
                 showDevicePicker = true
             }
+            syncMotionMode()
+        }
+        .onChange(of: storedMotionMode) { _, newValue in
+            applyRequestedMode(MFXMotionMode(rawValue: newValue) ?? .vertical)
+        }
+        .onChange(of: session.isCapturingRep) { _, capturing in
+            guard !capturing, let pending = pendingMotionMode else { return }
+            activate(pending)
         }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("MFX")
-                .font(.system(size: 15, weight: .bold))
-                .tracking(1.2)
-                .foregroundStyle(Instrument.accent)
-
-            Rectangle()
-                .fill(Instrument.lineStrong)
-                .frame(width: 1, height: 13)
-
-            Text("速度训练")
-                .font(.system(size: 11))
-                .foregroundStyle(Instrument.dim2)
-
-            Spacer()
-
-            Button {
-                session.reset()
-            } label: {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 14, weight: .semibold))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Text("MFX")
+                    .font(.system(size: 15, weight: .bold))
+                    .tracking(1.2)
                     .foregroundStyle(Instrument.accent)
-                    .frame(width: 36, height: 36)
-                    .background(Instrument.surface, in: Circle())
+
+                Rectangle()
+                    .fill(Instrument.lineStrong)
+                    .frame(width: 1, height: 13)
+
+                Text("速度训练 · \(title(for: motionMode))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Instrument.dim2)
+
+                Spacer()
+
+                Button {
+                    session.reset()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Instrument.accent)
+                        .frame(width: 36, height: 36)
+                        .background(Instrument.surface, in: Circle())
+                }
+                .disabled(session.reps.isEmpty && session.frameCount == 0)
+                .opacity(session.reps.isEmpty && session.frameCount == 0 ? 0.4 : 1)
+                .accessibilityLabel("清空本次训练")
             }
-            .disabled(session.reps.isEmpty && session.frameCount == 0)
-            .opacity(session.reps.isEmpty && session.frameCount == 0 ? 0.4 : 1)
-            .accessibilityLabel("清空本次训练")
+
+            motionModeBar
         }
+    }
+
+    /// Compact two-way direction switch. It stays tappable while a rep is
+    /// being captured — the choice is queued and applied when the rep closes,
+    /// so a set that is already moving is never re-axed halfway.
+    private var motionModeBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                modeSegment(.vertical)
+                modeSegment(.horizontal)
+            }
+            .padding(2)
+            .background(Instrument.surface, in: Capsule())
+            .overlay(Capsule().stroke(Instrument.line, lineWidth: 1))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("动作方向")
+
+            Group {
+                if let pending = pendingMotionMode {
+                    Text("\(title(for: pending)) · 下组生效")
+                } else if isRecording {
+                    Text("录制中 · 下组生效")
+                } else if isHorizontal {
+                    Text("单向推 · 不支持往返/滚杆")
+                }
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(Instrument.dim2)
+            .lineLimit(1)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func modeSegment(_ mode: MFXMotionMode) -> some View {
+        let selected = motionMode == mode
+        return Button {
+            storedMotionMode = mode.rawValue
+        } label: {
+            Text(title(for: mode))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(selected ? Instrument.bg : Instrument.dim)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 5)
+                .background {
+                    if selected {
+                        Capsule().fill(Instrument.accent)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title(for: mode))动作方向")
+        .accessibilityHint(isRecording ? "录制中，切换将在下一组生效" : "切换动作方向")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func title(for mode: MFXMotionMode) -> String {
+        mode == .horizontal ? "水平" : "竖直"
     }
 
     // MARK: - Connection row
@@ -231,7 +335,7 @@ struct TrainingView: View {
                 Text(String(format: "%.3f", abs(session.liveVelocity)))
                     .font(Typeface.instrumentNumber(100))
                     .monospacedDigit()
-                    .foregroundStyle(session.liveVelocity < -0.02 ? Instrument.ecc : Instrument.accent)
+                    .foregroundStyle(liveVelocityColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
@@ -264,11 +368,29 @@ struct TrainingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Vertical keeps the quiet steel tone for the eccentric phase; horizontal
+    /// has no such phase, so the number is direction-neutral.
+    private var liveVelocityColor: Color {
+        guard !isHorizontal else { return Instrument.accent }
+        return session.liveVelocity < -0.02 ? Instrument.ecc : Instrument.accent
+    }
+
+    /// Same rule for the trace: horizontal flips neither "positive = lift" nor
+    /// "negative = lower", it only shows speed.
+    private var sparklineStyle: VelocitySparkline.Style {
+        guard isHorizontal else { return .instrument }
+        return VelocitySparkline.Style(
+            positive: Instrument.accent,
+            negative: Instrument.dim2,
+            rest: Color.white.opacity(0.12)
+        )
+    }
+
     private var statStrip: some View {
         HStack(spacing: 0) {
-            statCell("峰值", String(format: "%.3f", session.peakVelocity), unit: "m/s")
+            statCell("峰值", String(format: "%.3f", displayedPeak), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
-            statCell("均值", String(format: "%.2f", sessionMeanVelocity), unit: "m/s")
+            statCell("均值", String(format: "%.2f", displayedMean), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
             statCell("组数", String(format: "%02d", session.reps.count), unit: "")
         }
@@ -324,7 +446,7 @@ struct TrainingView: View {
                         .fill(Instrument.accent)
                         .frame(
                             width: geometry.size.width
-                                * min(abs(session.liveDisplacement) / 0.70, 1.0)
+                                * min(abs(session.liveDisplacement) / displacementFullScale, 1.0)
                         )
                     HStack(spacing: 0) {
                         ForEach(0..<4, id: \.self) { _ in
@@ -360,7 +482,9 @@ struct TrainingView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Instrument.dim)
             Spacer()
-            Text("无硬件时用合成深蹲流驱动界面")
+            Text(isHorizontal
+                 ? "合成流只有竖直深蹲，水平请用真机"
+                 : "无硬件时用合成深蹲流驱动界面")
                 .font(.system(size: 10))
                 .foregroundStyle(Instrument.dim2)
             Toggle("", isOn: Binding(
@@ -369,7 +493,9 @@ struct TrainingView: View {
             ))
             .labelsHidden()
             .tint(Instrument.accent)
-            .disabled(bleClient.state.isLive)
+            // The demo stream is a synthetic squat: it cannot stand in for a
+            // horizontal push. Still allow switching it OFF if it is running.
+            .disabled(bleClient.state.isLive || (isHorizontal && !session.isSimulating))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -418,20 +544,24 @@ struct TrainingView: View {
             return "已连上传感器，但 9949EA03 还没推帧——点开 GATT 诊断里的「重新激活数据流」，或断开重连。"
         }
         if bleClient.state.isLive, session.frameCount > 0, session.reps.isEmpty {
-            return "收到数据流。触发一次动作需要先静置 0.6 秒，再开始下蹲。"
+            return isHorizontal
+                ? "收到数据流。触发一次动作需要先静置 0.6 秒，再开始推。"
+                : "收到数据流。触发一次动作需要先静置 0.6 秒，再开始下蹲。"
         }
         return "等待第一组动作数据…"
     }
 
     private func repRow(_ rep: RepSummary) -> some View {
-        HStack(spacing: 10) {
+        let peak = isHorizontal ? abs(rep.peakVelocity) : rep.peakVelocity
+        let mean = isHorizontal ? abs(rep.meanVelocity) : rep.meanVelocity
+        return HStack(spacing: 10) {
             Text(String(format: "%02d", rep.index))
                 .font(Typeface.instrumentMono(11))
                 .foregroundStyle(Instrument.accent)
                 .frame(width: 24, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(format: "%.3f · %.3f m/s", rep.peakVelocity, rep.meanVelocity))
+                Text(String(format: "%.3f · %.3f m/s", peak, mean))
                     .font(Typeface.instrumentMono(13, weight: .medium))
                     .foregroundStyle(Instrument.ink)
                 Text(String(format: "幅度 %.3f m · %.2f s", rep.distance, rep.duration))
@@ -446,7 +576,7 @@ struct TrainingView: View {
                     Capsule().fill(Instrument.surface2)
                     Capsule()
                         .fill(Instrument.accent)
-                        .frame(width: geometry.size.width * min(rep.peakVelocity / 1.3, 1.0))
+                        .frame(width: geometry.size.width * min(peak / 1.3, 1.0))
                 }
             }
             .frame(width: 68, height: 4)
@@ -455,6 +585,44 @@ struct TrainingView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(Instrument.line).frame(height: 1)
         }
+    }
+
+    // MARK: - Motion direction plumbing
+
+    /// Adopt the persisted direction without starting a new session: the view
+    /// can reappear after a tab switch while packets keep flowing, and a view
+    /// appearance must never wipe the in-progress capture.
+    private func syncMotionMode() {
+        guard !isRecording else { return }
+        pendingMotionMode = nil
+        session.engine.motionMode = motionMode
+    }
+
+    private func applyRequestedMode(_ mode: MFXMotionMode) {
+        guard mode != session.engine.motionMode else {
+            pendingMotionMode = nil
+            return
+        }
+        guard !isRecording else {
+            pendingMotionMode = mode
+            return
+        }
+        activate(mode)
+    }
+
+    /// A direction change starts a new session: the old reps are flushed to
+    /// their own archive (with the old `motionMode`) and the engine relearns
+    /// gravity / the horizontal axis. Carrying reps across a switch would put
+    /// two measurement axes under one top-level `motionMode` in the schema-2
+    /// sidecar, which is exactly what offline analysis cannot untangle.
+    private func activate(_ mode: MFXMotionMode) {
+        guard !isRecording else {
+            pendingMotionMode = mode
+            return
+        }
+        pendingMotionMode = nil
+        session.reset()
+        session.engine.motionMode = mode
     }
 }
 

@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-21。
+> 最后核对：2026-12-22。
 
 ## 1. 这是什么
 
@@ -25,7 +25,8 @@ Support/Info.plist      UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace
 Tools/                  truth_extract.py（视频→真值）、capture_check.py、accuracy_bench.py、
                         gyro_calibrate.py、make_tracking_target.py、pull_sessions.sh、renew_install.sh
 docs/                   PROTOCOL / TRUTH-EXTRACT / VIDEO-CALIBRATION / L1-ACCEPTANCE /
-                        L1-DATASET-V1 / ERROR-BUDGET / GYRO-CALIBRATION / INSTALL / PRECISION-100X
+                        L1-DATASET-V1 / ERROR-BUDGET / GYRO-CALIBRATION / INSTALL / PRECISION-100X /
+                        HORIZONTAL-MODE
 bench/                  精度台：从 session JSON 的 raw 包重放真实 Swift 引擎
 ```
 
@@ -72,8 +73,9 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 ## 5. 数据格式
 
 - `mfx_<ts>.csv`：`rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s`（6 位小数）
-- `mfx_<ts>.json`：`schema:2` + `device/startedAt/savedAt/reps[{samples:{t,v,a}}]/raw[]`
-- `mfx_<ts>_capture.json`：`kind:"capture"` + `packetCount` + `raw[]`（没有 reps）
+- `mfx_<ts>.json`：`schema:2` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
+  + `device/startedAt/savedAt/reps[{samples:{t,v,a}}]/raw[]`
+- `mfx_<ts>_capture.json`：`kind:"capture"` + `packetCount` + `raw[]` + 可选 `motionMode`（没有 reps）
 - `raw` 每项：`t`（设备时间，秒，自首个加速度包）、`arrival`（会话开始后的墙钟秒）、`kind`（`a`=EA03 / `g`=EA04）、`counter`（16 bit）、`hex`（20 字节原包）
 
 ## 6. 协议要点（详见 docs/MFX-PROTOCOL.md）
@@ -103,6 +105,11 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 `试片-拍摄要求.md`（动作：横向 0.6–0.8 m / 6–8 s，头尾各 1 s 静止）、`film/试片-实拍-A0x-*.md`
 （每条实拍的判定）、`film/A09-位置真值.*`（240 fps 亚像素真值 CSV）、`film/CAL-*`（定标帧）。
 
+**横向滚只验视频链（竖直模式下），验不了 app**：竖直模式只把加速度投影到重力方向
+（`up = g/|g|`），水平运动投影恒 0。竖直设备线必须**纵向**（深蹲/推举），拍法见
+`tracking-storyboard/tune-场次表.md` §2 + `film/纵向-拍摄卡.md`；水平模式（单向推）另拍，
+见 `film/水平-拍摄卡.md` + `docs/HORIZONTAL-MODE.md`。
+
 ## 8. 拍摄 / 判读的硬性口径（吃了很多次亏换来）
 
 1. **帧率**：交**原始 240 fps `.mov`**。慢动作导出（30 fps）也能用来看，但时间轴是变速斜坡，**不能拿它算速度**。
@@ -114,7 +121,7 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-21）
+## 9. 当前状态（2026-12-22）
 
 - App：**0.2.0**（记录页改为读 `Documents/sessions/` 的全部存档；版本号没动）。
   记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
@@ -122,13 +129,37 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
   退出后台、断连、按 ↺、停止模拟都会强制补写 capture 尾部（不再受 5 s 节流影响）。
 - 精度：`docs/L1-BASELINE.md` 里的 2026-12-15b 是**开发集、参考等级 C，不能用于验收**。
 - 本周视频侧：A01–A09 方向已收敛（A09：0.75 m / 6.4 s / 117 mm/s，位置真值已成 CSV）；
-  T01（12-21）视频侧 0.83 m / 5.2 s / 160 mm/s（按 Ø60 盘定尺度），**设备侧丢失、需重录**。
-- 12 组 tune 场计划见 `tracking-storyboard/tune-场次表.md`（T01–T12，含"哪些必须开硬件"）。
-- 设备侧数据一旦拿到：按拍杆尖峰对齐 → 残差 / RMS / 相位差 / scale，再谈 12 组。
+  T01（12-21）视频侧 0.83 m / 5.2 s / 160 mm/s（按 Ø60 盘定尺度），**设备侧丢失**。
+  T01 重拍（12-22 15:45，`IMG_8831.MOV`）视频侧 **0.747 m / 6.90 s / 108 mm/s**（尺度三路互校 ≤1.5%，
+  陀螺滚动互校 0.7%）；设备侧仍是 **0 rep**：传感器随滚杆自转（陀螺 3.3 rad/s、重力方向扫 170°），
+  引擎按固定姿态积分只能看到"重力在转"；且 0.110 m/s 低于引擎 0.12 m/s 峰值门限。
+  判读：`tracking-storyboard/film/T01-实拍-检查-1222.md`。再拍要把传感器装到**不转**的轴座/滑车上。
+- tune 计划已拆两条线（`tracking-storyboard/tune-场次表.md`）：**光学线** T00/T04–T07/T12
+  （横向滚，只验视频，不开设备）；**设备线** V1–V6（纵向深蹲，才判残差/相位/scale）。
+  本轮先只拍设备线，光学线按需再补。
+- 设备线数据拿到后：按敲杆尖峰对齐 → 残差 / RMS / 相位差 / scale，再谈验收。
+- **动作方向入口（2026-12-22）**：训练页顶部「竖直 / 水平」分段，持久化在
+  `@AppStorage("mfx.motionMode")`，默认竖直；录制中不切轴，选择排队到下一组；
+  切方向会新开一场（旧组先按旧模式归档）。
+  记录页对 JSON 里 `motionMode=horizontal` 的会话加「水平」标签，旧会话按竖直（不显示）。
+  **水平模式 v1 = 雪橇推单向**：引擎侧 `MFXMotionMode.horizontal` + 水平轴学习已落地，
+  App 侧已接线，**尚未跑水平 validation**（旧 12-15b 是竖直集，不能判定）。
+  不支持：**划船机往返**（净位移≈0，`reversalSplit` v1 保持 false）、**滚杆 / 传感器自转**
+  （动作内姿态按固定处理，轴会被转摆）。口径见 `docs/HORIZONTAL-MODE.md`，
+  拍法见 `tracking-storyboard/film/水平-拍摄卡.md`。
 
 ## 10. 坑清单
 
 - **慢放导出 ≠ 原片**：5.85× 或 8× 的 30 fps 文件，速度会被算错 5–8 倍；音频也被拉慢。
+- **竖直模式下横向动作测不到**：竖直模式只投影重力方向，水平位移/速度在数学上恒为 0——
+  换速度、换门限、开陀螺都没用。水平动作要开**水平模式**（单向推）；不开设备只拍横向片时，
+  也只验视频。
+- **划船机往返不能用水平 v1**：一次来回净位移 ≈0，v1 只认「静置分隔的一段运动 + 净位移」，
+  往返会被抵成 0（`tooSmall`）或被并成一段；v1 不做折返点切分（`reversalSplit` 是 v1.1 的钩子）。
+  滚杆 / 自转同理：传感器在转，动作内固定的行程轴失效。划船等往返版本；拍水平片要把传感器
+  绑在**不转**的车体上。
+- **iPhone 的“240 fps”是名义值**：最近三条实测 214.4 / 215.3 / 215.3 fps（容器里缺 ~11% 帧）。
+  真值按帧 pts 计时间，别用 `帧号/240`；每条片先跑 `Tools/clip_audit.py`。
 - **`guard !reps.isEmpty`**：没判出 rep 的会话以前直接丢——已改为写 capture sidecar。
 - **实心圆靶**：读不出朝向，滚动时姿态信号断；用 L1v2（环+十字+45° 缺口）。
 - **devicectl 复制**：`~/Documents` 顶层被 TCC 挡（`ls` 会报 Operation not permitted），但子目录可读；
@@ -140,6 +171,8 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 
 ```bash
 swift test                                   # MFXCore 单元测试（macOS）
+xcodebuild -project MFXApp.xcodeproj -scheme MFXApp -destination 'generic/platform=iOS Simulator' build
+                                             # App 侧编译：swift build 不覆盖 SwiftUI，改 UI 必须跑这条
 xcodebuild -project MFXApp.xcodeproj -scheme MFXApp -destination 'platform=iOS Simulator,name=iPhone 17' test
 .venv/bin/python -m unittest discover -s Tools/tests -v   # 真值工具
 ```

@@ -153,7 +153,8 @@ public enum MFXSessionArchive {
         in base: URL = appDocumentsDirectory,
         retention: Int = retentionLimit,
         deviceName: String? = nil,
-        raw: [RawPacket] = []
+        raw: [RawPacket] = [],
+        motionMode: MFXMotionMode = .vertical
     ) throws -> URL? {
         guard !reps.isEmpty else { return nil }
 
@@ -171,7 +172,8 @@ public enum MFXSessionArchive {
             reps: reps,
             startedAt: startedAt,
             deviceName: deviceName,
-            raw: raw
+            raw: raw,
+            motionMode: motionMode
         ) {
             let jsonURL = directory.appendingPathComponent(jsonFileName(for: startedAt))
             do {
@@ -215,6 +217,9 @@ public enum MFXSessionArchive {
 
         let schema: Int
         let device: String
+        /// Which axis the engine integrated along. Optional on purpose: files
+        /// written before 2026-12-22 do not carry it and mean `.vertical`.
+        let motionMode: String?
         let startedAt: String
         let savedAt: String
         let reps: [Rep]
@@ -234,7 +239,8 @@ public enum MFXSessionArchive {
         startedAt: Date,
         deviceName: String?,
         savedAt: Date = Date(),
-        raw: [RawPacket] = []
+        raw: [RawPacket] = [],
+        motionMode: MFXMotionMode = .vertical
     ) -> SessionFile {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -242,6 +248,7 @@ public enum MFXSessionArchive {
         return SessionFile(
             schema: jsonSchemaVersion,
             device: deviceName ?? "unknown",
+            motionMode: motionMode.rawValue,
             startedAt: formatter.string(from: startedAt),
             savedAt: formatter.string(from: savedAt),
             reps: reps.map { rep in
@@ -267,7 +274,8 @@ public enum MFXSessionArchive {
         reps: [RepSummary],
         startedAt: Date,
         deviceName: String?,
-        raw: [RawPacket] = []
+        raw: [RawPacket] = [],
+        motionMode: MFXMotionMode = .vertical
     ) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -275,7 +283,8 @@ public enum MFXSessionArchive {
             reps: reps,
             startedAt: startedAt,
             deviceName: deviceName,
-            raw: raw
+            raw: raw,
+            motionMode: motionMode
         ))
     }
 
@@ -289,6 +298,8 @@ public enum MFXSessionArchive {
         let schema: Int
         let kind: String
         let device: String
+        /// See `SessionFile.motionMode`: optional, absent ⇒ vertical.
+        let motionMode: String?
         let startedAt: String
         let savedAt: String
         let packetCount: Int
@@ -314,7 +325,8 @@ public enum MFXSessionArchive {
         startedAt: Date,
         deviceName: String?,
         savedAt: Date = Date(),
-        raw: [RawPacket]
+        raw: [RawPacket],
+        motionMode: MFXMotionMode = .vertical
     ) throws -> Data {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -322,6 +334,7 @@ public enum MFXSessionArchive {
             schema: jsonSchemaVersion,
             kind: "capture",
             device: deviceName ?? "unknown",
+            motionMode: motionMode.rawValue,
             startedAt: formatter.string(from: startedAt),
             savedAt: formatter.string(from: savedAt),
             packetCount: raw.count,
@@ -338,7 +351,8 @@ public enum MFXSessionArchive {
         startedAt: Date,
         in base: URL = appDocumentsDirectory,
         deviceName: String? = nil,
-        raw: [RawPacket]
+        raw: [RawPacket],
+        motionMode: MFXMotionMode = .vertical
     ) throws -> URL? {
         guard !raw.isEmpty else { return nil }
         let directory = directory(in: base)
@@ -350,7 +364,8 @@ public enum MFXSessionArchive {
         let data = try captureData(
             startedAt: startedAt,
             deviceName: deviceName,
-            raw: raw
+            raw: raw,
+            motionMode: motionMode
         )
         try data.write(to: url, options: .atomic)
         prune(in: directory, keeping: retentionLimit)
@@ -501,6 +516,25 @@ public enum MFXSessionArchive {
             return header.device
         }
         return nil
+    }
+
+    /// Motion mode a session was recorded in.
+    ///
+    /// The field is optional in the sidecar: sessions written before
+    /// 2026-12-22 (and any CSV-only session) never had it, and they are all
+    /// vertical, so a missing field reads as `.vertical`.
+    public static func motionMode(for session: ArchivedSession) -> MFXMotionMode {
+        struct ModeHeader: Decodable {
+            let motionMode: String?
+        }
+        let decoder = JSONDecoder()
+        for url in [session.jsonURL, session.captureURL].compactMap({ $0 }) {
+            guard let data = try? Data(contentsOf: url),
+                  let header = try? decoder.decode(ModeHeader.self, from: data)
+            else { continue }
+            return header.motionMode.flatMap(MFXMotionMode.init(rawValue:)) ?? .vertical
+        }
+        return .vertical
     }
 
     // MARK: - Export
