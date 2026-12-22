@@ -123,7 +123,7 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 
 ## 9. 当前状态（2026-12-22）
 
-- App：**0.2.0**（记录页改为读 `Documents/sessions/` 的全部存档；版本号没动）。
+- App：**0.3.0**（记录页读 `Documents/sessions/` 的全部存档；本次因水平模式升到 0.3.0/build 2）。
   记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
   （`session,kind,rep,…`）或整目录 ZIP（写到 `Documents/exports/`）；单场点开可单独分享 CSV/JSON。
   退出后台、断连、按 ↺、停止模拟都会强制补写 capture 尾部（不再受 5 s 节流影响）。
