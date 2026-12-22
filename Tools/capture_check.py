@@ -294,6 +294,7 @@ def check_truth(
         checks.append(Check("reference budget", WARN, "no truth_qa.json: cannot judge whether the reference is precise enough"))
         return checks
     qa = load_json(qa_path)
+    time_base = qa.get("timeBase")
     if qa.get("warnings"):
         checks.append(Check("truth QA warnings", WARN, "; ".join(str(w) for w in qa["warnings"][:4])))
     tracking = qa.get("tracking", {})
@@ -305,9 +306,55 @@ def check_truth(
     else:
         checks.append(Check("tracking quality", FAIL, f"qualityP05 {quality_p05:.2f}: occlusion or a weak target"))
 
+    dropped = qa.get("droppedFrames")
+    frames_raw = qa.get("framesDecodedRaw")
+    sample_fps = qa.get("sampleFps") or qa.get("sourceFps")
+    if time_base == "pts+cfr" and isinstance(dropped, int) and dropped > 2:
+        expected = (frames_raw + dropped) if isinstance(frames_raw, int) else None
+        percent = 100.0 * dropped / expected if expected else None
+        detail = f"{dropped} frames missing"
+        if percent is not None:
+            detail += f" ({percent:.0f}%)"
+        detail += (
+            f": truth is resampled on the {sample_fps:g} fps grid with duplicated frames; "
+            "usable as tune data, but a frame-complete clip has lower timing uncertainty"
+            if sample_fps
+            else ": truth is resampled on the CFR grid with duplicated frames"
+        )
+        checks.append(Check("video frame completeness", WARN, detail))
+    elif time_base == "pts+cfr":
+        frame_label = f"{frames_raw} frames" if isinstance(frames_raw, int) else "frames"
+        checks.append(
+            Check(
+                "video frame completeness",
+                PASS,
+                f"{frame_label} on the pts grid, no missing frames",
+            )
+        )
+
     slow = qa.get("slowMotionFactor")
     if slow is None:
         checks.append(Check("slow-motion factor", WARN, "not reported"))
+    elif time_base == "pts+cfr":
+        # With the pts+CFR time base the decoded duration already equals the
+        # container duration, so the factor is ~1 by construction.
+        if abs(slow - 1.0) <= 0.05:
+            checks.append(
+                Check(
+                    "slow-motion factor",
+                    PASS,
+                    f"{slow:.2f}x (pts-resampled at the source rate; no slow-motion container)",
+                )
+            )
+        else:
+            checks.append(
+                Check(
+                    "slow-motion factor",
+                    FAIL,
+                    f"{slow:.2f}x with a pts time base: duration and frame pts disagree; "
+                    "check --source-fps or the video export",
+                )
+            )
     elif abs(slow - round(slow)) <= 0.05 and round(slow) >= 2:
         checks.append(Check("slow-motion factor", PASS, f"{slow:.2f}x (integer, as expected for a slow-motion container)"))
     else:
