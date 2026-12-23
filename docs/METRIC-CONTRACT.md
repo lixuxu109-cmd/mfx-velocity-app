@@ -21,9 +21,9 @@
 - 内部计算全部是 `Double`，不中途舍入。JSON 保存全精度 Double。
 - CSV 只保留既有的 6 列（`MFXSessionArchive.csvHeader`），数值 6 位小数；
   新指标 **不进 CSV**，只在 JSON。
-- 可见精度（当前基线 UI）：单组明细峰值/均速/幅度约 3 位小数，训练页均速约
-  2 位小数，标定系数 4 位小数。**显示位数不是准确度，也不是不确定度**；
-  MPV、推进时间、VL 在 UI 中的展示由 UI 分支决定，本文件不规定显示位数。
+- 可见精度（v0.4 UI）：速度类（实时瞬时、峰值、MCV、MPV）2 位小数；幅度/位移
+  3 位小数；时长 2 位；标定系数 4 位小数。**显示位数不是准确度，也不是不确定度**。
+  VL 不在 UI 显示（未实现）。
 - 任何结论都要带设备、装夹、负荷、动作、算法/标定版本；同一场里的
   “最好一组”不是测量真值。
 
@@ -37,9 +37,9 @@
 | 字段 | 含义（本版口径） | 状态 |
 |---|---|---|
 | **MCV** `meanVelocity` | 向心段平均速度：竖直模式为 `(x[summit] − x[bottom]) / (t[summit] − t[bottom])`（端点去趋势后的行程 / 时间）；水平模式为净行程 / 窗口时长。CSV 列仍叫 `mean_velocity_mps`。 | **已实现**（engine 现行为 `meanVelocity`） |
-| **MPV** `meanPropulsiveVelocity` | 推进段平均速度：从向心段起点到**线性加速度首次 < −g 之前**（制动开始点）；即只对推进段位移 / 推进段时间取平均。线性加速度 = 投影后加速度减去重力分量。 | 字段与 schema 3 已定义并接线；推进段检测由 v0.4 engine 实现。**若引擎未给出推进段结果（旧引擎或无制动），默认回退为 `meanVelocity`**（见 §2.1） |
-| `propulsiveTime` | 推进段时长（s）；无法/不需要切分时为 0。 | 字段已定义、schema 3 已写；由 engine 产出 |
-| `concentricFirst` | 该 rep 的测量窗口以向心开始、之前没有离心（例如从地面起的硬拉第一组）。只有 engine 的 `concentricFirstAllowed` 打开时才产出。 | 字段已定义、schema 3 已写；由 engine 产出 |
+| **MPV** `meanPropulsiveVelocity` | 推进段平均速度：从向心段起点到**线性加速度首次 < −g 之前**（制动开始点）；即只对推进段位移 / 推进段时间取平均。线性加速度 = 投影后加速度减去重力分量。 | **已实现**（v0.4 engine）。**若没有制动段（或水平模式/旧文件），回退为 `meanVelocity`**（见 §2.1） |
+| `propulsiveTime` | 推进段时长（s）；无制动/未切分时 = 整个向心段时间（旧文件缺失）。 | **已实现**，JSON schema 3 可选字段；水平模式 = 窗口时长 |
+| `concentricFirst` | 该 rep 的测量窗口以向心开始、之前没有离心（例如从地面起的硬拉第一组）。只有 engine 的 `concentricFirstAllowed` 打开时才产出。 | **已实现**，JSON schema 3 可选字段；旧文件默认 false |
 | **peak** `peakVelocity` | 向心段内最大瞬时速度。竖直模式：`bottom…summit` 中 `v > 0` 的最大值；水平模式：整个窗口 `|v|` 的最大值。 | **已实现**（`peakVelocity`，CSV 列 `peak_velocity_mps`） |
 | **ROM** `distance` | 向心段位移 / 行程。竖直模式：端点去趋势后的 `x[summit] − x[bottom]`；水平模式：单调推的净行程并做尾部残留偏置修正，取绝对值。 | **已实现**（`distance`，CSV 列 `distance_m`） |
 | `duration` | rep 窗口时长（开始到最后静止） | **已实现**（CSV 列 `duration_s`） |

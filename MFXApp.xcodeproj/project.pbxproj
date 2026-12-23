@@ -18,6 +18,7 @@
 		32CB6AB6DFFACA9C0EA230D7 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A29F286CD400A88572B9A34E /* RootView.swift */; };
 		4E4B43A6CD2E9B242658A987 /* MFXProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6BE8ADB5F07C5B2E5128F8E /* MFXProtocolTests.swift */; };
 		55A5317C427C1CC26840611F /* MFXSessionArchiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F207F169013DAF5EBF1633E2 /* MFXSessionArchiveTests.swift */; };
+		59C481AD7A75EC7F68E089DD /* MFXDeviceInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DEE54F1A72FC34F803B9880 /* MFXDeviceInfo.swift */; };
 		68E74251BD9C5704FAAEA377 /* Readings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924679A2BE51296DAB5324B7 /* Readings.swift */; };
 		6C28449AE2F7EBE0FAEEBC97 /* GATTInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DDF369724CCC725C2EF56E /* GATTInfo.swift */; };
 		6DE928250648F0560564894A /* MFXSessionArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 474293B6CD3FD28388E35A31 /* MFXSessionArchive.swift */; };
@@ -31,6 +32,7 @@
 		A657322B6B31F27A9820A61B /* MFXPacketClockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D502CF812DBC01CB289D346F /* MFXPacketClockTests.swift */; };
 		AF6E0E1CE275B41707E65179 /* MFXSessionMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BF4CCB96DAA7A5724331798 /* MFXSessionMetadata.swift */; };
 		BC209FDE48B7158045C25408 /* TrainingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B934EC0CC23018EA2D9E6388 /* TrainingView.swift */; };
+		C3B2861118E3999B88DA7002 /* MFXDeviceInfoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 476EF9724308223D3C7B0129 /* MFXDeviceInfoTests.swift */; };
 		C77B16C51DD2CA542556B42B /* RepDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4AF910EA89D881B9B30FAD /* RepDetailSheet.swift */; };
 		CB3B24C6851004A8DA9B5C92 /* CalibrationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A2165CD07F97681EA001A01 /* CalibrationSheet.swift */; };
 		D03AC62FC51FDE1D5D51E395 /* ZoneScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE54FD1BD620F992A7415C7 /* ZoneScale.swift */; };
@@ -40,6 +42,7 @@
 		D74CE8F41659C4BBBB695765 /* MFXCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = D07F9381E564AB71631929D8 /* MFXCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		DE7A4E03A048B2951CD8DED2 /* MFXConnectionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F98B1F5358A7BD96E1D90A28 /* MFXConnectionState.swift */; };
 		DF93AF329F845D2CC026BB44 /* MFXCalibration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E1928E764343C3A3958FC19 /* MFXCalibration.swift */; };
+		E12099A0CFC2528BD30DE149 /* MFXRepSegmentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44529E3140519C0F9821A25E /* MFXRepSegmentationTests.swift */; };
 		E5ADAE7D94D99FB18B4E53E0 /* MFXMotionEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FEBA7265C3E1DAA6793500 /* MFXMotionEngineTests.swift */; };
 		E8845315E0956483CEF0C1F7 /* MFXGyroCalibrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CC98B1439F20DBB38DA1F0E /* MFXGyroCalibrationTests.swift */; };
 		F169F8A3BEE9C21CC56E56A2 /* MFXCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = D07F9381E564AB71631929D8 /* MFXCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -99,8 +102,11 @@
 		300FCA85B291D15120E682B6 /* MFXAppTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MFXAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3A66D4C78E1626B8AFC840A1 /* MFXMotionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXMotionEngine.swift; sourceTree = "<group>"; };
 		3A8573BFF7F30F3431CECABC /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		3DEE54F1A72FC34F803B9880 /* MFXDeviceInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDeviceInfo.swift; sourceTree = "<group>"; };
 		3E1928E764343C3A3958FC19 /* MFXCalibration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXCalibration.swift; sourceTree = "<group>"; };
+		44529E3140519C0F9821A25E /* MFXRepSegmentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXRepSegmentationTests.swift; sourceTree = "<group>"; };
 		474293B6CD3FD28388E35A31 /* MFXSessionArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXSessionArchive.swift; sourceTree = "<group>"; };
+		476EF9724308223D3C7B0129 /* MFXDeviceInfoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDeviceInfoTests.swift; sourceTree = "<group>"; };
 		4772BC25B6269D961200BB1E /* MFXSessionRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXSessionRecorderTests.swift; sourceTree = "<group>"; };
 		4DEDA3837D4267EFEACBC905 /* MFXDeviceMatchingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MFXDeviceMatchingTests.swift; sourceTree = "<group>"; };
 		569D5AEFE4A612B1FEB03C7E /* VelocityZoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VelocityZoneTests.swift; sourceTree = "<group>"; };
@@ -182,11 +188,13 @@
 			isa = PBXGroup;
 			children = (
 				686ECE76BAEE6C7AFCAAC983 /* MFXCalibrationTests.swift */,
+				476EF9724308223D3C7B0129 /* MFXDeviceInfoTests.swift */,
 				4DEDA3837D4267EFEACBC905 /* MFXDeviceMatchingTests.swift */,
 				7CC98B1439F20DBB38DA1F0E /* MFXGyroCalibrationTests.swift */,
 				17FEBA7265C3E1DAA6793500 /* MFXMotionEngineTests.swift */,
 				D502CF812DBC01CB289D346F /* MFXPacketClockTests.swift */,
 				A6BE8ADB5F07C5B2E5128F8E /* MFXProtocolTests.swift */,
+				44529E3140519C0F9821A25E /* MFXRepSegmentationTests.swift */,
 				F207F169013DAF5EBF1633E2 /* MFXSessionArchiveTests.swift */,
 				4772BC25B6269D961200BB1E /* MFXSessionRecorderTests.swift */,
 				70592A4BA0B8251052447492 /* ReplayFixture.swift */,
@@ -263,6 +271,7 @@
 			isa = PBXGroup;
 			children = (
 				22DDF369724CCC725C2EF56E /* GATTInfo.swift */,
+				3DEE54F1A72FC34F803B9880 /* MFXDeviceInfo.swift */,
 				8BF4CCB96DAA7A5724331798 /* MFXSessionMetadata.swift */,
 				924679A2BE51296DAB5324B7 /* Readings.swift */,
 				22C40FD60BB218E07E7D361C /* VelocityZone.swift */,
@@ -417,6 +426,7 @@
 				DF93AF329F845D2CC026BB44 /* MFXCalibration.swift in Sources */,
 				DE7A4E03A048B2951CD8DED2 /* MFXConnectionState.swift in Sources */,
 				96BCE717A628798154129216 /* MFXDemoPlayback.swift in Sources */,
+				59C481AD7A75EC7F68E089DD /* MFXDeviceInfo.swift in Sources */,
 				F9C0FB418EE54DC7366470A9 /* MFXGyroCalibration.swift in Sources */,
 				9720C5A9A6ABFFD6540C7924 /* MFXMotionEngine.swift in Sources */,
 				D30B69FC4F42C2C327B56DE0 /* MFXPacketClock.swift in Sources */,
@@ -434,11 +444,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				8E09831BF90522DFCD147DB8 /* MFXCalibrationTests.swift in Sources */,
+				C3B2861118E3999B88DA7002 /* MFXDeviceInfoTests.swift in Sources */,
 				02FA3B1C98379BBB4B614608 /* MFXDeviceMatchingTests.swift in Sources */,
 				E8845315E0956483CEF0C1F7 /* MFXGyroCalibrationTests.swift in Sources */,
 				E5ADAE7D94D99FB18B4E53E0 /* MFXMotionEngineTests.swift in Sources */,
 				A657322B6B31F27A9820A61B /* MFXPacketClockTests.swift in Sources */,
 				4E4B43A6CD2E9B242658A987 /* MFXProtocolTests.swift in Sources */,
+				E12099A0CFC2528BD30DE149 /* MFXRepSegmentationTests.swift in Sources */,
 				55A5317C427C1CC26840611F /* MFXSessionArchiveTests.swift in Sources */,
 				F1ACCF13554EC069BA2C257E /* MFXSessionRecorderTests.swift in Sources */,
 				04091C77520950A0FA9E089D /* ReplayFixture.swift in Sources */,
@@ -612,7 +624,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEFINES_MODULE = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
@@ -621,7 +633,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = MFXCore;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mfx.core;
 				PRODUCT_NAME = MFXCore;
 				SDKROOT = iphoneos;
@@ -651,7 +663,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEFINES_MODULE = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
@@ -660,7 +672,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = MFXCore;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mfx.core;
 				PRODUCT_NAME = MFXCore;
 				SDKROOT = iphoneos;
@@ -675,7 +687,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = MFX;
@@ -688,7 +700,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mfx.velocityapp;
 				PRODUCT_NAME = MFX;
 				SDKROOT = iphoneos;
@@ -703,7 +715,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = MFX;
@@ -716,7 +728,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mfx.velocityapp;
 				PRODUCT_NAME = MFX;
 				SDKROOT = iphoneos;

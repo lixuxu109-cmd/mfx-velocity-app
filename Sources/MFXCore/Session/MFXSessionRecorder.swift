@@ -422,21 +422,6 @@ public final class MFXSessionRecorder: ObservableObject {
 
     // MARK: - Provenance
 
-    /// Read a stored Bool property by its contract name. The two v0.4 engine
-    /// switches are added on the engine branch in parallel; while this
-    /// worktree's engine does not have them, the documented defaults apply.
-    /// Mirror sees the stored properties once merged (no code change needed).
-    private static func engineFlag(
-        _ name: String,
-        default defaultValue: Bool,
-        on engine: MFXMotionEngine
-    ) -> Bool {
-        for child in Mirror(reflecting: engine).children where child.label == name {
-            if let value = child.value as? Bool { return value }
-        }
-        return defaultValue
-    }
-
     private func makeProvenance() -> MFXSessionProvenance {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = (info["CFBundleShortVersionString"] as? String)
@@ -462,12 +447,8 @@ public final class MFXSessionRecorder: ObservableObject {
             gyroscopeAxisSigns: engine.gyroscopeAxisSigns,
             settleQuietTime: engine.settleQuietTime,
             armingQuietTime: engine.armingQuietTime,
-            continuousRepsEnabled: Self.engineFlag(
-                "continuousRepsEnabled", default: true, on: engine
-            ),
-            concentricFirstAllowed: Self.engineFlag(
-                "concentricFirstAllowed", default: false, on: engine
-            ),
+            continuousRepsEnabled: engine.continuousRepsEnabled,
+            concentricFirstAllowed: engine.concentricFirstAllowed,
             recordedAt: formatter.string(from: Date())
         )
     }

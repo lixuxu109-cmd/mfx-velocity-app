@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-22。
+> 最后核对：2026-12-23。
 
 ## 1. 这是什么
 
@@ -128,9 +128,27 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-22）
+## 9. 当前状态（2026-12-23）
 
-- App：**0.3.0**（记录页读 `Documents/sessions/` 的全部存档；本次因水平模式升到 0.3.0/build 2）。
+**v0.4（2026-12-23，10 个盲点修复）**
+
+- App：**0.4.0 / build 3**。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+  `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
+  0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
+- 引擎：`continuousRepsEnabled=true`（连续组在顶部掉头处切分，0.1 s 确认，不再等 1.2 s
+  静置或整段丢弃）；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开，允许向心优先 rep）；
+  竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。见 `docs/REP-SEMANTICS.md`。
+  **只有合成/单元测试覆盖，没有真机 validation；旧 L1 数据要带新默认重跑。**
+- 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」
+  「注意疲劳」等无依据建议；速度分区只对竖直完成组均速显示；水平标 Beta。见
+  `docs/PRODUCT-STATUS.md`、`docs/OPEN-DECISIONS.md`、`docs/DISTRIBUTION.md`。
+- 统计/口径：`docs/METRIC-CONTRACT.md`、`docs/STATISTICS.md`、`docs/SCHEMA-V3.md`、
+  `docs/DEVICE-REGISTERS.md`；`Tools/metric_stats.py`（bias/MAE/Deming/Bland–Altman/bootstrap，
+  `--gauge-rr` 做装夹 R&R）。10 个盲点的逐条状态见 `docs/AUDIT-2026-12-23.md`。
+- 没修的（需要物理实验或 owner 决定）：真机装夹 R&R、拉线编码器 L2 参考、滚动快门、
+  EB00 寄存器、TestFlight/法务、VL/power。见 `docs/AUDIT-2026-12-23.md` 与 `docs/OPEN-DECISIONS.md`。
+
+- App 0.3.0 起：记录页读 `Documents/sessions/` 的全部存档。
   记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
   （`session,kind,rep,…`）或整目录 ZIP（写到 `Documents/exports/`）；单场点开可单独分享 CSV/JSON。
   退出后台、断连、按 ↺、停止模拟都会强制补写 capture 尾部（不再受 5 s 节流影响）。
