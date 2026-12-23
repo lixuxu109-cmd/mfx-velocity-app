@@ -48,6 +48,19 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     /// sign of `x_end − x_start` along the learned travel axis, so a UI can
     /// tell a forward push from a backward one.
     public let direction: Double
+    /// Mean propulsive velocity (m/s) of the concentric phase — the average
+    /// from the start of the concentric to the end of the propulsive phase
+    /// (where linear acceleration drops below −g, i.e. braking starts).
+    /// Equals `meanVelocity` when no braking phase is detected, in horizontal
+    /// mode, or for concentric-first reps whose propulsive phase ends the
+    /// ascent. See docs/METRIC-CONTRACT.md.
+    public let meanPropulsiveVelocity: Double
+    /// Duration of the propulsive phase, seconds (0 when not computed).
+    public let propulsiveTime: Double
+    /// True when the measurement window began with an ascent — the rep had no
+    /// descent before the drive (deadlift from the floor, first rep only on
+    /// squat-style lifts). Only produced when `concentricFirstAllowed`.
+    public let concentricFirst: Bool
 
     public var id: Int { index }
     public var duration: TimeInterval { max(0, endTime - startTime) }
@@ -62,7 +75,10 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         sampleCount: Int,
         waveform: [MFXRepSample] = [],
         descentDriveCycles: Int = 1,
-        direction: Double = 1
+        direction: Double = 1,
+        meanPropulsiveVelocity: Double? = nil,
+        propulsiveTime: Double = 0,
+        concentricFirst: Bool = false
     ) {
         self.index = index
         self.startTime = startTime
@@ -74,6 +90,9 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         self.waveform = waveform
         self.descentDriveCycles = descentDriveCycles
         self.direction = direction
+        self.meanPropulsiveVelocity = meanPropulsiveVelocity ?? meanVelocity
+        self.propulsiveTime = propulsiveTime
+        self.concentricFirst = concentricFirst
     }
 }
 
