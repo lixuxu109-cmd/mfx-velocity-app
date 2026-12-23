@@ -54,6 +54,16 @@ open MFXApp.xcodeproj
 - **单组回看（记录页点开）**：同一套纸面语言画一条速度曲线——零线、正向填充、峰值红点、最低点虚线，下面用一句话说明循环次数与判定规则。
 - **共用领域模型**：`VelocityZone`（力量 / 加速力量 / 力量速度 / 速度力量 / 速度，阈值 0.50 / 0.75 / 1.00 / 1.30 m/s，Bryan Mann · GymAware 常用表，属训练处方参考而非生理硬边界）。
 
+## v0.4 界面 / 声明变更
+
+（上文「界面设计」里的训练页实时五段速度分区条与记录页小结，v0.4 起按以下口径调整。）
+
+- **训练页**巨型读数改为「实时 · 瞬时速度」并标明「非最终 rep 成绩」；实时速度统一 2 位小数（CSV/JSON 仍全精度）。实时刻度只画**速度绝对值**的 m/s 刻度，不再把离心或水平瞬时速度套进力量/速度分区；新增「本组 · 最近完成」的均速/峰值一瞥值。
+- **记录页**删除「注意疲劳」「可以继续加 2.5–5 kg」等无依据建议，只陈述已记录数据（峰值差注明「不等同于疲劳证据」）。速度分区仅用于**竖直完成组均速**；水平 Beta 不显示分区，详情显示 MPV（与 MCV 差 ≥0.005 m/s 时）、「向心优先」标签。
+- **本场信息**入口为原生 `.sheet` 表单：动作（深蹲/硬拉/卧推/推举/雪橇推/其他）、负荷 kg、运动员、组序号、目标次数、备注 → `MFXSessionMetadata`；选「硬拉」时打开引擎的 `concentricFirstAllowed`。
+- **水平模式**在训练页、记录页与单组回看标「Beta」：已接线，尚未 validation，不承诺精度；不支持往返/滚杆。
+- 对外口径见 [docs/PRODUCT-STATUS.md](docs/PRODUCT-STATUS.md)，待 owner 决定见 [docs/OPEN-DECISIONS.md](docs/OPEN-DECISIONS.md)，分发与隐私见 [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)，指标定义见 [docs/METRIC-CONTRACT.md](docs/METRIC-CONTRACT.md)。
+
 ## 架构
 
 ```
