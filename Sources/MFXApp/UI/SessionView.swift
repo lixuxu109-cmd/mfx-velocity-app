@@ -116,7 +116,7 @@ struct SessionView: View {
 
     private var zoneCounts: [(zone: VelocityZone, count: Int)] {
         VelocityZone.allCases.map { zone in
-            (zone, reps.filter { VelocityZone.zone(for: speed($0.meanVelocity)) == zone }.count)
+            (zone, reps.filter { VelocityZone.zone(for: abs($0.meanVelocity)) == zone }.count)
         }
     }
 
@@ -124,6 +124,10 @@ struct SessionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
+
+                if !session.metadata.isEmpty {
+                    sessionContext
+                }
 
                 if !hasAnyRecord {
                     emptyState
@@ -243,7 +247,25 @@ struct SessionView: View {
     }
 
     private var currentModeSuffix: String {
-        currentIsHorizontal ? " · 水平" : ""
+        currentIsHorizontal ? " · 水平 Beta" : ""
+    }
+
+    /// What the athlete/coach entered for this session. The recorder owns the
+    /// metadata lifecycle; the record page only reads it back.
+    private var sessionContext: some View {
+        let summary = SessionExercisePresentation.summary(session.metadata, includeNotes: true)
+        return Group {
+            if let summary {
+                Text("本场信息 · \(summary)")
+                    .font(Typeface.paperChinese(10))
+                    .lineSpacing(3)
+                    .foregroundStyle(Paper.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 10)
+            }
+        }
     }
 
     private var exportMenu: some View {
@@ -302,7 +324,7 @@ struct SessionView: View {
         HStack(spacing: 0) {
             totalCell(String(format: "%02d", reps.count), "组数")
             verticalRule
-            totalCell(String(format: "%.3f", peakOfSession), "最高峰值 m/s")
+            totalCell(String(format: "%.2f", peakOfSession), "最高峰值 m/s")
             verticalRule
             totalCell(String(format: "%.3f", totalRangeOfMotion), "总幅度 m")
         }
@@ -333,7 +355,7 @@ struct SessionView: View {
 
     private var ledger: some View {
         VStack(spacing: 0) {
-            RepLedgerHeader()
+            RepLedgerHeader(showsZone: !currentIsHorizontal)
                 .padding(.vertical, 8)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(Paper.rule).frame(height: 1)
@@ -360,10 +382,22 @@ struct SessionView: View {
 
     // MARK: - Zone distribution
 
+    @ViewBuilder
     private var zoneDistribution: some View {
+        if currentIsHorizontal {
+            horizontalZoneNote
+        } else {
+            verticalZoneDistribution
+        }
+    }
+
+    /// The classic velocity-zone table is a barbell coaching guideline. It is
+    /// only shown for completed vertical reps' mean velocity; horizontal push
+    /// thresholds have not been validated, so that mode gets no zone labels.
+    private var verticalZoneDistribution: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("强度分区 · 按均值速度")
+                Text("强度分区 · 完成组均速")
                     .font(Typeface.paperChinese(10))
                     .foregroundStyle(Paper.dim)
                 Spacer()
@@ -404,9 +438,24 @@ struct SessionView: View {
                     }
                 }
             }
+
+            Text("阈值来自常用杠铃速度分区表（Bryan Mann / GymAware），只作训练处方参考，不是生理边界；未对水平模式验证。")
+                .font(Typeface.paperChinese(9))
+                .lineSpacing(3)
+                .foregroundStyle(Paper.dim2)
+                .padding(.top, 2)
         }
         .padding(.horizontal, 24)
         .padding(.top, 16)
+    }
+
+    private var horizontalZoneNote: some View {
+        Text("水平 Beta 不显示力量/速度分区：分区阈值来自竖直杠铃动作，尚未对水平推进验证。")
+            .font(Typeface.paperChinese(9))
+            .lineSpacing(3)
+            .foregroundStyle(Paper.dim2)
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
     }
 
     private func zoneColor(_ zone: VelocityZone) -> Color {
@@ -435,20 +484,44 @@ struct SessionView: View {
         .padding(.top, 18)
     }
 
-    /// Coach-style note computed from the reps that were actually recorded.
+    /// A plain restatement of the recorded numbers — no coaching advice.
+    ///
+    /// The app does not know the load, exercise, prescribed target, RPE or
+    /// previous sets, so "add 2.5–5 kg" or "you are fatigued" would not be
+    /// evidence. A peak difference is only reported as a peak difference.
     private var sessionNote: String {
         guard let fastest = reps.max(by: { speed($0.peakVelocity) < speed($1.peakVelocity) }),
               let last = reps.last else { return "" }
 
-        let dominant = zoneCounts.max(by: { $0.count < $1.count })
-        let dominantText = dominant.map { "\($0.count) 组落在\($0.zone.label)区" } ?? ""
         let fastestPeak = speed(fastest.peakVelocity)
-        let drop = fastestPeak - speed(last.peakVelocity)
-        let dropText = drop > 0.03
-            ? String(format: "最后一组比最快一组慢 %.2f m/s，注意疲劳。", drop)
-            : "组间速度稳定，可以继续加 2.5–5 kg。"
+        var sentences = [
+            "本场最快峰值 \(String(format: "%.2f", fastestPeak)) m/s（第 \(fastest.index) 组）。"
+        ]
 
-        return "本场最快峰值 \(String(format: "%.2f", fastestPeak)) m/s（第 \(fastest.index) 组）；\(dominantText)。\(dropText)"
+        if !currentIsHorizontal,
+           let dominant = zoneCounts.max(by: { $0.count < $1.count }),
+           dominant.count > 0 {
+            sentences.append("\(dominant.count) 组落在\(dominant.zone.label)区（按完成组均速）。")
+        }
+
+        if last.index != fastest.index {
+            let lastPeak = speed(last.peakVelocity)
+            let drop = fastestPeak - lastPeak
+            if drop > 0.005 {
+                sentences.append(
+                    "末组（第 \(last.index) 组）峰值比本场最快低 \(String(format: "%.2f", drop)) m/s（峰值差，不等同于疲劳证据）。"
+                )
+            } else if drop < -0.005 {
+                sentences.append(
+                    "末组（第 \(last.index) 组）峰值比本场最快高 \(String(format: "%.2f", -drop)) m/s（峰值差，不等同于疲劳证据）。"
+                )
+            } else {
+                sentences.append("末组（第 \(last.index) 组）峰值与本场最快基本持平。")
+            }
+        }
+
+        sentences.append("以上只陈述已记录数据，不构成加重量或疲劳判断。")
+        return sentences.joined()
     }
 
     private var exportStamp: some View {
@@ -592,7 +665,7 @@ struct SessionView: View {
 
                         if entry.hasReps {
                             Text(String(
-                                format: "%d 组 · 峰值 %.3f m/s · 幅度 %.3f m",
+                                format: "%d 组 · 峰值 %.2f m/s · 幅度 %.3f m",
                                 entry.repCount,
                                 entry.peakVelocity,
                                 entry.totalDistance
@@ -671,7 +744,7 @@ struct SessionView: View {
     }
 
     private var footnote: some View {
-        Text("记录来自 MFX 传感器；每场训练自动写入 App 文稿（sessions/），导出文件在（exports/）。ZIP 里含 CSV 汇总与全分辨率原始包，可离线回放。")
+        Text("记录来自 MFX 传感器；每场训练自动写入 App 文稿（sessions/），导出文件在（exports/）。ZIP 里含 CSV 汇总与全分辨率原始包，可离线回放。界面速度保留 2 位小数、时长 2 位小数、位移 3 位小数，CSV/JSON 保留全精度。数值来自加速度积分，精度未验证；当前 L1 基线为单次受控深蹲开发集（参考等级 C），不能用于验收，详见 docs/L1-BASELINE.md。")
             .font(Typeface.paperChinese(10))
             .foregroundStyle(Paper.dim2)
             .padding(.horizontal, 24)
@@ -768,25 +841,55 @@ struct SessionView: View {
 
 // MARK: - Ledger rows (shared with the archived-session sheet)
 
-/// Small 「水平」 stamp for rows and headers of a horizontal session.
+/// Small 「水平 Beta」 stamp for rows and headers of a horizontal session.
 struct HorizontalModeTag: View {
     var body: some View {
-        Text("水平")
+        Text("水平 Beta")
             .font(Typeface.paperChinese(8, weight: .bold))
             .tracking(1)
             .foregroundStyle(Paper.red)
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
             .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 0.5))
-            .accessibilityLabel("水平模式")
+            .accessibilityLabel("水平模式 Beta，已接线但尚未 validation，不承诺精度")
+    }
+}
+
+/// Compact flag for a rep measured from an ascent with no prior descent
+/// (deadlift-style concentric-first movement).
+struct ConcentricFirstTag: View {
+    enum Style {
+        case instrument
+        case paper
+    }
+
+    var style: Style = .paper
+
+    private var color: Color {
+        style == .instrument ? Instrument.ecc : Paper.red
+    }
+
+    var body: some View {
+        Text("向心优先")
+            .font(style == .instrument
+                  ? .system(size: 8, weight: .bold)
+                  : Typeface.paperChinese(8, weight: .bold))
+            .tracking(0.6)
+            .foregroundStyle(color)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .overlay(Rectangle().stroke(color.opacity(0.5), lineWidth: 0.5))
+            .accessibilityLabel("向心优先：测量窗从上升开始，没有离心下降段")
     }
 }
 
 struct RepLedgerHeader: View {
+    var showsZone: Bool = true
+
     var body: some View {
         HStack(spacing: 0) {
-            headerCell("组", width: 34, alignment: .leading)
-            headerCell("", width: 26, alignment: .center)
+            headerCell("组", width: 40, alignment: .leading)
+            headerCell(showsZone ? "区" : "", width: 26, alignment: .center)
             headerCell("峰值", width: nil, alignment: .trailing)
             headerCell("均值", width: 62, alignment: .trailing)
             headerCell("幅度", width: 56, alignment: .trailing)
@@ -810,26 +913,34 @@ struct RepLedgerRow: View {
 
     private var peak: Double { isHorizontal ? abs(rep.peakVelocity) : rep.peakVelocity }
     private var mean: Double { isHorizontal ? abs(rep.meanVelocity) : rep.meanVelocity }
+    private var showsZone: Bool { !isHorizontal }
 
     var body: some View {
         let zone = VelocityZone.zone(for: abs(rep.meanVelocity))
         return HStack(spacing: 0) {
-            Text(String(format: "%02d", rep.index))
-                .font(Typeface.paperNumber(12))
-                .foregroundStyle(Paper.ink)
-                .frame(width: 34, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(String(format: "%02d", rep.index))
+                    .font(Typeface.paperNumber(12))
+                    .foregroundStyle(Paper.ink)
+                if rep.concentricFirst {
+                    Text("向心优先")
+                        .font(Typeface.paperChinese(7, weight: .bold))
+                        .foregroundStyle(Paper.red)
+                }
+            }
+            .frame(width: 40, alignment: .leading)
 
-            Text(zone.shortLabel)
+            Text(showsZone ? zone.shortLabel : "")
                 .font(Typeface.paperChinese(9))
                 .foregroundStyle(Paper.red)
                 .frame(width: 26, alignment: .center)
 
-            Text(String(format: "%.3f", peak))
+            Text(String(format: "%.2f", peak))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
-            Text(String(format: "%.3f", mean))
+            Text(String(format: "%.2f", mean))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(width: 62, alignment: .trailing)
@@ -965,9 +1076,10 @@ struct ArchivedSessionDetailView: View {
                 .foregroundStyle(Paper.dim)
 
             if isHorizontal {
-                Text("水平模式 · 单向推，幅度按净位移计")
+                Text("水平 Beta · 单向推，幅度按净位移计。已接线，尚未 validation，不承诺精度；不支持往返/滚杆。")
                     .font(Typeface.paperChinese(10))
                     .foregroundStyle(Paper.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let name = deviceName ?? capture?.deviceName ?? entry.deviceName, !name.isEmpty {
@@ -989,7 +1101,7 @@ struct ArchivedSessionDetailView: View {
         HStack(spacing: 0) {
             totalCell(String(format: "%02d", reps.count), "组数")
             Rectangle().fill(Paper.line).frame(width: 1, height: 40)
-            totalCell(String(format: "%.3f", peak), "最高峰值 m/s")
+            totalCell(String(format: "%.2f", peak), "最高峰值 m/s")
             Rectangle().fill(Paper.line).frame(width: 1, height: 40)
             totalCell(String(format: "%.3f", totalDistance), "总幅度 m")
         }
@@ -1014,7 +1126,7 @@ struct ArchivedSessionDetailView: View {
 
     private var ledger: some View {
         VStack(spacing: 0) {
-            RepLedgerHeader()
+            RepLedgerHeader(showsZone: !isHorizontal)
                 .padding(.vertical, 8)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(Paper.rule).frame(height: 1)
