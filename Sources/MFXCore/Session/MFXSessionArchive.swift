@@ -26,7 +26,7 @@ public enum MFXSessionArchive {
         "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s"
 
     /// Version of the JSON sidecar layout.
-    public static let jsonSchemaVersion = 2
+    public static let jsonSchemaVersion = 3
 
     /// One raw notification captured during the session. Kept so the motion
     /// engine can be re-run offline and compared with video ground truth.
@@ -154,7 +154,9 @@ public enum MFXSessionArchive {
         retention: Int = retentionLimit,
         deviceName: String? = nil,
         raw: [RawPacket] = [],
-        motionMode: MFXMotionMode = .vertical
+        motionMode: MFXMotionMode = .vertical,
+        metadata: MFXSessionMetadata? = nil,
+        provenance: MFXSessionProvenance? = nil
     ) throws -> URL? {
         guard !reps.isEmpty else { return nil }
 
@@ -173,7 +175,9 @@ public enum MFXSessionArchive {
             startedAt: startedAt,
             deviceName: deviceName,
             raw: raw,
-            motionMode: motionMode
+            motionMode: motionMode,
+            metadata: metadata,
+            provenance: provenance
         ) {
             let jsonURL = directory.appendingPathComponent(jsonFileName(for: startedAt))
             do {
@@ -213,6 +217,11 @@ public enum MFXSessionArchive {
             let duration: Double
             let descentDriveCycles: Int
             let samples: [Sample]
+            /// v0.4 metric contract; absent in schema ≤2, where the readers
+            /// fall back to `meanVelocity` / 0 / false (see `reps(for:)`).
+            let meanPropulsiveVelocity: Double?
+            let propulsiveTime: Double?
+            let concentricFirst: Bool?
         }
 
         let schema: Int
@@ -222,6 +231,9 @@ public enum MFXSessionArchive {
         let motionMode: String?
         let startedAt: String
         let savedAt: String
+        /// Optional on purpose: schema 1/2 files predate both blocks.
+        let metadata: MFXSessionMetadata?
+        let provenance: MFXSessionProvenance?
         let reps: [Rep]
         let raw: [RawPacket]
     }
@@ -240,7 +252,9 @@ public enum MFXSessionArchive {
         deviceName: String?,
         savedAt: Date = Date(),
         raw: [RawPacket] = [],
-        motionMode: MFXMotionMode = .vertical
+        motionMode: MFXMotionMode = .vertical,
+        metadata: MFXSessionMetadata? = nil,
+        provenance: MFXSessionProvenance? = nil
     ) -> SessionFile {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -251,6 +265,8 @@ public enum MFXSessionArchive {
             motionMode: motionMode.rawValue,
             startedAt: formatter.string(from: startedAt),
             savedAt: formatter.string(from: savedAt),
+            metadata: metadata,
+            provenance: provenance,
             reps: reps.map { rep in
                 SessionFile.Rep(
                     index: rep.index,
@@ -263,7 +279,10 @@ public enum MFXSessionArchive {
                     descentDriveCycles: rep.descentDriveCycles,
                     samples: rep.waveform.map {
                         SessionFile.Sample(t: $0.timeOffset, v: $0.velocity, a: $0.acceleration)
-                    }
+                    },
+                    meanPropulsiveVelocity: rep.meanPropulsiveVelocity,
+                    propulsiveTime: rep.propulsiveTime,
+                    concentricFirst: rep.concentricFirst
                 )
             },
             raw: raw
@@ -275,7 +294,9 @@ public enum MFXSessionArchive {
         startedAt: Date,
         deviceName: String?,
         raw: [RawPacket] = [],
-        motionMode: MFXMotionMode = .vertical
+        motionMode: MFXMotionMode = .vertical,
+        metadata: MFXSessionMetadata? = nil,
+        provenance: MFXSessionProvenance? = nil
     ) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -284,7 +305,9 @@ public enum MFXSessionArchive {
             startedAt: startedAt,
             deviceName: deviceName,
             raw: raw,
-            motionMode: motionMode
+            motionMode: motionMode,
+            metadata: metadata,
+            provenance: provenance
         ))
     }
 
@@ -302,6 +325,8 @@ public enum MFXSessionArchive {
         let motionMode: String?
         let startedAt: String
         let savedAt: String
+        let metadata: MFXSessionMetadata?
+        let provenance: MFXSessionProvenance?
         let packetCount: Int
         let raw: [RawPacket]
     }
@@ -326,7 +351,9 @@ public enum MFXSessionArchive {
         deviceName: String?,
         savedAt: Date = Date(),
         raw: [RawPacket],
-        motionMode: MFXMotionMode = .vertical
+        motionMode: MFXMotionMode = .vertical,
+        metadata: MFXSessionMetadata? = nil,
+        provenance: MFXSessionProvenance? = nil
     ) throws -> Data {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -337,6 +364,8 @@ public enum MFXSessionArchive {
             motionMode: motionMode.rawValue,
             startedAt: formatter.string(from: startedAt),
             savedAt: formatter.string(from: savedAt),
+            metadata: metadata,
+            provenance: provenance,
             packetCount: raw.count,
             raw: raw
         )
@@ -352,7 +381,9 @@ public enum MFXSessionArchive {
         in base: URL = appDocumentsDirectory,
         deviceName: String? = nil,
         raw: [RawPacket],
-        motionMode: MFXMotionMode = .vertical
+        motionMode: MFXMotionMode = .vertical,
+        metadata: MFXSessionMetadata? = nil,
+        provenance: MFXSessionProvenance? = nil
     ) throws -> URL? {
         guard !raw.isEmpty else { return nil }
         let directory = directory(in: base)
@@ -365,7 +396,9 @@ public enum MFXSessionArchive {
             startedAt: startedAt,
             deviceName: deviceName,
             raw: raw,
-            motionMode: motionMode
+            motionMode: motionMode,
+            metadata: metadata,
+            provenance: provenance
         )
         try data.write(to: url, options: .atomic)
         prune(in: directory, keeping: retentionLimit)
@@ -457,7 +490,10 @@ public enum MFXSessionArchive {
                     waveform: rep.samples.map {
                         MFXRepSample(id: 0, timeOffset: $0.t, velocity: $0.v, acceleration: $0.a)
                     },
-                    descentDriveCycles: rep.descentDriveCycles
+                    descentDriveCycles: rep.descentDriveCycles,
+                    meanPropulsiveVelocity: rep.meanPropulsiveVelocity,
+                    propulsiveTime: rep.propulsiveTime ?? 0,
+                    concentricFirst: rep.concentricFirst ?? false
                 )
             }
         }
@@ -535,6 +571,35 @@ public enum MFXSessionArchive {
             return header.motionMode.flatMap(MFXMotionMode.init(rawValue:)) ?? .vertical
         }
         return .vertical
+    }
+
+    private struct ContextHeader: Decodable {
+        let metadata: MFXSessionMetadata?
+        let provenance: MFXSessionProvenance?
+    }
+
+    /// Decode only the two small context blocks of a sidecar (rep/capture).
+    private static func context(for session: ArchivedSession) -> ContextHeader? {
+        let decoder = JSONDecoder()
+        for url in [session.jsonURL, session.captureURL].compactMap({ $0 }) {
+            guard let data = try? Data(contentsOf: url),
+                  let header = try? decoder.decode(ContextHeader.self, from: data)
+            else { continue }
+            return header
+        }
+        return nil
+    }
+
+    /// Training context stored by schema 3. `nil` for schema ≤2 or a session
+    /// written without metadata.
+    public static func metadata(for session: ArchivedSession) -> MFXSessionMetadata? {
+        context(for: session)?.metadata
+    }
+
+    /// Self-describing acquisition context stored by schema 3. `nil` for
+    /// schema ≤2 or a capture written without provenance.
+    public static func provenance(for session: ArchivedSession) -> MFXSessionProvenance? {
+        context(for: session)?.provenance
     }
 
     // MARK: - Export
