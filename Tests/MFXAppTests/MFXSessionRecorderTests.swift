@@ -68,6 +68,16 @@ final class MFXSessionRecorderTests: XCTestCase {
         recorder.simulate(data)
     }
 
+    private func jsonSidecar(for csvURL: URL) throws -> [String: Any] {
+        let jsonURL = csvURL.deletingLastPathComponent()
+            .appendingPathComponent(
+                MFXSessionArchive.jsonFileName(for: recorder.sessionStartDate)
+            )
+        return try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+    }
+
     // MARK: - Frame ingestion
 
     func testPacketsReachTheEngineAndBringItLive() {
@@ -261,5 +271,141 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(lines.first, "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s")
         XCTAssertEqual(lines.count, 2, "one rep → header + one row")
         XCTAssertTrue(lines[1].hasPrefix("1,"))
+    }
+
+    // MARK: - Schema 3: metadata & provenance
+
+    func testSetMetadataRewritesRepArchiveAndProvenance() throws {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(recorder.reps.count, 1)
+
+        let metadata = MFXSessionMetadata(
+            athlete: "A-01",
+            exercise: "back-squat",
+            loadKg: 100,
+            setIndex: 2,
+            repsTarget: 5,
+            notes: "first working set"
+        )
+        recorder.setMetadata(metadata)
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertNil(recorder.archiveError)
+        var payload = try jsonSidecar(for: csvURL)
+        XCTAssertEqual(payload["schema"] as? Int, 3)
+        let stored = try XCTUnwrap(payload["metadata"] as? [String: Any])
+        XCTAssertEqual(stored["athlete"] as? String, "A-01")
+        XCTAssertEqual(stored["loadKg"] as? Double, 100)
+        XCTAssertEqual(stored["setIndex"] as? Int, 2)
+        XCTAssertEqual(recorder.metadata, metadata)
+
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        XCTAssertFalse((prov["appVersion"] as? String ?? "").isEmpty)
+        XCTAssertNotNil(prov["appBuild"] as? String)
+        XCTAssertEqual(prov["travelScale"] as? Double, recorder.engine.scale)
+        XCTAssertEqual(prov["motionMode"] as? String, recorder.engine.motionMode.rawValue)
+        XCTAssertEqual(prov["gyroscopeEnabled"] as? Bool, recorder.engine.gyroscopeEnabled)
+        XCTAssertEqual(prov["gyroscopeScale"] as? Double, recorder.engine.gyroscopeScale)
+        XCTAssertEqual(prov["settleQuietTime"] as? Double, recorder.engine.settleQuietTime)
+        XCTAssertEqual(prov["armingQuietTime"] as? Double, recorder.engine.armingQuietTime)
+        XCTAssertFalse((prov["recordedAt"] as? String ?? "").isEmpty)
+        let reps = try XCTUnwrap(payload["reps"] as? [[String: Any]])
+        XCTAssertNotNil(reps[0]["meanPropulsiveVelocity"] as? Double)
+        XCTAssertNotNil(reps[0]["propulsiveTime"] as? Double)
+        XCTAssertNotNil(reps[0]["concentricFirst"] as? Bool)
+
+        // The in-place edit also rewrites the archive immediately.
+        recorder.updateMetadata {
+            $0.loadKg = 102.5
+            $0.notes = "second attempt"
+        }
+        payload = try jsonSidecar(for: csvURL)
+        let updated = try XCTUnwrap(payload["metadata"] as? [String: Any])
+        XCTAssertEqual(updated["loadKg"] as? Double, 102.5)
+        XCTAssertEqual(updated["notes"] as? String, "second attempt")
+        XCTAssertEqual(updated["athlete"] as? String, "A-01")
+    }
+
+    func testSetMetadataFlushesCaptureOnlySession() throws {
+        feedQuiet(packets: 10)
+        XCTAssertNil(recorder.lastArchiveURL, "capture throttle has not fired")
+
+        let metadata = MFXSessionMetadata(
+            athlete: "A-01", exercise: "back-squat", loadKg: 80, setIndex: 1
+        )
+        recorder.setMetadata(metadata)
+        let url = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertTrue(url.lastPathComponent.hasSuffix("_capture.json"))
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(payload["schema"] as? Int, 3)
+        XCTAssertEqual((payload["metadata"] as? [String: Any])?["loadKg"] as? Double, 80)
+        XCTAssertEqual((payload["metadata"] as? [String: Any])?["setIndex"] as? Int, 1)
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        XCTAssertFalse((prov["appVersion"] as? String ?? "").isEmpty)
+        XCTAssertEqual(prov["travelScale"] as? Double, recorder.engine.scale)
+        XCTAssertEqual(payload["packetCount"] as? Int, 10)
+    }
+
+    func testResetCarriesAthleteAndExerciseButClearsPerSetFields() {
+        let metadata = MFXSessionMetadata(
+            athlete: "A-01",
+            exercise: "back-squat",
+            loadKg: 100,
+            setIndex: 2,
+            repsTarget: 5,
+            notes: "belt"
+        )
+        recorder.setMetadata(metadata)
+        recorder.reset()
+
+        XCTAssertEqual(recorder.metadata.athlete, "A-01")
+        XCTAssertEqual(recorder.metadata.exercise, "back-squat")
+        XCTAssertEqual(recorder.metadata.repsTarget, 5)
+        XCTAssertNil(recorder.metadata.loadKg)
+        XCTAssertNil(recorder.metadata.setIndex)
+        XCTAssertNil(recorder.metadata.notes)
+    }
+
+    func testTravelCalibrationRescalesMPVAndKeepsPropulsiveMetadata() throws {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        let before = try XCTUnwrap(recorder.reps.first)
+        let oldScale = recorder.engine.scale
+        let measured = try XCTUnwrap(recorder.medianDistance)
+        let calibration = try XCTUnwrap(
+            recorder.calibrate(trueDistance: measured * 2.0)
+        )
+        let correction = calibration.scale / oldScale
+        let after = try XCTUnwrap(recorder.reps.first)
+
+        XCTAssertEqual(after.meanVelocity, before.meanVelocity * correction, accuracy: 0.000001)
+        XCTAssertEqual(
+            after.meanPropulsiveVelocity,
+            before.meanPropulsiveVelocity * correction,
+            accuracy: 0.000001
+        )
+        XCTAssertEqual(after.distance, before.distance * correction, accuracy: 0.000001)
+        XCTAssertEqual(after.peakVelocity, before.peakVelocity * correction, accuracy: 0.000001)
+        XCTAssertEqual(after.propulsiveTime, before.propulsiveTime)
+        XCTAssertEqual(after.concentricFirst, before.concentricFirst)
+
+        // Provenance is rewritten with the new scale.
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+        let payload = try jsonSidecar(for: csvURL)
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        XCTAssertEqual(prov["travelScale"] as? Double, recorder.engine.scale)
+        XCTAssertEqual(recorder.engine.scale, calibration.scale)
+
+        // Reset calibration scales MPV back by the same rule.
+        let mid = try XCTUnwrap(recorder.reps.first)
+        let scaleBeforeReset = recorder.engine.scale
+        recorder.resetCalibration()
+        let restored = try XCTUnwrap(recorder.reps.first)
+        let factor = 1.0 / scaleBeforeReset
+        XCTAssertEqual(restored.meanPropulsiveVelocity,
+                       mid.meanPropulsiveVelocity * factor, accuracy: 0.000001)
+        XCTAssertEqual(restored.meanVelocity, mid.meanVelocity * factor, accuracy: 0.000001)
+        XCTAssertEqual(restored.propulsiveTime, mid.propulsiveTime)
+        XCTAssertEqual(restored.concentricFirst, mid.concentricFirst)
     }
 }

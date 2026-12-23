@@ -73,10 +73,17 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 ## 5. 数据格式
 
 - `mfx_<ts>.csv`：`rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s`（6 位小数）
-- `mfx_<ts>.json`：`schema:2` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
-  + `device/startedAt/savedAt/reps[{samples:{t,v,a}}]/raw[]`
-- `mfx_<ts>_capture.json`：`kind:"capture"` + `packetCount` + `raw[]` + 可选 `motionMode`（没有 reps）
+  ——**列不变**，新指标只进 JSON
+- `mfx_<ts>.json`：`schema:3` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
+  + `metadata`（athlete/exercise/loadKg/setIndex/repsTarget/notes）与 `provenance`（app 版本/构建、
+  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）
+  + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
+- `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
+  `motionMode`/`metadata`/`provenance`（没有 reps）
 - `raw` 每项：`t`（设备时间，秒，自首个加速度包）、`arrival`（会话开始后的墙钟秒）、`kind`（`a`=EA03 / `g`=EA04）、`counter`（16 bit）、`hex`（20 字节原包）
+- schema 3 字段、旧 schema 1/2 读取规则见 `docs/SCHEMA-V3.md`；指标定义见
+  `docs/METRIC-CONTRACT.md`，统计工具见 `docs/STATISTICS.md` / `Tools/metric_stats.py`；
+  设备身份用标准 0x180A（型号 2A24 / 序列号 2A25 / 固件 2A26 / 厂商 2A29）。
 
 ## 6. 协议要点（详见 docs/MFX-PROTOCOL.md）
 
