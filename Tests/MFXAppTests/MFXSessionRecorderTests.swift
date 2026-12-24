@@ -222,6 +222,27 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(recorder.rawPacketCount, 0)
     }
 
+    /// The recorder archives the axis it measured along, and horizontal mode
+    /// genuinely ignores a vertical movement (the demo squat has no horizontal
+    /// component). This is the wiring `engine.motionMode → sidecar`.
+    func testHorizontalModeArchivesItsModeAndIgnoresVerticalMovement() throws {
+        recorder.engine.motionMode = .horizontal
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+
+        XCTAssertEqual(recorder.reps.count, 0, "a vertical squat has no horizontal projection")
+        recorder.flushArchive()
+        let url = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertTrue(url.lastPathComponent.hasSuffix("_capture.json"))
+        let payload = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(payload["motionMode"] as? String, "horizontal")
+        XCTAssertEqual(payload["schema"] as? Int, MFXSessionArchive.jsonSchemaVersion)
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: archiveBase).first)
+        XCTAssertEqual(MFXSessionArchive.motionMode(for: session), .horizontal)
+    }
+
     // MARK: - CSV
 
     func testCSVExportWritesHeaderAndRows() throws {

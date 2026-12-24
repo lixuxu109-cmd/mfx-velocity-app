@@ -164,6 +164,16 @@ def build_replay() -> None:
         raise BenchError(f"swift build --product MFXReplay failed:\n{tail}")
 
 
+def session_motion_mode(session_path: Path) -> str:
+    """Top-level ``motionMode`` of a session sidecar (``vertical`` when absent)."""
+    try:
+        with session_path.open(encoding="utf-8") as handle:
+            root = json.load(handle)
+    except (OSError, ValueError):
+        return "vertical"
+    return "horizontal" if root.get("motionMode") == "horizontal" else "vertical"
+
+
 def run_replay(replay_bin: Path, session_path: Path, config: dict[str, Any]) -> dict[str, Any]:
     gyro_enabled = bool(config.get("gyroEnabled", False))
     gyro_scale = float(config.get("gyroScale", 0.0305))
@@ -174,6 +184,12 @@ def run_replay(replay_bin: Path, session_path: Path, config: dict[str, Any]) -> 
     travel_scale = float(config.get("travelScale", 1.0))
     if travel_scale <= 0:
         raise BenchError(f"travelScale must be positive, got {travel_scale}")
+    # Horizontal sessions must be replayed in horizontal mode; the session
+    # sidecar records the mode, and a manifest may still override it for an
+    # experiment.  Vertical stays the default so old captures need no change.
+    motion_mode = config.get("motionMode")
+    if motion_mode not in ("vertical", "horizontal"):
+        motion_mode = session_motion_mode(session_path)
     command = [
         str(replay_bin),
         str(session_path),
@@ -184,6 +200,8 @@ def run_replay(replay_bin: Path, session_path: Path, config: dict[str, Any]) -> 
         f"{order_shift:g}",
         "--travel-scale",
         f"{travel_scale:g}",
+        "--mode",
+        motion_mode,
         "--json",
     ]
     proc = subprocess.run(

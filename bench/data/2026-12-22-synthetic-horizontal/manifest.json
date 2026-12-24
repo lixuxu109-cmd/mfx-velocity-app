@@ -1,0 +1,61 @@
+{
+ "schema": 1,
+ "dataset": "2026-12-22-synthetic-horizontal",
+ "title": "Synthetic sled push: horizontal mode end-to-end",
+ "description": "Analytic 0.40 m / 0.50 m/s peak horizontal push, sensor yawed 20 deg and pitched 8 deg. Proves the bench replays a horizontal session with --mode horizontal and pairs it with a truth CSV. Synthetic reference is exact (0.1 mm class).",
+ "captures": [
+  {
+   "id": "h-synth",
+   "title": "0.40 m sled push, 1.2 s",
+   "role": "tune",
+   "session": "bench/data/2026-12-22-synthetic-horizontal/session.json",
+   "truth": "bench/data/2026-12-22-synthetic-horizontal/truth.csv",
+   "truthColumns": {
+    "rep": "rep",
+    "distanceM": "video_distance_m",
+    "meanVelocityMps": "video_mean_mps",
+    "peakVelocityMps": "video_peak_mps",
+    "bottomSessionS": "video_bottom_session_s",
+    "topSessionS": "video_top_session_s"
+   },
+   "device": "MFX-S-TEST",
+   "notes": "Synthetic; horizontal 0.40 m / 0.3333 / 0.5000. Used only to prove the pipeline.",
+   "reference": {
+    "grade": "A",
+    "kind": "synthetic",
+    "amplitude": {
+     "type": "absolute",
+     "value": 0.0005
+    },
+    "meanVelocity": {
+     "type": "absolute",
+     "value": 0.0001
+    },
+    "peakVelocity": {
+     "type": "absolute",
+     "value": 0.0001
+    },
+    "notes": "Analytic profile, no medium."
+   }
+  }
+ ],
+ "runs": [
+  {
+   "id": "default",
+   "title": "Core engine, travelScale=1.0",
+   "capture": "h-synth",
+   "primary": true,
+   "config": {
+    "gyroEnabled": false,
+    "gyroScale": 0.0305,
+    "gyroAxisSigns": [
+     1,
+     1,
+     1
+    ],
+    "gyroOrderShift": 0.0,
+    "travelScale": 1.0
+   }
+  }
+ ]
+}

@@ -1,6 +1,134 @@
 import XCTest
 @testable import MFXCore
 
+/// Synthetic sled push shared by the horizontal-mode tests.
+///
+/// Geometry: the sensor is mounted on the sled yawed 30° about the vertical and
+/// pitched 10°, so the engine has to find the travel axis from the data alone
+/// (`up` still comes from gravity, which is why the pitch is harmless).
+///
+/// Profile (the analytic truth the assertions use): +1.25 m/s² for 0.4 s →
+/// 0.4 s coast → −1.25 m/s² for 0.4 s. That integrates to **0.40 m** of travel
+/// with a **0.50 m/s** peak. (The task brief quotes "≈0.60 m / 0.50 m/s"; the
+/// 0.60 m does not follow from the stated profile — the tests assert the
+/// analytic integral of the profile they actually feed.)
+fileprivate struct HorizontalPushFixture {
+
+    let gravityLSB = 10000.0
+    let acceleration = 1.25
+    let phase = 0.4
+    let lead = 2.6
+    let tail = 2.4
+    /// Residual zero-offset of the frozen reference, m/s² added to **every**
+    /// sensor axis (all three, like a real bias that is not aligned with the
+    /// travel axis).
+    let biasAcceleration: Double
+    /// When true the bias is present from the first sample; when false it only
+    /// appears once the movement starts (the "residual" case: whatever the rest
+    /// estimate failed to capture).
+    let biasFromStart: Bool
+    /// World → sensor frame rotation.
+    let toSensor: [[Double]]
+
+    init(
+        yawDegrees: Double = 30,
+        pitchDegrees: Double = 10,
+        biasAcceleration: Double = 0,
+        biasFromStart: Bool = false
+    ) {
+        self.biasAcceleration = biasAcceleration
+        self.biasFromStart = biasFromStart
+        let yaw = yawDegrees * Double.pi / 180
+        let pitch = pitchDegrees * Double.pi / 180
+        let aboutZ: [[Double]] = [
+            [cos(yaw), -sin(yaw), 0],
+            [sin(yaw), cos(yaw), 0],
+            [0, 0, 1]
+        ]
+        let aboutX: [[Double]] = [
+            [1, 0, 0],
+            [0, cos(pitch), -sin(pitch)],
+            [0, sin(pitch), cos(pitch)]
+        ]
+        toSensor = HorizontalPushFixture.transpose(
+            HorizontalPushFixture.multiply(aboutX, aboutZ)
+        )
+    }
+
+    var sensitivity: Double { 9.80665 / gravityLSB }
+    var motionDuration: Double { 3 * phase }
+    var totalDuration: Double { lead + motionDuration + tail }
+    var truePeakVelocity: Double { acceleration * phase }
+    var trueDistance: Double {
+        0.5 * acceleration * phase * phase
+            + truePeakVelocity * phase
+            + 0.5 * acceleration * phase * phase
+    }
+    /// Travel axis in the sensor frame: world +X through the rotation.
+    var trueAxis: [Double] { apply(toSensor, [1, 0, 0]) }
+
+    /// Acceleration along the push direction at `time`, m/s².
+    func acceleration(at time: Double) -> Double {
+        if time >= lead, time < lead + phase { return acceleration }
+        if time >= lead + 2 * phase, time < lead + 3 * phase { return -acceleration }
+        return 0
+    }
+
+    /// What the accelerometer reads at `time`, in LSB, in the sensor frame.
+    func axes(at time: Double) -> [Double] {
+        var world = [0.0, 0.0, -gravityLSB]
+        let scaled = acceleration(at: time) / sensitivity
+        for index in 0..<3 { world[index] += (index == 0 ? 1.0 : 0.0) * scaled }
+        var sensor = apply(toSensor, world)
+        if biasAcceleration != 0, biasFromStart || time >= lead {
+            let offset = biasAcceleration / sensitivity
+            for index in 0..<3 { sensor[index] += offset }
+        }
+        return sensor
+    }
+
+    private func apply(_ matrix: [[Double]], _ vector: [Double]) -> [Double] {
+        (0..<3).map { row in
+            matrix[row][0] * vector[0]
+                + matrix[row][1] * vector[1]
+                + matrix[row][2] * vector[2]
+        }
+    }
+
+    private static func multiply(_ a: [[Double]], _ b: [[Double]]) -> [[Double]] {
+        var out = [[Double]](repeating: [0, 0, 0], count: 3)
+        for row in 0..<3 {
+            for column in 0..<3 {
+                for k in 0..<3 { out[row][column] += a[row][k] * b[k][column] }
+            }
+        }
+        return out
+    }
+
+    private static func transpose(_ m: [[Double]]) -> [[Double]] {
+        var out = [[Double]](repeating: [0, 0, 0], count: 3)
+        for row in 0..<3 {
+            for column in 0..<3 { out[row][column] = m[column][row] }
+        }
+        return out
+    }
+}
+
+/// Deterministic uniform noise in (−1, 1) — keeps the quiet-sensor test
+/// reproducible instead of flaky.
+fileprivate struct SeededNoise {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func unit() -> Double {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Double(state >> 11) / Double(UInt64(1) << 53)
+    }
+
+    mutating func lsb(_ sigma: Double) -> Double { (unit() * 2 - 1) * sigma }
+}
+
 /// The motion engine is a Swift port of the engine that was validated against
 /// the vendor app and against slow-motion video in the web prototype. These
 /// tests lock it to that reference:
@@ -368,5 +496,321 @@ final class MFXMotionEngineTests: XCTestCase {
             if case .tooLong = reason { return true }
             return false
         }, "a 8 s movement should be discarded as too long, got \(discards)")
+    }
+
+    // MARK: - Horizontal mode (sled push)
+
+    /// Feed the synthetic push straight into the engine at the sensor's sample
+    /// rate (no packets, no recorder), the way the other synthetic tests do.
+    private func replayHorizontalPush(
+        _ fixture: HorizontalPushFixture,
+        rate: Double = 100,
+        noiseSigma: Double = 0
+    ) -> (records: [MFXRepRecord], discards: [MFXRepDiscardReason], engine: MFXMotionEngine) {
+        let engine = MFXMotionEngine()
+        engine.motionMode = .horizontal
+        var records: [MFXRepRecord] = []
+        var discards: [MFXRepDiscardReason] = []
+        engine.onRep = { records.append($0) }
+        engine.onDiscard = { discards.append($0) }
+
+        var noise = SeededNoise(seed: 0x5EED)
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < fixture.totalDuration {
+            var axes = fixture.axes(at: time)
+            if noiseSigma > 0 {
+                for axis in 0..<3 { axes[axis] += noise.lsb(noiseSigma) }
+            }
+            engine.ingest(axes: axes, at: time)
+            time += dt
+        }
+        return (records, discards, engine)
+    }
+
+    private func angleDegrees(_ lhs: [Double], _ rhs: [Double]) -> Double {
+        let dot = lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+        let lengths = (lhs[0] * lhs[0] + lhs[1] * lhs[1] + lhs[2] * lhs[2]).squareRoot()
+            * (rhs[0] * rhs[0] + rhs[1] * rhs[1] + rhs[2] * rhs[2]).squareRoot()
+        guard lengths > 1e-12 else { return 180 }
+        let cosine = min(max(dot / lengths, -1), 1)
+        return acos(cosine) * 180 / Double.pi
+    }
+
+    /// The core horizontal case: a 1.25 / −1.25 m/s² push from a sensor yawed
+    /// 30° and pitched 10°. The engine must learn the axis, integrate along it
+    /// and report one rep with the right travel, mean and peak.
+    func testSyntheticHorizontalPushIsMeasuredDespiteSensorRotation() {
+        let fixture = HorizontalPushFixture()
+        let result = replayHorizontalPush(fixture)
+
+        XCTAssertEqual(
+            result.records.count, 1,
+            "expected one push, got \(result.records.count) (discards: \(result.discards))"
+        )
+        guard let rep = result.records.first else { return }
+        XCTAssertEqual(rep.distance, fixture.trueDistance, accuracy: fixture.trueDistance * 0.005)
+        XCTAssertEqual(
+            rep.meanVelocity,
+            fixture.trueDistance / fixture.motionDuration,
+            accuracy: fixture.trueDistance / fixture.motionDuration * 0.05
+        )
+        XCTAssertEqual(rep.peakVelocity, fixture.truePeakVelocity, accuracy: fixture.truePeakVelocity * 0.05)
+        XCTAssertEqual(rep.direction, 1, "a forward push has a positive net displacement")
+        XCTAssertEqual(rep.descentDriveCycles, 1)
+        XCTAssertEqual(rep.waveform.count, rep.sampleCount)
+        XCTAssertGreaterThan(rep.waveform.count, 100)
+        // The trace is signed along the axis and its peak is the rep's peak.
+        let tracePeak = rep.waveform.map { abs($0.velocity) }.max() ?? 0
+        XCTAssertEqual(tracePeak, rep.peakVelocity, accuracy: 0.0001)
+        // Settled afterwards: no live velocity left.
+        XCTAssertEqual(result.engine.velocity, 0, accuracy: 0.02)
+        XCTAssertEqual(result.engine.isCapturingRep, false)
+    }
+
+    /// Residual zero-offset of the frozen reference.
+    ///
+    /// The bias shows up when the movement starts (the resting estimate never
+    /// saw it) and therefore keeps integrating through the whole window: the raw
+    /// endpoint span is inflated by `½·b·T²`. The quiet tail closes the velocity
+    /// — at rest the true velocity is zero — so the residual is measured and
+    /// removed. Both signs are covered: a fix that only shrinks distance would
+    /// pass one of them and fail the other.
+    func testHorizontalResidualBiasIsClosedByTheQuietTail() {
+        for bias in [0.06, -0.06] {
+            let fixture = HorizontalPushFixture(biasAcceleration: bias)
+            let result = replayHorizontalPush(fixture)
+            XCTAssertEqual(
+                result.records.count, 1,
+                "bias \(bias) m/s²: got \(result.records.count) reps (discards: \(result.discards))"
+            )
+            guard let rep = result.records.first else { continue }
+            XCTAssertEqual(
+                rep.distance, fixture.trueDistance,
+                accuracy: fixture.trueDistance * 0.02,
+                "residual bias \(bias) m/s² was not closed by the rest tail"
+            )
+            XCTAssertEqual(rep.direction, 1, "bias \(bias): a forward push stays +1")
+        }
+    }
+
+    /// A constant offset that is already there while the sled rests is absorbed
+    /// by the gravity / resting-bias estimate before the movement starts, so it
+    /// never reaches the integration. This is why the regression above injects
+    /// the bias at the movement onset: a bias present for the whole recording is
+    /// not a residual, and would pass even without the closure.
+    func testHorizontalBiasPresentAtRestIsAbsorbedBeforeTheMovement() {
+        let fixture = HorizontalPushFixture(biasAcceleration: 0.06, biasFromStart: true)
+        let result = replayHorizontalPush(fixture)
+        XCTAssertEqual(result.records.count, 1, "discards: \(result.discards)")
+        guard let rep = result.records.first else { return }
+        // Not exactly zero: |g + b| is ~0.75% smaller than |g|, so the learnt
+        // sensitivity is 0.75% larger. That is a scale effect, not a drift — the
+        // point here is that no ½·b·T² ramp survives (that would be ~4%).
+        XCTAssertEqual(rep.distance, fixture.trueDistance, accuracy: fixture.trueDistance * 0.02)
+    }
+
+    /// A still sensor with realistic noise must not invent a horizontal rep.
+    func testHorizontalQuietSensorNeverTriggers() {
+        let engine = MFXMotionEngine()
+        engine.motionMode = .horizontal
+        var reps = 0
+        engine.onRep = { _ in reps += 1 }
+
+        var noise = SeededNoise(seed: 0xBEEF)
+        var time = 0.0
+        while time < 5.0 {
+            var axes = [0.0, 0.0, -10000.0]
+            for axis in 0..<3 { axes[axis] += noise.lsb(60) }
+            engine.ingest(axes: axes, at: time)
+            time += 0.01
+        }
+
+        XCTAssertEqual(reps, 0)
+        XCTAssertTrue(engine.isCalibrated)
+        XCTAssertTrue(engine.isArmed, "a still sensor should arm the trigger")
+        XCTAssertNil(engine.horizontalAxis, "no movement ⇒ no axis was learnt")
+    }
+
+    /// The learnt axis is the real travel direction (≤5°), unit length, and it
+    /// lies in the horizontal plane of the sensor frame.
+    func testHorizontalAxisMatchesTheTrueTravelDirection() {
+        let fixture = HorizontalPushFixture()
+        let result = replayHorizontalPush(fixture)
+        guard let axis = result.engine.horizontalAxis else {
+            XCTFail("axis was never learnt (reps: \(result.records.count), discards: \(result.discards))")
+            return
+        }
+        let length = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).squareRoot()
+        XCTAssertEqual(length, 1, accuracy: 0.001)
+        XCTAssertEqual(angleDegrees(axis, fixture.trueAxis), 0, accuracy: 5)
+    }
+
+    /// The same data must stay invisible in vertical mode: with no acceleration
+    /// along gravity there is nothing to project, which is exactly the 0-rep
+    /// result seen on the 2026-12-22 horizontal take.
+    func testHorizontalDataProducesNoRepInVerticalMode() {
+        let fixture = HorizontalPushFixture()
+        let engine = MFXMotionEngine()
+        XCTAssertEqual(engine.motionMode, .vertical)
+        var reps = 0
+        engine.onRep = { _ in reps += 1 }
+
+        var time = 0.0
+        while time < fixture.totalDuration {
+            engine.ingest(axes: fixture.axes(at: time), at: time)
+            time += 0.01
+        }
+        XCTAssertEqual(reps, 0)
+        XCTAssertNil(engine.horizontalAxis, "the vertical path does not learn an axis")
+    }
+
+    /// Switching modes — or resetting — drops the learnt axis and any capture in
+    /// flight, so a push cannot leak into a squat session.
+    func testModeSwitchAndResetClearTheHorizontalAxis() {
+        let fixture = HorizontalPushFixture()
+        let result = replayHorizontalPush(fixture)
+        XCTAssertNotNil(result.engine.horizontalAxis)
+
+        result.engine.motionMode = .vertical
+        XCTAssertNil(result.engine.horizontalAxis)
+        XCTAssertEqual(result.engine.velocity, 0)
+        XCTAssertEqual(result.engine.displacement, 0)
+        XCTAssertFalse(result.engine.isCapturingRep)
+
+        result.engine.motionMode = .horizontal
+        XCTAssertNil(result.engine.horizontalAxis)
+        XCTAssertEqual(result.engine.repCount, 1, "a mode switch keeps the session's rep count")
+        result.engine.reset()
+        XCTAssertNil(result.engine.horizontalAxis)
+        XCTAssertEqual(result.engine.repCount, 0)
+    }
+
+    // MARK: - Replay CLI
+
+    /// `swift build` puts MFXReplay next to the test bundle; a `swift test`-only
+    /// run has no executable, so the CLI test skips instead of failing.
+    private func replayExecutable() -> URL? {
+        let products = Bundle(for: MFXMotionEngineTests.self).bundleURL
+            .deletingLastPathComponent()
+        let candidate = products.appendingPathComponent("MFXReplay")
+        return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
+    }
+
+    private func runReplay(_ executable: URL, arguments: [String]) throws -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// One 20-byte EA03 packet carrying three *consecutive* samples (the
+    /// sensor's own layout: 16-bit counter, then 9 × Int16 LE).
+    private func encodePacket(counter: UInt16, samples: [[Double]]) -> Data {
+        var bytes = [UInt8](repeating: 0, count: MFXProtocol.packetLength)
+        bytes[0] = UInt8(counter & 0xff)
+        bytes[1] = UInt8((counter >> 8) & 0xff)
+        for (group, axes) in samples.enumerated() {
+            for (axis, value) in axes.enumerated() {
+                let clamped = Int16(clamping: Int(value.rounded()))
+                let offset = 2 + group * 6 + axis * 2
+                bytes[offset] = UInt8(UInt16(bitPattern: clamped) & 0xff)
+                bytes[offset + 1] = UInt8((UInt16(bitPattern: clamped) >> 8) & 0xff)
+            }
+        }
+        return Data(bytes)
+    }
+
+    /// Write the synthetic push as a capture-sidecar JSON (32 packets/s, 3
+    /// samples each ≈ 96 Hz — the spacing the recorder reconstructs from the
+    /// packet clock, so the replayed time base is exact).
+    private func writeHorizontalCapture(_ fixture: HorizontalPushFixture, to url: URL) throws {
+        let packetInterval = 1.0 / 32.0
+        let sampleInterval = packetInterval / 3
+        var raw: [[String: Any]] = []
+        var counter: UInt16 = 0
+        var packetTime = 0.0
+        var sampleTime = 0.0
+        while sampleTime < fixture.totalDuration {
+            var samples: [[Double]] = []
+            for _ in 0..<3 {
+                samples.append(fixture.axes(at: sampleTime))
+                sampleTime += sampleInterval
+            }
+            let packet = encodePacket(counter: counter, samples: samples)
+            raw.append([
+                "t": packetTime,
+                "arrival": packetTime,
+                "kind": "a",
+                "counter": Int(counter),
+                "hex": packet.map { String(format: "%02x", $0) }.joined()
+            ])
+            counter &+= 1
+            packetTime += packetInterval
+        }
+        let payload: [String: Any] = [
+            "schema": MFXSessionArchive.jsonSchemaVersion,
+            "kind": "capture",
+            "device": "synthetic",
+            "startedAt": "2026-12-22T00:00:00Z",
+            "savedAt": "2026-12-22T00:00:00Z",
+            "packetCount": raw.count,
+            "raw": raw
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        try data.write(to: url)
+    }
+
+    /// End-to-end proof that the mode flag is wired: the very same capture
+    /// produces a rep with `--mode horizontal` and none without it.
+    func testReplayModeFlagSelectsTheEngineMode() throws {
+        guard let executable = replayExecutable() else {
+            throw XCTSkip("MFXReplay is not built; run `swift build` before `swift test`")
+        }
+        let fixture = HorizontalPushFixture()
+        let capture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-horizontal-\(UUID().uuidString).json")
+        try writeHorizontalCapture(fixture, to: capture)
+        defer { try? FileManager.default.removeItem(at: capture) }
+
+        let horizontal = try runReplay(
+            executable,
+            arguments: [capture.path, "--mode", "horizontal", "--json"]
+        )
+        XCTAssertEqual(horizontal.status, 0, "MFXReplay failed: \(horizontal.output)")
+
+        let payload = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(horizontal.output.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(payload["motionMode"] as? String, "horizontal")
+        let reps = try XCTUnwrap(payload["reps"] as? [[String: Any]])
+        XCTAssertEqual(reps.count, 1, "horizontal replay should find the push: \(horizontal.output)")
+        if let rep = reps.first {
+            XCTAssertEqual(
+                rep["distanceM"] as? Double ?? 0,
+                fixture.trueDistance,
+                accuracy: fixture.trueDistance * 0.05
+            )
+            XCTAssertEqual(rep["peakVelocityMps"] as? Double ?? 0, fixture.truePeakVelocity, accuracy: 0.08)
+        }
+        XCTAssertNotNil(payload["horizontalAxis"])
+
+        // Same file, no flag ⇒ vertical mode ⇒ the horizontal push is invisible.
+        let vertical = try runReplay(executable, arguments: [capture.path, "--json"])
+        XCTAssertEqual(vertical.status, 0, "MFXReplay failed: \(vertical.output)")
+        let verticalPayload = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(vertical.output.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(verticalPayload["motionMode"] as? String, "vertical")
+        XCTAssertEqual(
+            (verticalPayload["reps"] as? [[String: Any]])?.count ?? -1, 0,
+            "vertical mode must not see a horizontal push: \(vertical.output)"
+        )
     }
 }

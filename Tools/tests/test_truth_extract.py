@@ -173,5 +173,30 @@ class SegmentationTests(unittest.TestCase):
         del down
 
 
+class TimeBaseTests(unittest.TestCase):
+    def test_source_rate_pts_use_the_cfr_resample(self) -> None:
+        # 240 fps grid with every ~10th frame missing: median interval 4.17 ms.
+        pts = [index / 240.0 for index in range(60) if index % 10 != 0]
+        mode, interval, warning = truth.plan_time_base(pts, 240.0)
+        self.assertEqual(mode, "pts+cfr")
+        self.assertIsNone(warning)
+        self.assertAlmostEqual(interval, 1.0 / 240.0, places=9)
+
+    def test_slow_motion_container_keeps_the_legacy_time_base(self) -> None:
+        # A 30 fps playback container carrying a 120 fps source: pts every 1/30 s.
+        pts = [index / 30.0 for index in range(12)]
+        mode, interval, warning = truth.plan_time_base(pts, 120.0)
+        self.assertEqual(mode, "legacy")
+        self.assertAlmostEqual(interval, 1.0 / 30.0, places=9)
+        self.assertIsNotNone(warning)
+        self.assertIn("slow-motion", warning)
+
+    def test_missing_pts_falls_back(self) -> None:
+        mode, interval, warning = truth.plan_time_base([], 240.0)
+        self.assertEqual(mode, "legacy")
+        self.assertIsNone(interval)
+        self.assertIn("no usable frame pts", warning)
+
+
 if __name__ == "__main__":
     unittest.main()

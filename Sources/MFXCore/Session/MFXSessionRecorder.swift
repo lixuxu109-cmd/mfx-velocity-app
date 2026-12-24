@@ -351,7 +351,8 @@ public final class MFXSessionRecorder: ObservableObject {
                     startedAt: sessionStartedAt,
                     in: archiveBaseDirectory,
                     deviceName: device,
-                    raw: rawPackets
+                    raw: rawPackets,
+                    motionMode: engine.motionMode
                 )
             } else {
                 lastArchiveURL = try MFXSessionArchive.save(
@@ -359,7 +360,8 @@ public final class MFXSessionRecorder: ObservableObject {
                     startedAt: sessionStartedAt,
                     in: archiveBaseDirectory,
                     deviceName: device,
-                    raw: rawPackets
+                    raw: rawPackets,
+                    motionMode: engine.motionMode
                 )
             }
             archiveError = nil

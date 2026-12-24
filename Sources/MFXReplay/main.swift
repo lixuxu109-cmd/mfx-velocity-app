@@ -5,9 +5,11 @@ import MFXCore
 // recorder → engine pipeline, for checking a fix against a recorded session.
 // Usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex]
 //                  [gyroAxisSigns x,y,z] [gyroOrderShift]
-//                  [--travel-scale 1.0] [--json]
+//                  [--travel-scale 1.0] [--mode horizontal|vertical] [--json]
 // `--json` prints one machine-readable JSON object instead of the human text;
 // the accuracy bench uses it so engine results never have to be scraped.
+// `--mode` picks the engine's integration axis (default vertical, i.e. the
+// squat behaviour of every earlier build); horizontal is the sled-push mode.
 
 extension Data {
     init?(hexString: String) {
@@ -36,10 +38,24 @@ if let flagIndex = rawArgs.firstIndex(of: "--travel-scale") {
     travelScale = value
     rawArgs.removeSubrange(flagIndex...flagIndex + 1)
 }
+// `--mode horizontal|vertical`: which axis the engine integrates along. Set on
+// the engine before the first packet, so the whole file is replayed in it.
+var motionMode = MFXMotionMode.vertical
+if let flagIndex = rawArgs.firstIndex(of: "--mode") {
+    guard flagIndex + 1 < rawArgs.count,
+          let mode = MFXMotionMode(rawValue: rawArgs[flagIndex + 1].lowercased()) else {
+        FileHandle.standardError.write(
+            Data("--mode requires horizontal or vertical\n".utf8)
+        )
+        exit(2)
+    }
+    motionMode = mode
+    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+}
 let jsonMode = rawArgs.contains("--json")
 let wantsHelp = rawArgs.contains("--help") || rawArgs.contains("-h")
 let args = rawArgs.filter { $0 != "--json" && $0 != "--help" && $0 != "-h" }
-let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--json]\n"
+let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--mode horizontal|vertical] [--json]\n"
 if wantsHelp || args.isEmpty {
     FileHandle.standardOutput.write(Data(usage.utf8))
     exit(wantsHelp ? 0 : 2)
@@ -64,6 +80,7 @@ recorder.engine.gyroscopeScale = scale
 recorder.engine.gyroscopeEnabled = gyroEnabled
 recorder.engine.gyroscopeAxisSigns = signs
 recorder.engine.scale = travelScale
+recorder.engine.motionMode = motionMode
 let archive = FileManager.default.temporaryDirectory
     .appendingPathComponent("mfx-replay-\(UUID().uuidString)", isDirectory: true)
 try? FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
@@ -120,12 +137,15 @@ if jsonMode {
     }
     let payload: [String: Any] = [
         "schema": 1,
+        "motionMode": motionMode.rawValue,
+        "horizontalAxis": recorder.engine.horizontalAxis ?? NSNull(),
         "config": [
             "gyroScale": scale,
             "gyroEnabled": gyroEnabled,
             "gyroAxisSigns": signs,
             "gyroOrderShift": gyroOrderShift,
-            "travelScale": travelScale
+            "travelScale": travelScale,
+            "motionMode": motionMode.rawValue
         ],
         "reps": repObjects,
         "discardReason": recorder.lastDiscardMessage ?? NSNull()
@@ -134,8 +154,8 @@ if jsonMode {
     FileHandle.standardOutput.write(data)
     FileHandle.standardOutput.write(Data("\n".utf8))
 } else {
-    print(String(format: "gyroScale=%.4f gyroEnabled=%@ travelScale=%.4f reps=%d discards=%@",
-                 scale, gyroEnabled ? "1" : "0", travelScale,
+    print(String(format: "mode=%@ gyroScale=%.4f gyroEnabled=%@ travelScale=%.4f reps=%d discards=%@",
+                 motionMode.rawValue, scale, gyroEnabled ? "1" : "0", travelScale,
                  recorder.reps.count, recorder.lastDiscardMessage ?? "-"))
     for rep in recorder.reps {
         print(String(format: "  rep %d dist=%.3f mean=%.3f peak=%.3f dur=%.2f samples=%d",
