@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-23。
+> 最后核对：2026-12-24。
 
 ## 1. 这是什么
 
@@ -59,6 +59,13 @@ Tools/renew_install.sh [UDID]
 ```bash
 Tools/pull_sessions.sh                 # 自动挑连着的 iPhone → ~/Documents/mfx-pull/
 Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
+
+# 自动数据湖（已装 LaunchAgent com.mfx.lake.sync，每 20 s 检查；手机连上就拉）
+python3 Tools/mfx_sync.py --once       # → ~/Library/Application Support/mfx-lake/
+Tools/install_sync_agent.sh status     # install | status | uninstall
+# 读取：index/sessions.json、index/reps.csv（一行一个 rep）、index/captures.json、summary.json
+# 为什么在 Library 而不在 Documents：launchd 的 python 被 TCC 挡 Documents（Operation not permitted）。
+# AI 读取规则见 docs/AI-DATA-GUIDE.md；全局规划见 docs/MASTER-PLAN.md。
 ```
 
 原理：App 把每次会话写进自己的 `Documents/sessions/`，Info.plist 已开文件共享，
@@ -132,13 +139,18 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
-- App：**0.4.0 / build 3**。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- **12-24 追加**：`docs/MASTER-PLAN.md`（全动作采集的全局规划：16 类动作 × 六个能力层 × 阶段）、
+  `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
+  到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.1 / build 4。
+
+- App：**0.4.1 / build 4**（12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
-- 引擎：`continuousRepsEnabled=true`（连续组在顶部掉头处切分，0.1 s 确认，不再等 1.2 s
-  静置或整段丢弃）；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开，允许向心优先 rep）；
-  竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。见 `docs/REP-SEMANTICS.md`。
-  **只有合成/单元测试覆盖，没有真机 validation；旧 L1 数据要带新默认重跑。**
+- 引擎：`continuousRepsEnabled=false`（opt-in；2026-12-24 用 2026-12-15b 真数据回归发现默认开
+  会把 5 rep 切成 12 个，已改回默认关）；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开，
+  允许向心优先 rep）；竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。
+  见 `docs/REP-SEMANTICS.md`。**只有合成/单元测试，没有真机 validation；默认下已复核 5 rep /
+  32.0 mm 基线不变。**
 - 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」
   「注意疲劳」等无依据建议；速度分区只对竖直完成组均速显示；水平标 Beta。见
   `docs/PRODUCT-STATUS.md`、`docs/OPEN-DECISIONS.md`、`docs/DISTRIBUTION.md`。

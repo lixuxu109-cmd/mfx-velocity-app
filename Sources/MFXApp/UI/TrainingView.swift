@@ -795,7 +795,13 @@ struct SessionInfoSheet: View {
                     }
 
                     if SessionExercisePresentation.isSledPush(exerciseKey) {
-                        Text("雪橇推请同时在训练页把方向切到「水平 Beta」；水平模式已接线但尚未 validation，不承诺精度。")
+                        Text("阻力撬·直推请同时在训练页把方向切到「水平 Beta」；水平模式已接线但尚未 validation，不承诺精度。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    if let hint = SessionExercisePresentation.roadmapHint(for: exerciseKey) {
+                        Text(hint)
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -923,10 +929,47 @@ enum SessionExercisePresentation {
         ("squat", "深蹲"),
         ("deadlift", "硬拉"),
         ("bench", "卧推"),
-        ("press", "推举"),
-        ("sledPush", "雪橇推"),
+        ("press", "实力举"),
+        ("barbellRow", "杠铃划船"),
+        ("highPull", "高拉"),
+        ("highClean", "高翻"),
+        ("highSnatch", "高抓"),
+        ("cmj", "CMJ"),
+        ("mj", "MJ（待确认）"),
+        ("pullUp", "引体向上"),
+        ("sledPush", "阻力撬·直推"),
+        ("sledPushShuttle", "阻力撬·折返"),
+        ("sprint10m", "10 m 冲刺"),
+        ("shuttle6m", "6 m 折返"),
+        ("sprint50m", "50 m 冲刺"),
+        ("sprint100m", "100 m 冲刺"),
         ("other", "其他")
     ]
+
+    /// One-line honest capability note for the selected exercise. Everything
+    /// not implemented yet must say so here instead of letting the picker
+    /// imply that the current engine measures it. See docs/MASTER-PLAN.md.
+    static func roadmapHint(for key: String?) -> String? {
+        guard let key, !key.isEmpty else { return nil }
+        switch key {
+        case "squat", "bench", "deadlift", "press", "sledPush":
+            return nil
+        case "barbellRow", "highPull", "highClean", "highSnatch":
+            return "路线图 P3：此动作需要新算法（3D 行程轴 / 陀螺姿态 / 接杠分割），当前不会产出可靠的 rep；本场只保存原始包。"
+        case "cmj", "mj":
+            return "路线图 P4：跳跃（CMJ / MJ）需要新的跳跃模块与人身安装，当前不会产出可用的跳跃指标；本场只保存原始包。"
+        case "pullUp":
+            return "路线图 P4：引体向上需把传感器绑在人身（不是杠上）；当前竖直引擎可试，未验证。"
+        case "sledPushShuttle":
+            return "路线图 P5：折返切分尚未实现；当前只保存原始包。"
+        case "shuttle6m":
+            return "路线图 P5：6 m 折返需要折返切分 + 航向跟踪，尚未实现；当前只保存原始包。"
+        case "sprint10m", "sprint50m", "sprint100m":
+            return "路线图 P6：冲刺必须有外部计时参考（光电门 / 雷达 / 视频），单靠 IMU 积分不成立；当前只保存原始包。"
+        default:
+            return nil
+        }
+    }
 
     static func label(for key: String?) -> String? {
         guard let key, !key.isEmpty else { return nil }
