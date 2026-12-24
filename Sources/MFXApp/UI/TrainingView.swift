@@ -935,14 +935,11 @@ enum SessionExercisePresentation {
         ("highClean", "高翻"),
         ("highSnatch", "高抓"),
         ("cmj", "CMJ"),
-        ("mj", "MJ（待确认）"),
+        ("mj", "MJ 纵跳摸高"),
         ("pullUp", "引体向上"),
         ("sledPush", "阻力撬·直推"),
         ("sledPushShuttle", "阻力撬·折返"),
-        ("sprint10m", "10 m 冲刺"),
         ("shuttle6m", "6 m 折返"),
-        ("sprint50m", "50 m 冲刺"),
-        ("sprint100m", "100 m 冲刺"),
         ("other", "其他")
     ]
 
@@ -956,16 +953,16 @@ enum SessionExercisePresentation {
             return nil
         case "barbellRow", "highPull", "highClean", "highSnatch":
             return "路线图 P3：此动作需要新算法（3D 行程轴 / 陀螺姿态 / 接杠分割），当前不会产出可靠的 rep；本场只保存原始包。"
-        case "cmj", "mj":
-            return "路线图 P4：跳跃（CMJ / MJ）需要新的跳跃模块与人身安装，当前不会产出可用的跳跃指标；本场只保存原始包。"
+        case "cmj":
+            return "路线图 P4：CMJ 需要新的跳跃模块与人身安装，当前不会产出可用的跳跃指标；本场只保存原始包。"
+        case "mj":
+            return "路线图 P4：MJ（纵跳摸高）按跳跃族处理，需跳跃模块 + 人身安装；当前不会产出可用的跳跃指标；本场只保存原始包。"
         case "pullUp":
             return "路线图 P4：引体向上需把传感器绑在人身（不是杠上）；当前竖直引擎可试，未验证。"
         case "sledPushShuttle":
             return "路线图 P5：折返切分尚未实现；当前只保存原始包。"
         case "shuttle6m":
             return "路线图 P5：6 m 折返需要折返切分 + 航向跟踪，尚未实现；当前只保存原始包。"
-        case "sprint10m", "sprint50m", "sprint100m":
-            return "路线图 P6：冲刺必须有外部计时参考（光电门 / 雷达 / 视频），单靠 IMU 积分不成立；当前只保存原始包。"
         default:
             return nil
         }

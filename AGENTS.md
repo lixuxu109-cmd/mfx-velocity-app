@@ -141,9 +141,9 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 - **12-24 追加**：`docs/MASTER-PLAN.md`（全动作采集的全局规划：16 类动作 × 六个能力层 × 阶段）、
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
-  到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.1 / build 4。
+  到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.4.1 / build 4**（12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.4.2 / build 5**（12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
 - 引擎：`continuousRepsEnabled=false`（opt-in；2026-12-24 用 2026-12-15b 真数据回归发现默认开
