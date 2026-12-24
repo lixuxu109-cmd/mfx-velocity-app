@@ -240,7 +240,13 @@ public final class MFXMotionEngine {
     /// candidate from that top sample. `false` restores the old behaviour: the
     /// whole movement stays one settle-gated window and two or more
     /// descent→drive cycles in it are discarded as merged.
-    public var continuousRepsEnabled: Bool = true
+    ///
+    /// **Opt-in on v0.4.** Default off: replaying the 2026-12-15b real
+    /// session with it on turned 5 reps into 12 (7 extra, all pairs mismatched,
+    /// amplitude MAE 32 mm → 572 mm) because setup wobble and the quiet tail
+    /// of a lift are split into sessions. Only enable it for a clean
+    /// continuous-set protocol once that has been validated on real data.
+    public var continuousRepsEnabled: Bool = false
     /// Continuous-set rollover confirmation, seconds. After an ascent the
     /// negative velocity (or braking acceleration) must persist this long
     /// before the rep is cut at the top; a single noisy dip does not split.

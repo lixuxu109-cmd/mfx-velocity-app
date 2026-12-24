@@ -175,7 +175,7 @@ final class MFXRepSegmentationTests: XCTestCase {
 
     func testNewSwitchesAndTheirDefaults() {
         let engine = MFXMotionEngine()
-        XCTAssertTrue(engine.continuousRepsEnabled, "continuous sets are on by default")
+        XCTAssertFalse(engine.continuousRepsEnabled, "continuous sets are opt-in after the 12-15b regression")
         XCTAssertFalse(engine.concentricFirstAllowed, "upward-only reps stay opt-in")
         XCTAssertEqual(engine.rolloverConfirmTime, 0.10, accuracy: 1e-9)
         XCTAssertEqual(engine.motionMode, .vertical)

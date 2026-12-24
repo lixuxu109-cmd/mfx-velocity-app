@@ -24,10 +24,14 @@
 - 只有 **先下降再上升** 的动作才会升级为 rep（竖直模式的既有规则）；纯向上不算。
   水平模式是另一套（静置分隔的净位移），见 [HORIZONTAL-MODE.md](HORIZONTAL-MODE.md)。
 
-## 2. 连续组切分：`continuousRepsEnabled`（默认 `true`）
+## 2. 连续组切分：`continuousRepsEnabled`（默认 `false`；12-24 起改为 opt-in）
 
 旧行为把"两次 rep 之间没有 1.2 s 静置"的整段动作当一个窗口，≥2 个循环就
-`mergedCycles` 丢弃。默认开启后：
+`mergedCycles` 丢弃。**2026-12-24 的真数据回归**：把开关默认设为 `true` 后，用
+2026-12-15b 真会话回放（`bench/accuracy_bench.py`）从 5 个 rep 变成 **12 个**（多抓 7、
+5 组全部配对错位、幅度 MAE 32 mm → 572 mm）；17–20 s 的准备晃动被切成多个小 rep，
+真实 reps 也被从中劈开。合成半正弦剖面通过不代表真波形通过。因此**默认改回 `false`**，
+等连续组算法/协议在真数据上验证后再作为显式 opt-in 打开。开关打开时：
 
 1. 捕获中（`repPhase == 2`）一旦见过**真正的向心上升** ——
    `integratedVelocity ≥ velocityTrigger`（0.08 m/s）或（`integratedVelocity > 0` 且
@@ -106,7 +110,7 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `continuousRepsEnabled` | `true` | **行为变更**：连续组按顶部切成 N rep；L1 validation 必须重跑。`false` = 旧行为 |
+| `continuousRepsEnabled` | `false`（12-24 起） | **opt-in**：打开后连续组按顶部切成 N rep（行为变更，需重验）；默认 = 旧的 5 rep 基线（2026-12-15b 回放已复核）。打开前必须读 §2 的 12-24 回归说明 |
 | `rolloverConfirmTime` | `0.10 s` | 新增；掉头条件需持续这么久才切；不是动作门限 |
 | `concentricFirstAllowed` | `false` | 旧深蹲验证集不受影响；硬拉类按动作启用后再验 |
 | `velocityTrigger` / `triggerThreshold` | `0.08 m/s` / `3000 LSB` | 沿用；rollover 的见顶/掉头与确认只借用这两个门限，没有新门限 |
@@ -118,8 +122,9 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 ## 6. 不支持 / 已知限制
 
 - **连续甩动 / 搬动 / 走动也可能被切成多个 rep**：当前信号上与真实连续组无法区分（测试里
-  8 s、±8000 LSB 的摇晃在默认下切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`，只有
-  `continuousRepsEnabled=false` 才回到 `tooLong`）。引擎没有"开始组/结束组"边界或质量
+  8 s、±8000 LSB 的摇晃在开关打开时切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`；默认
+  `continuousRepsEnabled=false` 时回到 `tooLong`）。2026-12-15b 真会话也证实了这种误切。
+  引擎没有"开始组/结束组"边界或质量
   模型；需要用户分组 / 后续质量模型来约束。已在现有 `testLongMovement...` 中锁定两种行为。
 - **水平模式不做连续切分**：仍是静置分隔的单窗口；`reversalSplit` 保持 `false`，划船机
   往返（出发再回来）不拆分；滚杆 / 传感器自转不在动作内补偿。见 HORIZONTAL-MODE.md。
