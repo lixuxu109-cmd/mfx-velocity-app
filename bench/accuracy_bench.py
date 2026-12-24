@@ -190,6 +190,11 @@ def run_replay(replay_bin: Path, session_path: Path, config: dict[str, Any]) -> 
     motion_mode = config.get("motionMode")
     if motion_mode not in ("vertical", "horizontal"):
         motion_mode = session_motion_mode(session_path)
+    extra_flags: list[str] = []
+    for key, flag in (("continuousRepsEnabled", "--continuous"),
+                      ("concentricFirstAllowed", "--concentric-first")):
+        if key in config and config[key] is not None:
+            extra_flags += [flag, "1" if bool(config[key]) else "0"]
     command = [
         str(replay_bin),
         str(session_path),
@@ -202,6 +207,7 @@ def run_replay(replay_bin: Path, session_path: Path, config: dict[str, Any]) -> 
         f"{travel_scale:g}",
         "--mode",
         motion_mode,
+        *extra_flags,
         "--json",
     ]
     proc = subprocess.run(
