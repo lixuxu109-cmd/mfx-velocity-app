@@ -412,6 +412,8 @@ public final class MFXMotionEngine {
     /// is reached, so a single noisy sample cannot split a rep.
     private var rolloverPending = false
     private var rolloverPendingSeconds = 0.0
+    /// Throttle for the optional debug state trace (debugEvent nil = unused).
+    private var lastDebugSeconds: TimeInterval = 0
     private var rolloverTopIndex = 0
     /// True for a candidate opened at a rollover top: it waits for the next
     /// ascent instead of promoting on the descent. A residual negative
@@ -754,6 +756,12 @@ public final class MFXMotionEngine {
         dt: Double,
         isQuiet: Bool
     ) {
+        if let debugEvent, time - lastDebugSeconds >= 1.0 {
+            lastDebugSeconds = time
+            debugEvent(String(format: "state t=%.1f phase=%d v=%.3f q=%.2f rq=%.2f asc=%@ quiet=%@",
+                              time, repPhase, integratedVelocity, quietSeconds, repQuietSeconds,
+                              ascentSeen ? "1" : "0", isQuiet ? "1" : "0"))
+        }
         let velocityBefore = integratedVelocity
         integratedVelocity += 0.5 * (previousLinear + linear) * dt * captureSensitivity
 
