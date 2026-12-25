@@ -326,6 +326,9 @@ public final class MFXMotionEngine {
     public var onRep: ((MFXRepRecord) -> Void)?
     /// Called when a detected movement is rejected.
     public var onDiscard: ((MFXRepDiscardReason) -> Void)?
+    /// Optional diagnostics hook for tuning (MFXReplay --debug). Not used by
+    /// the app; nil has no cost beyond one nil check per event.
+    public var debugEvent: ((String) -> Void)?
 
     /// Signed instantaneous velocity in m/s; positive = concentric/up.
     public private(set) var velocity: Double = 0
@@ -826,6 +829,7 @@ public final class MFXMotionEngine {
             if !ascentSeen, integratedVelocity >= velocityTrigger
                 || (integratedVelocity > 0 && linear >= triggerThreshold) {
                 ascentSeen = true
+                debugEvent?("ascentSeen t=\(time) v=\(integratedVelocity) phase=\(repPhase)")
             }
             // After a real ascent, a negative velocity is the bar turning at
             // the top and starting the next repetition. Close this rep at the
@@ -839,6 +843,7 @@ public final class MFXMotionEngine {
                 if !rolloverPending {
                     rolloverPending = true
                     rolloverPendingSeconds = 0
+                    debugEvent?("turning-first t=\(time) v=\(integratedVelocity) len=\(repBuffer.count) ascentSeen=\(ascentSeen)")
                     // Pick the top sample: the last sample with v ≥ 0, or the
                     // first descending sample when the zero crossing happened
                     // inside their interval so its integrated position is
@@ -856,6 +861,7 @@ public final class MFXMotionEngine {
                 }
                 rolloverPendingSeconds += dt
                 if rolloverPendingSeconds >= rolloverConfirmTime {
+                    debugEvent?("rollover-confirm t=\(time) v=\(integratedVelocity) top=\(rolloverTopIndex) len=\(repBuffer.count)")
                     rolloverToNextCandidate()
                     return
                 }
@@ -891,10 +897,11 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         guard buffer.count > 2, topIndex > 0, topIndex < buffer.count - 1
-        else { return }
+        else { debugEvent?("rollover-guard-fail top=\(topIndex) count=\(buffer.count)"); return }
         let wasConcentricFirst = repConcentricFirst
         let segment = Array(buffer[0...topIndex])
         let topVelocity = buffer[topIndex].v
+        debugEvent?("rollover t=\(buffer[topIndex].t) top=\(topIndex) count=\(buffer.count) v=\(topVelocity)")
         var rebased: [(t: TimeInterval, a: Double, v: Double)] = []
         rebased.reserveCapacity(buffer.count - topIndex)
         for index in topIndex..<buffer.count {
