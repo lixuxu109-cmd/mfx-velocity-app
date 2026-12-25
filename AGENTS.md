@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-22。
+> 最后核对：2026-12-24。
 
 ## 1. 这是什么
 
@@ -59,6 +59,13 @@ Tools/renew_install.sh [UDID]
 ```bash
 Tools/pull_sessions.sh                 # 自动挑连着的 iPhone → ~/Documents/mfx-pull/
 Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
+
+# 自动数据湖（已装 LaunchAgent com.mfx.lake.sync，每 20 s 检查；手机连上就拉）
+python3 Tools/mfx_sync.py --once       # → ~/Library/Application Support/mfx-lake/
+Tools/install_sync_agent.sh status     # install | status | uninstall
+# 读取：index/sessions.json、index/reps.csv（一行一个 rep）、index/captures.json、summary.json
+# 为什么在 Library 而不在 Documents：launchd 的 python 被 TCC 挡 Documents（Operation not permitted）。
+# AI 读取规则见 docs/AI-DATA-GUIDE.md；全局规划见 docs/MASTER-PLAN.md。
 ```
 
 原理：App 把每次会话写进自己的 `Documents/sessions/`，Info.plist 已开文件共享，
@@ -73,10 +80,17 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
 ## 5. 数据格式
 
 - `mfx_<ts>.csv`：`rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s`（6 位小数）
-- `mfx_<ts>.json`：`schema:2` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
-  + `device/startedAt/savedAt/reps[{samples:{t,v,a}}]/raw[]`
-- `mfx_<ts>_capture.json`：`kind:"capture"` + `packetCount` + `raw[]` + 可选 `motionMode`（没有 reps）
+  ——**列不变**，新指标只进 JSON
+- `mfx_<ts>.json`：`schema:3` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
+  + `metadata`（athlete/exercise/loadKg/setIndex/repsTarget/notes）与 `provenance`（app 版本/构建、
+  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）
+  + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
+- `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
+  `motionMode`/`metadata`/`provenance`（没有 reps）
 - `raw` 每项：`t`（设备时间，秒，自首个加速度包）、`arrival`（会话开始后的墙钟秒）、`kind`（`a`=EA03 / `g`=EA04）、`counter`（16 bit）、`hex`（20 字节原包）
+- schema 3 字段、旧 schema 1/2 读取规则见 `docs/SCHEMA-V3.md`；指标定义见
+  `docs/METRIC-CONTRACT.md`，统计工具见 `docs/STATISTICS.md` / `Tools/metric_stats.py`；
+  设备身份用标准 0x180A（型号 2A24 / 序列号 2A25 / 固件 2A26 / 厂商 2A29）。
 
 ## 6. 协议要点（详见 docs/MFX-PROTOCOL.md）
 
@@ -121,9 +135,32 @@ Tools/pull_sessions.sh <UDID> <目录>    # 指定设备 / 目录
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-22）
+## 9. 当前状态（2026-12-23）
 
-- App：**0.3.0**（记录页读 `Documents/sessions/` 的全部存档；本次因水平模式升到 0.3.0/build 2）。
+**v0.4（2026-12-23，10 个盲点修复）**
+
+- **12-24 追加**：`docs/MASTER-PLAN.md`（全动作采集的全局规划：16 类动作 × 六个能力层 × 阶段）、
+  `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
+  到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
+
+- App：**0.4.2 / build 5**（12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+  `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
+  0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
+- 引擎：`continuousRepsEnabled=false`（opt-in；2026-12-24 用 2026-12-15b 真数据回归发现默认开
+  会把 5 rep 切成 12 个，已改回默认关）；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开，
+  允许向心优先 rep）；竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。
+  见 `docs/REP-SEMANTICS.md`。**只有合成/单元测试，没有真机 validation；默认下已复核 5 rep /
+  32.0 mm 基线不变。**
+- 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」
+  「注意疲劳」等无依据建议；速度分区只对竖直完成组均速显示；水平标 Beta。见
+  `docs/PRODUCT-STATUS.md`、`docs/OPEN-DECISIONS.md`、`docs/DISTRIBUTION.md`。
+- 统计/口径：`docs/METRIC-CONTRACT.md`、`docs/STATISTICS.md`、`docs/SCHEMA-V3.md`、
+  `docs/DEVICE-REGISTERS.md`；`Tools/metric_stats.py`（bias/MAE/Deming/Bland–Altman/bootstrap，
+  `--gauge-rr` 做装夹 R&R）。10 个盲点的逐条状态见 `docs/AUDIT-2026-12-23.md`。
+- 没修的（需要物理实验或 owner 决定）：真机装夹 R&R、拉线编码器 L2 参考、滚动快门、
+  EB00 寄存器、TestFlight/法务、VL/power。见 `docs/AUDIT-2026-12-23.md` 与 `docs/OPEN-DECISIONS.md`。
+
+- App 0.3.0 起：记录页读 `Documents/sessions/` 的全部存档。
   记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
   （`session,kind,rep,…`）或整目录 ZIP（写到 `Documents/exports/`）；单场点开可单独分享 CSV/JSON。
   退出后台、断连、按 ↺、停止模拟都会强制补写 capture 尾部（不再受 5 s 节流影响）。

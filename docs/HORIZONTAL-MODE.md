@@ -3,6 +3,8 @@
 > 日期：2026-12-22。状态：**App 侧已接线，引擎侧水平轴已落地（`MFXMotionMode.horizontal`），
 > 尚未跑水平 validation 集**。数值门限沿用 [L1-ACCEPTANCE.md](L1-ACCEPTANCE.md)，
 > 但旧的纵向数据不能用于判定水平模式，见 §6。
+> **UI 标示（v0.4）**：训练页与记录页都标「水平 Beta」，文案写明「已接线，尚未 validation，
+> 不承诺精度」；水平完成组不显示竖直杠铃的速度分区。
 >
 > 相关：`docs/L1-ACCEPTANCE.md`、`docs/ERROR-BUDGET.md`、`docs/MFX-PROTOCOL.md` §4、
 > `tracking-storyboard/film/水平-拍摄卡.md`。

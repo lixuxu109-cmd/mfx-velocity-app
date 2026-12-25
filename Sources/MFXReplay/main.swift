@@ -55,7 +55,7 @@ if let flagIndex = rawArgs.firstIndex(of: "--mode") {
 let jsonMode = rawArgs.contains("--json")
 let wantsHelp = rawArgs.contains("--help") || rawArgs.contains("-h")
 let args = rawArgs.filter { $0 != "--json" && $0 != "--help" && $0 != "-h" }
-let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--mode horizontal|vertical] [--json]\n"
+let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--mode horizontal|vertical] [--continuous 0|1] [--concentric-first 0|1] [--json]\n"
 if wantsHelp || args.isEmpty {
     FileHandle.standardOutput.write(Data(usage.utf8))
     exit(wantsHelp ? 0 : 2)
@@ -81,6 +81,48 @@ recorder.engine.gyroscopeEnabled = gyroEnabled
 recorder.engine.gyroscopeAxisSigns = signs
 recorder.engine.scale = travelScale
 recorder.engine.motionMode = motionMode
+
+// Optional engine switches that a validation manifest can override. When the
+// flag is absent the engine's own default applies (continuousRepsEnabled is
+// off by default after the 2026-12-15b regression).
+var continuousOverride: Bool?
+var concentricFirstOverride: Bool?
+func boolFlag(_ name: String) -> Bool? {
+    guard let flagIndex = rawArgs.firstIndex(of: name) else { return nil }
+    guard flagIndex + 1 < rawArgs.count else {
+        FileHandle.standardError.write(Data("\(name) requires 0 or 1\n".utf8))
+        exit(2)
+    }
+    let value = rawArgs[flagIndex + 1]
+    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+    return value == "1"
+}
+continuousOverride = boolFlag("--continuous")
+concentricFirstOverride = boolFlag("--concentric-first")
+if let continuousOverride {
+    recorder.engine.continuousRepsEnabled = continuousOverride
+}
+if let concentricFirstOverride {
+    recorder.engine.concentricFirstAllowed = concentricFirstOverride
+}
+// Tuning experiments: override the quiet gates (defaults: settle 1.2 s, arm 0.6 s).
+func numberFlag(_ name: String) -> Double? {
+    guard let flagIndex = rawArgs.firstIndex(of: name) else { return nil }
+    guard flagIndex + 1 < rawArgs.count, let value = Double(rawArgs[flagIndex + 1]) else {
+        FileHandle.standardError.write(Data("\(name) requires a number\n".utf8))
+        exit(2)
+    }
+    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+    return value
+}
+if let settle = numberFlag("--settle-quiet") { recorder.engine.settleQuietTime = settle }
+if let arm = numberFlag("--arming-quiet") { recorder.engine.armingQuietTime = arm }
+if let quiet = numberFlag("--quiet-threshold") { recorder.engine.quietThreshold = quiet }
+if rawArgs.contains("--debug") {
+    recorder.engine.debugEvent = { message in
+        FileHandle.standardError.write(Data(("DEBUG " + message + "\n").utf8))
+    }
+}
 let archive = FileManager.default.temporaryDirectory
     .appendingPathComponent("mfx-replay-\(UUID().uuidString)", isDirectory: true)
 try? FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
@@ -110,12 +152,24 @@ events.sort {
     return $0.sequence < $1.sequence
 }
 
+// Optional diagnostics: MFXReplay also reports every discard reason with its
+// session-relative time. The bench uses the reps; this is for tuning (why did
+// a burst produce no rep?).
+var discardEvents: [[String: Any]] = []
+var lastDiscardSeen: String?
+let firstArrival = events.first?.arrival ?? 0
 for event in events {
     fakeTime = event.arrival
     if event.kind == "a" {
         recorder.simulate(event.data)
     } else {
         recorder.simulateGyroscope(event.data)
+    }
+    if let message = recorder.lastDiscardMessage, message != lastDiscardSeen {
+        discardEvents.append(["tS": fakeTime - firstArrival, "message": message])
+        lastDiscardSeen = message
+    } else if recorder.lastDiscardMessage == nil {
+        lastDiscardSeen = nil
     }
 }
 
@@ -131,6 +185,9 @@ if jsonMode {
             "durationS": rep.duration,
             "waveformSamples": rep.waveform.count,
             "descentDriveCycles": rep.descentDriveCycles,
+            "meanPropulsiveVelocityMps": rep.meanPropulsiveVelocity,
+            "propulsiveTimeS": rep.propulsiveTime,
+            "concentricFirst": rep.concentricFirst,
             "startS": rep.startTime.timeIntervalSince(recorder.sessionStartDate),
             "endS": rep.endTime.timeIntervalSince(recorder.sessionStartDate)
         ]
@@ -145,10 +202,13 @@ if jsonMode {
             "gyroAxisSigns": signs,
             "gyroOrderShift": gyroOrderShift,
             "travelScale": travelScale,
-            "motionMode": motionMode.rawValue
+            "motionMode": motionMode.rawValue,
+            "continuousRepsEnabled": recorder.engine.continuousRepsEnabled,
+            "concentricFirstAllowed": recorder.engine.concentricFirstAllowed
         ],
         "reps": repObjects,
-        "discardReason": recorder.lastDiscardMessage ?? NSNull()
+        "discardReason": recorder.lastDiscardMessage ?? NSNull(),
+        "discards": discardEvents
     ]
     let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
     FileHandle.standardOutput.write(data)
@@ -184,6 +244,12 @@ if jsonMode {
             for i in stride(from: max(0, bottom-5), to: min(w.count, summit+15), by: 2) {
                 print(String(format: "    t=%.2f v=%.3f det=%.3f", w[i].timeOffset, w[i].velocity, det[i]))
             }
+        }
+    }
+    if rawArgs.contains("--discards") {
+        for event in discardEvents {
+            let t = event["tS"] as? Double ?? 0
+            print(String(format: "  discard t=%.2f %@", t, event["message"] as? String ?? ""))
         }
     }
 }

@@ -3,15 +3,17 @@ import MFXCore
 
 /// Direction A · 仪器盘 — the live training screen.
 ///
-/// A single giant bar-speed reading with a velocity-zone strip, the current
-/// displacement, a short trace, and the last reps. Built for glancing at the
-/// phone between reps: one accent colour, tabular digits, no decoration.
+/// A giant live instantaneous-speed reading (clearly not a rep result), a
+/// neutral absolute speed scale, the last completed rep's mean/peak, the
+/// current displacement, a short trace, and the last reps. Built for glancing
+/// at the phone between reps: one accent colour, tabular digits, no decoration.
 struct TrainingView: View {
     @EnvironmentObject private var bleClient: MFXBLEClient
     @EnvironmentObject private var session: MFXSessionRecorder
 
     @State private var showDevicePicker = false
     @State private var showGATTInspector = false
+    @State private var showSessionInfo = false
 
     /// Action direction, persisted as "vertical" / "horizontal". Defaults to
     /// vertical (squat / press), the only direction the first engine shipped.
@@ -21,10 +23,6 @@ struct TrainingView: View {
     /// Direction picked while a rep was being captured. The engine keeps the
     /// basis it started with, so the change lands when that rep closes.
     @State private var pendingMotionMode: MFXMotionMode?
-
-    /// Zones describe how fast the bar is moving, regardless of direction, so
-    /// an eccentric 0.75 m/s reads 力量速度 instead of falling back to 力量.
-    private var zone: VelocityZone { VelocityZone.zone(for: abs(session.liveVelocity)) }
 
     private var motionMode: MFXMotionMode {
         MFXMotionMode(rawValue: storedMotionMode) ?? .vertical
@@ -39,7 +37,12 @@ struct TrainingView: View {
 
     private var sessionMeanVelocity: Double {
         guard !session.reps.isEmpty else { return 0 }
-        let total = session.reps.reduce(0) { $0 + $1.meanVelocity }
+        // Horizontal mean velocities carry the sign of net travel; the
+        // completed-group average shows magnitudes, not a signed sum that
+        // could cancel out opposite pushes.
+        let total = session.reps.reduce(0) {
+            $0 + (isHorizontal ? abs($1.meanVelocity) : $1.meanVelocity)
+        }
         return total / Double(session.reps.count)
     }
 
@@ -50,7 +53,17 @@ struct TrainingView: View {
     }
 
     private var displayedMean: Double {
-        isHorizontal ? abs(sessionMeanVelocity) : sessionMeanVelocity
+        sessionMeanVelocity
+    }
+
+    /// Most recently completed rep. The "本组" readout uses the recorded
+    /// summary, never the running integral shown in the giant number.
+    private var lastCompletedRep: RepSummary? { session.reps.last }
+
+    /// Horizontal reps are signed by net travel; completed-rep displays keep
+    /// magnitude (vertical reps are positive by construction).
+    private func displayedSpeed(_ value: Double) -> Double {
+        isHorizontal ? abs(value) : value
     }
 
     /// Full scale of the displacement bar: a sled push is 1–2 m, a squat 0.7 m.
@@ -108,12 +121,17 @@ struct TrainingView: View {
             GATTInspectorSheet(client: bleClient)
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showSessionInfo) {
+            SessionInfoSheet()
+                .preferredColorScheme(.dark)
+        }
         .onAppear {
             // Screenshot / demo hook: open the device list straight away.
             if ProcessInfo.processInfo.arguments.contains("-mfx-show-picker") {
                 showDevicePicker = true
             }
             syncMotionMode()
+            applyExerciseFlag(for: session.metadata)
         }
         .onChange(of: storedMotionMode) { _, newValue in
             applyRequestedMode(MFXMotionMode(rawValue: newValue) ?? .vertical)
@@ -121,6 +139,11 @@ struct TrainingView: View {
         .onChange(of: session.isCapturingRep) { _, capturing in
             guard !capturing, let pending = pendingMotionMode else { return }
             activate(pending)
+        }
+        // The recorder owns reset / session switching; mirror whichever
+        // exercise context it ends up with into the engine's deadlift flag.
+        .onChange(of: session.metadata) { _, metadata in
+            applyExerciseFlag(for: metadata)
         }
     }
 
@@ -138,11 +161,27 @@ struct TrainingView: View {
                     .fill(Instrument.lineStrong)
                     .frame(width: 1, height: 13)
 
-                Text("速度训练 · \(title(for: motionMode))")
+                Text("速度训练 · \(title(for: motionMode))\(isHorizontal ? " Beta" : "")")
                     .font(.system(size: 11))
                     .foregroundStyle(Instrument.dim2)
 
                 Spacer()
+
+                Button {
+                    showSessionInfo = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("本场信息")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Instrument.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Instrument.accent.opacity(0.10), in: Capsule())
+                }
+                .accessibilityLabel("填写本场信息：动作、负荷、运动员等")
 
                 Button {
                     session.reset()
@@ -159,6 +198,20 @@ struct TrainingView: View {
             }
 
             motionModeBar
+
+            if isHorizontal {
+                Text("水平 Beta：已接线，尚未 validation，不承诺精度。只支持单向推，不支持往返/滚杆。")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Instrument.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let summary = SessionExercisePresentation.summary(session.metadata) {
+                Text(summary)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Instrument.dim)
+                    .lineLimit(2)
+            }
         }
     }
 
@@ -183,7 +236,7 @@ struct TrainingView: View {
                 } else if isRecording {
                     Text("录制中 · 下组生效")
                 } else if isHorizontal {
-                    Text("单向推 · 不支持往返/滚杆")
+                    Text("Beta · 未验证")
                 }
             }
             .font(.system(size: 10))
@@ -199,7 +252,7 @@ struct TrainingView: View {
         return Button {
             storedMotionMode = mode.rawValue
         } label: {
-            Text(title(for: mode))
+            Text(mode == .horizontal ? "水平 Beta" : "竖直")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(selected ? Instrument.bg : Instrument.dim)
                 .padding(.horizontal, 13)
@@ -212,7 +265,9 @@ struct TrainingView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title(for: mode))动作方向")
+        .accessibilityLabel(mode == .horizontal
+                            ? "水平动作方向（Beta，尚未 validation）"
+                            : "竖直动作方向")
         .accessibilityHint(isRecording ? "录制中，切换将在下一组生效" : "切换动作方向")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
@@ -326,13 +381,19 @@ struct TrainingView: View {
 
     private var liveReadout: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("瞬时速度")
-                .font(Typeface.instrumentMono(11, weight: .medium))
-                .tracking(2)
-                .foregroundStyle(Instrument.dim2)
+            HStack(alignment: .firstTextBaseline) {
+                Text("实时 · 瞬时速度")
+                    .font(Typeface.instrumentMono(11, weight: .medium))
+                    .tracking(2)
+                    .foregroundStyle(Instrument.dim2)
+                Spacer(minLength: 6)
+                Text("非最终 rep 成绩")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Instrument.dim2)
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(String(format: "%.3f", abs(session.liveVelocity)))
+                Text(String(format: "%.2f", abs(session.liveVelocity)))
                     .font(Typeface.instrumentNumber(100))
                     .monospacedDigit()
                     .foregroundStyle(liveVelocityColor)
@@ -346,18 +407,27 @@ struct TrainingView: View {
             }
             .padding(.top, 2)
 
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(zone.zoneLabel)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Instrument.ink)
-                Text(zone.rangeText)
-                    .font(Typeface.instrumentMono(11, weight: .regular))
+            Text("实时积分值 · 精度未验证")
+                .font(.system(size: 10))
+                .foregroundStyle(Instrument.dim2)
+                .padding(.top, 4)
+
+            latestRepLine
+                .padding(.top, 8)
+
+            HStack(alignment: .firstTextBaseline) {
+                Text("速度刻度 · 绝对值")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Instrument.dim2)
+                Spacer(minLength: 6)
+                Text("不按力量/速度分区")
+                    .font(.system(size: 9))
                     .foregroundStyle(Instrument.dim2)
             }
-            .padding(.top, 8)
+            .padding(.top, 12)
 
-            ZoneScale(velocity: abs(session.liveVelocity), style: .instrument)
-                .padding(.top, 12)
+            LiveVelocityScale(velocity: session.liveVelocity)
+                .padding(.top, 4)
 
             statStrip
                 .padding(.top, 16)
@@ -366,6 +436,37 @@ struct TrainingView: View {
                 .padding(.top, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Glanceable values for the most recently completed rep: the recorded
+    /// mean (MCV / net-travel mean in horizontal) and peak, to two decimals.
+    /// The live number above remains clearly labelled as an instantaneous
+    /// integration value and is not presented as a result.
+    private var latestRepLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("本组 · 最近完成")
+                .font(.system(size: 10))
+                .tracking(0.8)
+                .foregroundStyle(Instrument.dim2)
+            Spacer(minLength: 4)
+            if let rep = lastCompletedRep {
+                Text(String(format: "%02d", rep.index))
+                    .font(Typeface.instrumentMono(11))
+                    .foregroundStyle(Instrument.accent)
+                Text("均 \(String(format: "%.2f", displayedSpeed(rep.meanVelocity))) · 峰 \(String(format: "%.2f", displayedSpeed(rep.peakVelocity))) m/s")
+                    .font(Typeface.instrumentMono(12, weight: .medium))
+                    .foregroundStyle(Instrument.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if rep.concentricFirst {
+                    ConcentricFirstTag(style: .instrument)
+                }
+            } else {
+                Text("尚无完成组")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Instrument.dim2)
+            }
+        }
     }
 
     /// Vertical keeps the quiet steel tone for the eccentric phase; horizontal
@@ -388,11 +489,11 @@ struct TrainingView: View {
 
     private var statStrip: some View {
         HStack(spacing: 0) {
-            statCell("峰值", String(format: "%.3f", displayedPeak), unit: "m/s")
+            statCell("最高峰值", String(format: "%.2f", displayedPeak), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
-            statCell("均值", String(format: "%.2f", displayedMean), unit: "m/s")
+            statCell("已完成组均速", String(format: "%.2f", displayedMean), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
-            statCell("组数", String(format: "%02d", session.reps.count), unit: "")
+            statCell("已完成组", String(format: "%02d", session.reps.count), unit: "")
         }
         .padding(.vertical, 12)
         .background(Instrument.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -532,6 +633,12 @@ struct TrainingView: View {
                     repRow(rep)
                 }
             }
+
+            Text("本场数据为加速度积分实时值，精度未验证；当前 L1 基线为开发集（参考等级 C），不能用于验收。详见 docs/L1-BASELINE.md。")
+                .font(.system(size: 9))
+                .lineSpacing(2)
+                .foregroundStyle(Instrument.dim2)
+                .padding(.top, 7)
         }
     }
 
@@ -561,9 +668,14 @@ struct TrainingView: View {
                 .frame(width: 24, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(format: "%.3f · %.3f m/s", peak, mean))
-                    .font(Typeface.instrumentMono(13, weight: .medium))
-                    .foregroundStyle(Instrument.ink)
+                HStack(spacing: 5) {
+                    Text(String(format: "峰 %.2f · 均 %.2f m/s", peak, mean))
+                        .font(Typeface.instrumentMono(13, weight: .medium))
+                        .foregroundStyle(Instrument.ink)
+                    if rep.concentricFirst {
+                        ConcentricFirstTag(style: .instrument)
+                    }
+                }
                 Text(String(format: "幅度 %.3f m · %.2f s", rep.distance, rep.duration))
                     .font(Typeface.instrumentMono(10, weight: .regular))
                     .foregroundStyle(Instrument.dim2)
@@ -588,6 +700,13 @@ struct TrainingView: View {
     }
 
     // MARK: - Motion direction plumbing
+
+    /// Deadlift-style lifts start with an ascent (no prior descent). The
+    /// engine only emits those reps when `concentricFirstAllowed` is set; the
+    /// exercise picker in「本场信息」is the single place that turns it on.
+    private func applyExerciseFlag(for metadata: MFXSessionMetadata) {
+        session.engine.concentricFirstAllowed = SessionExercisePresentation.isDeadlift(metadata.exercise)
+    }
 
     /// Adopt the persisted direction without starting a new session: the view
     /// can reappear after a tab switch while packets keep flowing, and a view
@@ -623,6 +742,276 @@ struct TrainingView: View {
         pendingMotionMode = nil
         session.reset()
         session.engine.motionMode = mode
+    }
+}
+
+// MARK: - Session context form
+
+/// The sheet behind「本场信息」: optional training context that gives the raw
+/// numbers a meaning (exercise, load, set, target reps, athlete, notes).
+///
+/// It only edits `session.metadata` through the recorder. The recorder owns
+/// reset/switch lifecycle, so this view never clears or copies context on its
+/// own. Choosing 硬拉 mirrors `concentricFirstAllowed` onto the engine.
+struct SessionInfoSheet: View {
+    @EnvironmentObject private var session: MFXSessionRecorder
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var exerciseKey = ""
+    @State private var athlete = ""
+    @State private var loadText = ""
+    @State private var setText = ""
+    @State private var repsTargetText = ""
+    @State private var notes = ""
+    @State private var validationMessage: String?
+    @State private var loaded = false
+
+    private var exerciseChoices: [(key: String, label: String)] {
+        var choices: [(key: String, label: String)] = [("", "未选择")]
+        choices.append(contentsOf: SessionExercisePresentation.options)
+        if !exerciseKey.isEmpty, !choices.contains(where: { $0.key == exerciseKey }) {
+            choices.append((
+                exerciseKey,
+                "其他（\(SessionExercisePresentation.label(for: exerciseKey) ?? exerciseKey)）"
+            ))
+        }
+        return choices
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("动作", selection: $exerciseKey) {
+                        ForEach(exerciseChoices, id: \.key) { choice in
+                            Text(choice.label).tag(choice.key)
+                        }
+                    }
+
+                    if SessionExercisePresentation.isDeadlift(exerciseKey) {
+                        Text("硬拉 → 向心优先：测量窗可从起杠上升开始，没有离心下降段。")
+                            .font(.caption)
+                            .foregroundStyle(Instrument.dim)
+                    }
+
+                    if SessionExercisePresentation.isSledPush(exerciseKey) {
+                        Text("阻力撬·直推请同时在训练页把方向切到「水平 Beta」；水平模式已接线但尚未 validation，不承诺精度。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    if let hint = SessionExercisePresentation.roadmapHint(for: exerciseKey) {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("动作")
+                } footer: {
+                    Text("动作、负荷、运动员等信息随本场会话保存。动作方向仍由训练页的「竖直 / 水平」控制。")
+                }
+
+                Section("训练上下文") {
+                    TextField("运动员（可选）", text: $athlete)
+                    TextField("负荷 kg（可选）", text: $loadText)
+                        .keyboardType(.decimalPad)
+                    TextField("组序号（可选）", text: $setText)
+                        .keyboardType(.numberPad)
+                    TextField("目标次数（可选）", text: $repsTargetText)
+                        .keyboardType(.numberPad)
+                }
+
+                Section("备注") {
+                    TextField("备注（可选）", text: $notes, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                if let validationMessage {
+                    Section {
+                        Text(validationMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Instrument.bg.ignoresSafeArea())
+            .tint(Instrument.accent)
+            .navigationTitle("本场信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(Instrument.dim)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear(perform: loadFromSession)
+    }
+
+    private func loadFromSession() {
+        guard !loaded else { return }
+        let metadata = session.metadata
+        exerciseKey = metadata.exercise ?? ""
+        athlete = metadata.athlete ?? ""
+        loadText = metadata.loadKg.map(SessionExercisePresentation.weightText) ?? ""
+        setText = metadata.setIndex.map(String.init) ?? ""
+        repsTargetText = metadata.repsTarget.map(String.init) ?? ""
+        notes = metadata.notes ?? ""
+        loaded = true
+    }
+
+    private func save() {
+        let trimmedExercise = exerciseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAthlete = athlete.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let normalizedLoad = loadText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let loadKg: Double?
+        if normalizedLoad.isEmpty {
+            loadKg = nil
+        } else if let value = Double(normalizedLoad), value.isFinite, value >= 0 {
+            loadKg = value
+        } else {
+            validationMessage = "负荷需为数字（kg），例如 100 或 102.5。"
+            return
+        }
+
+        let trimmedSet = setText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let setIndex: Int?
+        if trimmedSet.isEmpty {
+            setIndex = nil
+        } else if let value = Int(trimmedSet), value > 0 {
+            setIndex = value
+        } else {
+            validationMessage = "组序号需为正整数。"
+            return
+        }
+
+        let trimmedTarget = repsTargetText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repsTarget: Int?
+        if trimmedTarget.isEmpty {
+            repsTarget = nil
+        } else if let value = Int(trimmedTarget), value > 0 {
+            repsTarget = value
+        } else {
+            validationMessage = "目标次数需为正整数。"
+            return
+        }
+
+        validationMessage = nil
+        let metadata = MFXSessionMetadata(
+            athlete: trimmedAthlete.isEmpty ? nil : trimmedAthlete,
+            exercise: trimmedExercise.isEmpty ? nil : trimmedExercise,
+            loadKg: loadKg,
+            setIndex: setIndex,
+            repsTarget: repsTarget,
+            notes: trimmedNotes.isEmpty ? nil : trimmedNotes
+        )
+        session.setMetadata(metadata)
+        session.engine.concentricFirstAllowed =
+            SessionExercisePresentation.isDeadlift(metadata.exercise)
+        dismiss()
+    }
+}
+
+/// Exercise keys stored in `MFXSessionMetadata.exercise` and the small
+/// summaries shared by the training header, record header and sheet.
+enum SessionExercisePresentation {
+    static let options: [(key: String, label: String)] = [
+        ("squat", "深蹲"),
+        ("deadlift", "硬拉"),
+        ("bench", "卧推"),
+        ("press", "实力举"),
+        ("barbellRow", "杠铃划船"),
+        ("highPull", "高拉"),
+        ("highClean", "高翻"),
+        ("highSnatch", "高抓"),
+        ("cmj", "CMJ"),
+        ("mj", "MJ 纵跳摸高"),
+        ("pullUp", "引体向上"),
+        ("sledPush", "阻力撬·直推"),
+        ("sledPushShuttle", "阻力撬·折返"),
+        ("shuttle6m", "6 m 折返"),
+        ("other", "其他")
+    ]
+
+    /// One-line honest capability note for the selected exercise. Everything
+    /// not implemented yet must say so here instead of letting the picker
+    /// imply that the current engine measures it. See docs/MASTER-PLAN.md.
+    static func roadmapHint(for key: String?) -> String? {
+        guard let key, !key.isEmpty else { return nil }
+        switch key {
+        case "squat", "bench", "deadlift", "press", "sledPush":
+            return nil
+        case "barbellRow", "highPull", "highClean", "highSnatch":
+            return "路线图 P3：此动作需要新算法（3D 行程轴 / 陀螺姿态 / 接杠分割），当前不会产出可靠的 rep；本场只保存原始包。"
+        case "cmj":
+            return "路线图 P4：CMJ 需要新的跳跃模块与人身安装，当前不会产出可用的跳跃指标；本场只保存原始包。"
+        case "mj":
+            return "路线图 P4：MJ（纵跳摸高）按跳跃族处理，需跳跃模块 + 人身安装；当前不会产出可用的跳跃指标；本场只保存原始包。"
+        case "pullUp":
+            return "路线图 P4：引体向上需把传感器绑在人身（不是杠上）；当前竖直引擎可试，未验证。"
+        case "sledPushShuttle":
+            return "路线图 P5：折返切分尚未实现；当前只保存原始包。"
+        case "shuttle6m":
+            return "路线图 P5：6 m 折返需要折返切分 + 航向跟踪，尚未实现；当前只保存原始包。"
+        default:
+            return nil
+        }
+    }
+
+    static func label(for key: String?) -> String? {
+        guard let key, !key.isEmpty else { return nil }
+        if key == "硬拉" { return "硬拉" }
+        if key == "雪橇推" { return "雪橇推" }
+        return options.first(where: { $0.key == key })?.label ?? key
+    }
+
+    static func isDeadlift(_ key: String?) -> Bool {
+        key == "deadlift" || key == "硬拉"
+    }
+
+    static func isSledPush(_ key: String?) -> Bool {
+        key == "sledPush" || key == "雪橇推"
+    }
+
+    static func weightText(_ kg: Double) -> String {
+        guard kg.isFinite else { return "" }
+        if kg.rounded() == kg { return String(format: "%.0f", kg) }
+        return String(format: "%.1f", kg)
+    }
+
+    /// Compact context line, e.g. `深蹲 · 100 kg · 第 2 组 · 目标 5 次 · 运动员 张三`.
+    static func summary(_ metadata: MFXSessionMetadata, includeNotes: Bool = false) -> String? {
+        var parts: [String] = []
+        if let key = metadata.exercise, !key.isEmpty {
+            let name = label(for: key) ?? key
+            parts.append(isDeadlift(key) ? "\(name)（向心优先）" : name)
+        }
+        if let load = metadata.loadKg {
+            let text = weightText(load)
+            if !text.isEmpty { parts.append("\(text) kg") }
+        }
+        if let set = metadata.setIndex { parts.append("第 \(set) 组") }
+        if let target = metadata.repsTarget { parts.append("目标 \(target) 次") }
+        if let athlete = metadata.athlete?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !athlete.isEmpty {
+            parts.append("运动员 \(athlete)")
+        }
+        if includeNotes,
+           let notes = metadata.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !notes.isEmpty {
+            parts.append("备注：\(notes)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

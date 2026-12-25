@@ -48,6 +48,19 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     /// sign of `x_end − x_start` along the learned travel axis, so a UI can
     /// tell a forward push from a backward one.
     public let direction: Double
+    /// Mean propulsive velocity (m/s) of the concentric phase — the average
+    /// from the start of the concentric to the end of the propulsive phase
+    /// (where linear acceleration drops below −g, i.e. braking starts).
+    /// Equals `meanVelocity` when no braking phase is detected, in horizontal
+    /// mode, or for concentric-first reps whose propulsive phase ends the
+    /// ascent. See docs/METRIC-CONTRACT.md.
+    public let meanPropulsiveVelocity: Double
+    /// Duration of the propulsive phase, seconds (0 when not computed).
+    public let propulsiveTime: Double
+    /// True when the measurement window began with an ascent — the rep had no
+    /// descent before the drive (deadlift from the floor, first rep only on
+    /// squat-style lifts). Only produced when `concentricFirstAllowed`.
+    public let concentricFirst: Bool
 
     public var id: Int { index }
     public var duration: TimeInterval { max(0, endTime - startTime) }
@@ -62,7 +75,10 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         sampleCount: Int,
         waveform: [MFXRepSample] = [],
         descentDriveCycles: Int = 1,
-        direction: Double = 1
+        direction: Double = 1,
+        meanPropulsiveVelocity: Double? = nil,
+        propulsiveTime: Double = 0,
+        concentricFirst: Bool = false
     ) {
         self.index = index
         self.startTime = startTime
@@ -74,6 +90,9 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         self.waveform = waveform
         self.descentDriveCycles = descentDriveCycles
         self.direction = direction
+        self.meanPropulsiveVelocity = meanPropulsiveVelocity ?? meanVelocity
+        self.propulsiveTime = propulsiveTime
+        self.concentricFirst = concentricFirst
     }
 }
 
@@ -215,6 +234,31 @@ public final class MFXMotionEngine {
     /// Quiet time that closes a rep, seconds. Longer than the rest of a slow
     /// lift's constant-velocity coast, and shorter than the pause between reps.
     public var settleQuietTime: Double = 1.2
+    /// Continuous sets: once a captured rep has shown a real concentric ascent
+    /// and the bar turns downward again (the next repetition starts without a
+    /// quiet pause), close the current rep at the top and open the next
+    /// candidate from that top sample. `false` restores the old behaviour: the
+    /// whole movement stays one settle-gated window and two or more
+    /// descent→drive cycles in it are discarded as merged.
+    ///
+    /// **Opt-in on v0.4.** Default off: replaying the 2026-12-15b real
+    /// session with it on turned 5 reps into 12 (7 extra, all pairs mismatched,
+    /// amplitude MAE 32 mm → 572 mm) because setup wobble and the quiet tail
+    /// of a lift are split into sessions. Only enable it for a clean
+    /// continuous-set protocol once that has been validated on real data.
+    public var continuousRepsEnabled: Bool = false
+    /// Continuous-set rollover confirmation, seconds. After an ascent the
+    /// negative velocity (or braking acceleration) must persist this long
+    /// before the rep is cut at the top; a single noisy dip does not split.
+    /// 0.10 s is longer than the integration's own smoothing tail (10 ms) and
+    /// shorter than any plausible turnaround, at 25–100 Hz.
+    public var rolloverConfirmTime: Double = 0.10
+    /// Concentric-first reps (deadlift from the floor: an upward-only movement
+    /// with no descent). When `true`, an ascent alone can promote a candidate
+    /// to a rep; the window still starts at the last quiet sample, so the
+    /// bottom→top rise is the concentric phase. `false` keeps the validated
+    /// squat rule that a rep needs a descent first.
+    public var concentricFirstAllowed: Bool = false
     /// Acceleration/velocity that promotes a candidate movement to a rep.
     public var triggerThreshold: Double = 3000
     public var velocityTrigger: Double = 0.08
@@ -282,6 +326,9 @@ public final class MFXMotionEngine {
     public var onRep: ((MFXRepRecord) -> Void)?
     /// Called when a detected movement is rejected.
     public var onDiscard: ((MFXRepDiscardReason) -> Void)?
+    /// Optional diagnostics hook for tuning (MFXReplay --debug). Not used by
+    /// the app; nil has no cost beyond one nil check per event.
+    public var debugEvent: ((String) -> Void)?
 
     /// Signed instantaneous velocity in m/s; positive = concentric/up.
     public private(set) var velocity: Double = 0
@@ -352,6 +399,27 @@ public final class MFXMotionEngine {
     private var integratedPosition: Double = 0
     private var repQuietSeconds: Double = 0
     private var candidateQuietSeconds: Double = 0
+    /// True once the current capture has produced a real concentric ascent
+    /// (integrated velocity or linear acceleration past the existing trigger).
+    /// Only then can a later negative velocity be the next rep's descent.
+    private var ascentSeen = false
+    /// True when the current rep was promoted by an upward movement: its window
+    /// has no descent before the concentric phase.
+    private var repConcentricFirst = false
+    /// Pending continuous-set turnaround: the negative-velocity condition has
+    /// held for `rolloverPendingSeconds` since `rolloverTopIndex` (the first
+    /// sample after the top). Rollover only happens once the confirmation time
+    /// is reached, so a single noisy sample cannot split a rep.
+    private var rolloverPending = false
+    private var rolloverPendingSeconds = 0.0
+    /// Throttle for the optional debug state trace (debugEvent nil = unused).
+    private var lastDebugSeconds: TimeInterval = 0
+    private var rolloverTopIndex = 0
+    /// True for a candidate opened at a rollover top: it waits for the next
+    /// ascent instead of promoting on the descent. A residual negative
+    /// velocity after a paused rep must not start a phantom rep; a real next
+    /// rep has a descent *and* an ascent.
+    private var rolloverCandidate = false
 
 
     public init() {}
@@ -589,6 +657,11 @@ public final class MFXMotionEngine {
         isCapturingRep = false
         repQuietSeconds = 0
         candidateQuietSeconds = 0
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
+        repConcentricFirst = false
         integratedVelocity = 0.5 * (previousLinear + linear) * dt * sensitivity
         integratedPosition = 0.5 * integratedVelocity * dt
         repBuffer = [
@@ -608,12 +681,32 @@ public final class MFXMotionEngine {
         // A rep is an eccentric→concentric cycle: it starts when the bar moves
         // DOWN (negative velocity/acceleration). An upward-only movement (the
         // tail of a previous rep, or a setup) must not start a rep.
-        guard integratedVelocity <= -velocityTrigger || linear <= -triggerThreshold else {
+        let downward = integratedVelocity <= -velocityTrigger || linear <= -triggerThreshold
+        // Concentric-first (opt-in): an upward-only movement may itself start
+        // the rep. The window keeps its original origin (the last quiet
+        // sample), so the bottom→top ascent is the concentric phase.
+        let upward = concentricFirstAllowed
+            && (integratedVelocity >= velocityTrigger || linear >= triggerThreshold)
+        guard downward || upward else { return }
+        if !downward {
+            repPhase = 2
+            isCapturingRep = true
+            candidateQuietSeconds = 0
+            repConcentricFirst = true
+            ascentSeen = true
+            rolloverPending = false
+            rolloverPendingSeconds = 0
+            rolloverCandidate = false
             return
         }
         repPhase = 2
         isCapturingRep = true
         candidateQuietSeconds = 0
+        repConcentricFirst = false
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
         trimCandidateToTop()
     }
 
@@ -663,6 +756,12 @@ public final class MFXMotionEngine {
         dt: Double,
         isQuiet: Bool
     ) {
+        if let debugEvent, time - lastDebugSeconds >= 1.0 {
+            lastDebugSeconds = time
+            debugEvent(String(format: "state t=%.1f phase=%d v=%.3f q=%.2f rq=%.2f asc=%@ quiet=%@",
+                              time, repPhase, integratedVelocity, quietSeconds, repQuietSeconds,
+                              ascentSeen ? "1" : "0", isQuiet ? "1" : "0"))
+        }
         let velocityBefore = integratedVelocity
         integratedVelocity += 0.5 * (previousLinear + linear) * dt * captureSensitivity
 
@@ -699,17 +798,86 @@ public final class MFXMotionEngine {
                     displacement = 0
                     isCapturingRep = false
                     isArmed = quietSeconds >= armingQuietTime
+                    ascentSeen = false
+                    rolloverPending = false
+                    rolloverPendingSeconds = 0
+                    rolloverCandidate = false
+                    repConcentricFirst = false
                     return
                 }
             } else {
                 candidateQuietSeconds = 0
                 quietSeconds = 0
             }
-            promoteIfTriggered(linear: linear)
+            if rolloverCandidate {
+                // A candidate opened at the previous rep's top waits for the
+                // next ascent: the post-top negative velocity may just be the
+                // integration's residual drift when the bar paused there. The
+                // window still starts at the top (descent included); once the
+                // ascent passes the trigger, capture it without trimming.
+                if integratedVelocity >= velocityTrigger
+                    || (integratedVelocity > 0 && linear >= triggerThreshold) {
+                    repPhase = 2
+                    isCapturingRep = true
+                    candidateQuietSeconds = 0
+                    rolloverCandidate = false
+                    repConcentricFirst = false
+                    ascentSeen = true
+                    rolloverPending = false
+                    rolloverPendingSeconds = 0
+                }
+            } else {
+                promoteIfTriggered(linear: linear)
+            }
             return
         }
 
         // Capturing a promoted rep.
+        if continuousRepsEnabled {
+            if !ascentSeen, integratedVelocity >= velocityTrigger
+                || (integratedVelocity > 0 && linear >= triggerThreshold) {
+                ascentSeen = true
+                debugEvent?("ascentSeen t=\(time) v=\(integratedVelocity) phase=\(repPhase)")
+            }
+            // After a real ascent, a negative velocity is the bar turning at
+            // the top and starting the next repetition. Close this rep at the
+            // top instead of waiting for a 1.2 s quiet pause. The linear
+            // trigger can fire while still braking the ascent (a < −g), so it
+            // only counts once the velocity has actually stopped going up.
+            let turning = ascentSeen
+                && (integratedVelocity <= -velocityTrigger
+                    || (integratedVelocity <= 0 && linear <= -triggerThreshold))
+            if turning {
+                if !rolloverPending {
+                    rolloverPending = true
+                    rolloverPendingSeconds = 0
+                    debugEvent?("turning-first t=\(time) v=\(integratedVelocity) len=\(repBuffer.count) ascentSeen=\(ascentSeen)")
+                    // Pick the top sample: the last sample with v ≥ 0, or the
+                    // first descending sample when the zero crossing happened
+                    // inside their interval so its integrated position is
+                    // still the higher one (position, not the sign of one
+                    // velocity sample, defines the turnaround). Samples still
+                    // to come during confirmation are the next descent.
+                    let triggerIndex = repBuffer.count - 1
+                    var top = triggerIndex
+                    while top >= 0, repBuffer[top].v < 0 { top -= 1 }
+                    if top >= 0, top < triggerIndex,
+                       repBuffer[top].v + repBuffer[triggerIndex].v > 0 {
+                        top = triggerIndex
+                    }
+                    rolloverTopIndex = max(top, 0)
+                }
+                rolloverPendingSeconds += dt
+                if rolloverPendingSeconds >= rolloverConfirmTime {
+                    debugEvent?("rollover-confirm t=\(time) v=\(integratedVelocity) top=\(rolloverTopIndex) len=\(repBuffer.count)")
+                    rolloverToNextCandidate()
+                    return
+                }
+            } else {
+                rolloverPending = false
+                rolloverPendingSeconds = 0
+            }
+        }
         if isQuiet {
             repQuietSeconds += dt
         } else {
@@ -722,11 +890,87 @@ public final class MFXMotionEngine {
 
     // MARK: - Rep settlement
 
+    /// Close the current rep at its top and immediately open the next candidate
+    /// from that same top sample (the next descent is inside its window).
+    ///
+    /// Called when a captured rep has already shown a real concentric ascent
+    /// and velocity turns negative again: the bar reached the top and started
+    /// the next repetition without a quiet pause. The current rep's window is
+    /// cut at the recorded top sample (the first sample after the ascent), so
+    /// the ascent endpoint is not counted twice; the next window starts there
+    /// with v = 0 and includes the whole next descent.
+    private func rolloverToNextCandidate() {
+        let buffer = repBuffer
+        let topIndex = rolloverTopIndex
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        guard buffer.count > 2, topIndex > 0, topIndex < buffer.count - 1
+        else { debugEvent?("rollover-guard-fail top=\(topIndex) count=\(buffer.count)"); return }
+        let wasConcentricFirst = repConcentricFirst
+        let segment = Array(buffer[0...topIndex])
+        let topVelocity = buffer[topIndex].v
+        debugEvent?("rollover t=\(buffer[topIndex].t) top=\(topIndex) count=\(buffer.count) v=\(topVelocity)")
+        var rebased: [(t: TimeInterval, a: Double, v: Double)] = []
+        rebased.reserveCapacity(buffer.count - topIndex)
+        for index in topIndex..<buffer.count {
+            rebased.append((
+                t: buffer[index].t,
+                a: buffer[index].a,
+                v: buffer[index].v - topVelocity
+            ))
+        }
+        var position = 0.0
+        for index in 1..<rebased.count {
+            let step = max(0.002, rebased[index].t - rebased[index - 1].t)
+            position += 0.5 * (rebased[index - 1].v + rebased[index].v) * step
+        }
+
+        // The next candidate starts at the top sample with velocity zero.
+        repPhase = 1
+        isCapturingRep = false
+        isArmed = false
+        repBuffer = rebased
+        motionEndIndex = rebased.count - 1
+        integratedVelocity = rebased.last?.v ?? 0
+        integratedPosition = position
+        repQuietSeconds = 0
+        candidateQuietSeconds = 0
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = true
+        repConcentricFirst = false
+
+        emitVerticalRep(
+            from: segment,
+            endIndex: segment.count - 1,
+            concentricFirst: wasConcentricFirst
+        )
+
+        // Do not promote from the descent here: the candidate waits for the
+        // next ascent (a paused rep's residual negative velocity would
+        // otherwise start a phantom rep that settles as a discard).
+        velocity = integratedVelocity * scale
+        displacement = integratedPosition * scale
+    }
+
     private func finishRep() {
         let buffer = repBuffer
         let endIndex = min(motionEndIndex, buffer.count - 1)
         let quietUsed = repQuietSeconds
+        let wasConcentricFirst = repConcentricFirst
+        // Carry the quiet tail into the idle arming counter.
+        resetAfterSettlement(quietUsed: quietUsed)
+        emitVerticalRep(
+            from: buffer,
+            endIndex: endIndex,
+            concentricFirst: wasConcentricFirst
+        )
+    }
 
+    /// Drop the capture state after a settled rep, keeping the quiet run that
+    /// armed the next movement.
+    private func resetAfterSettlement(quietUsed: Double) {
         repPhase = 0
         isCapturingRep = false
         isArmed = false
@@ -737,10 +981,24 @@ public final class MFXMotionEngine {
         candidateQuietSeconds = 0
         integratedVelocity = 0
         integratedPosition = 0
-        // Carry the quiet tail into the idle arming counter.
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
+        repConcentricFirst = false
         quietSeconds = quietUsed
         if quietSeconds >= armingQuietTime { isArmed = true }
+    }
 
+    /// Measure and publish one vertical rep window `buffer[0...endIndex]`.
+    /// Settled reps and continuous-set rollover share this path; it leaves the
+    /// capture state alone (except `repCount` and the published distance on
+    /// acceptance).
+    private func emitVerticalRep(
+        from buffer: [(t: TimeInterval, a: Double, v: Double)],
+        endIndex: Int,
+        concentricFirst: Bool
+    ) {
         guard endIndex >= 1 else {
             onDiscard?(.tooFewSamples(buffer.count))
             return
@@ -786,13 +1044,21 @@ public final class MFXMotionEngine {
                 + 0.5 * (window[index - 1].v + window[index].v) * step
         }
 
-        // Detrend between the rest endpoints to remove residual drift.
+        // Detrend between the rest endpoints to remove residual drift. A
+        // concentric-first window starts at rest (the bottom) and ends at the
+        // top, so its endpoint line would subtract the very ascent being
+        // measured; keep the integrated position curve for that case.
         let count = positions.count
-        let firstPosition = positions[0]
-        let lastPosition = positions[count - 1]
-        let span = Double(max(count - 1, 1))
-        let detrended = positions.enumerated().map { index, value -> Double in
-            value - (firstPosition + (lastPosition - firstPosition) * Double(index) / span)
+        let detrended: [Double]
+        if concentricFirst {
+            detrended = positions
+        } else {
+            let firstPosition = positions[0]
+            let lastPosition = positions[count - 1]
+            let span = Double(max(count - 1, 1))
+            detrended = positions.enumerated().map { index, value -> Double in
+                value - (firstPosition + (lastPosition - firstPosition) * Double(index) / span)
+            }
         }
 
         // Concentric phase = the biggest rise of the position curve (bottom →
@@ -840,6 +1106,30 @@ public final class MFXMotionEngine {
         // mean-velocity definition), consistent with the reported ROM.
         let meanVelocity = (ascentTime > 0 ? ascentDistance / ascentTime : 0) * scale
 
+        // Mean propulsive velocity: from the bottom to the first sample of the
+        // concentric phase whose linear acceleration reaches −g (braking
+        // begins). `a` in the buffer is LSB: convert with the frozen capture
+        // sensitivity (never the published, scale-multiplied waveform).
+        var propulsiveEnd = summit
+        if bottom <= summit {
+            for index in bottom...summit
+            where window[index].a * captureSensitivity < -gravityConstant {
+                propulsiveEnd = index
+                break
+            }
+        }
+        let propulsiveSpan = window[propulsiveEnd].t - window[bottom].t
+        let meanPropulsiveVelocity: Double
+        let propulsiveTime: Double
+        if propulsiveEnd > bottom, propulsiveSpan > 0 {
+            meanPropulsiveVelocity =
+                (detrended[propulsiveEnd] - detrended[bottom]) / propulsiveSpan * scale
+            propulsiveTime = propulsiveSpan
+        } else {
+            meanPropulsiveVelocity = meanVelocity
+            propulsiveTime = ascentTime
+        }
+
         var peak = 0.0
         if bottom < summit {
             for index in (bottom + 1)...summit where window[index].v > 0 {
@@ -878,7 +1168,10 @@ public final class MFXMotionEngine {
             peakVelocity: peak,
             sampleCount: window.count,
             waveform: waveform,
-            descentDriveCycles: mergeCycles
+            descentDriveCycles: mergeCycles,
+            meanPropulsiveVelocity: meanPropulsiveVelocity,
+            propulsiveTime: propulsiveTime,
+            concentricFirst: concentricFirst
         )
         onRep?(record)
     }
@@ -1296,6 +1589,11 @@ public final class MFXMotionEngine {
         candidateQuietSeconds = 0
         integratedVelocity = 0
         integratedPosition = 0
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
+        repConcentricFirst = false
         horizontalSmoothed = 0
         // Carry the quiet tail into the idle arming counter.
         quietSeconds = quietUsed
@@ -1390,7 +1688,10 @@ public final class MFXMotionEngine {
             sampleCount: window.count,
             waveform: waveform,
             descentDriveCycles: 1,
-            direction: direction
+            direction: direction,
+            meanPropulsiveVelocity: abs(meanVelocity),
+            propulsiveTime: duration,
+            concentricFirst: false
         )
         onRep?(record)
     }
@@ -1411,6 +1712,11 @@ public final class MFXMotionEngine {
         displacement = 0
         previousLinear = 0
         smoothedAcceleration = 0
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
+        repConcentricFirst = false
         horizontalAxis = nil
         horizontalBias = [0, 0, 0]
         captureHorizontalBias = [0, 0, 0]
@@ -1446,6 +1752,11 @@ public final class MFXMotionEngine {
         candidateQuietSeconds = 0
         velocity = 0
         displacement = 0
+        ascentSeen = false
+        rolloverPending = false
+        rolloverPendingSeconds = 0
+        rolloverCandidate = false
+        repConcentricFirst = false
         isCapturingRep = false
         isCalibrated = false
         isArmed = false
