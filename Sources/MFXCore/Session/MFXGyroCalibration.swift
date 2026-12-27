@@ -45,7 +45,10 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
     /// A usable calibration must have moved enough and left a small residual.
     public var isValid: Bool {
         scale >= 0.001 && scale <= 0.2
-            && angleDegrees >= 5 && angleDegrees <= 60
+            // The original in-app path rolls ~30°; a controlled roll on the
+            // barbell reaches ~90° and is a better calibration pose (more
+            // signal, less relative error). Accept both.
+            && angleDegrees >= 5 && angleDegrees <= 120
             && residualDegrees <= 2
             && (axisSigns == nil || axisSigns?.count == 3)
     }

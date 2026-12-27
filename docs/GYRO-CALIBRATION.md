@@ -96,3 +96,47 @@ App 现在会把导入的 `axisSigns` 传给引擎（`MFXSessionRecorder.apply(_
 swift run MFXReplay analysis/2026-12-15b/app_sessions/mfx_20261215_155337.json 0.0305 1
 swift run MFXReplay ... 0.0305 0    # 关闭陀螺仪对照
 ```
+
+## 2026-12-27 受控滚动标定实测（90° 来回，scale 改为 ~0.058）
+
+背景：12-25 深蹲场（`docs/ANALYSIS-2026-12-25-squat-set.md`）发现传感器夹在杆上、夹子不转，
+但杆在动作中绕长轴滚了约 66°，固定重力参考失效（integratedVelocity 漂到 −129 m/s）。
+owner 于 12-27 14:46 按「静止 → 绕杆长轴滚约 90° → 停 → 转回 0 → 停，来回」做了一组
+（数据湖 `mfx_20261227_154636_capture.json`，schema 3 / app 0.4.2(5)，26.9 s，897 a + 895 g）。
+
+用静止窗 `2–6 s`、`12–15 s`、`23–26 s` 两段拟合：
+
+```
+.venv/bin/python Tools/gyro_calibrate.py "$CAPTURE" \
+  --segment 2,6,12,15 --segment 12,15,23,26 \
+  --json-out gyro_calibration.json
+→ best scale 0.0582 deg/s/LSB, signs (1,1,1), residual 0.58° total
+→ angleDegrees 94.76, residualDegrees 0.2886, biasLSB [26.18, -2.32, -0.52], source offline-fit
+```
+
+- **陀螺真实标度约 0.058 °/s/LSB，不是之前拟合的 0.0305**（0.0305 会少转一半：
+  94° 的重力方向变化只积出 47°）。bias ≈ [26.2, −2.3, −0.5] LSB。
+- 回程（12–15 s → 23–26 s）角 95.63°，回到起始姿态 1.7°（重复性好）。
+- 加速度计还有一个副产品：|a| 在 z 轴朝上时 ~8789 LSB，滚到 x 轴朝上时 ~7900 LSB
+  （x 轴灵敏度约低 10%）。这会让「|a| 求灵敏度」随姿态变化，是后续要处理的误差项。
+
+**回放验证（`MFXReplay … --gyro 1`）**
+
+| 数据 / 配置 | 结果 |
+|---|---|
+| 12-25，gyro 关（默认） | 2 rep（正常组 5 个丢失） |
+| 12-25，gyro 开 0.0305 | 0 rep |
+| **12-25，gyro 开 0.058** | **5 个正常深蹲全部恢复**（47.4/51.0/55.0/59.2/63.2 s，0.80–0.86 m，peak 1.76–1.98）+ 1 个 0.12 m 小动作；连续组 8.0 s 仍过长 |
+| 12-25，gyro 0.058 + continuous | 9 rep（5 正常 + 连续段 4 个；末个把两个并了，peak 3.29 异常） |
+| 12-15b，gyro 关 | 5 rep，幅度 MAE 32.0 mm |
+| 12-15b，gyro 开 0.0305 | 5 rep，37.1 mm |
+| 12-15b，gyro 开 0.058 | 5 rep，**45.0 mm**（rep3–5 过冲 +5–8 cm） |
+
+**所以**：0.058 的标定修好了「大滚转下整场丢失」的 12-25 正常组，但让 12-15b 的少数
+rep 更差，而且连续组 + gyro 还不正确 → 需要重新跑 tune/validation；**当前不能声称精度**。
+
+**App 侧**：0.4.3 / build 6 把 `isValid` 的 angleDegrees 上限从 60° 放宽到 120°（90° 滚转
+才是更好的标定姿态）；`gyro_calibration.json` 已用 `devicectl device copy to` 放进
+iPhone 的 `Documents/` 且 App 启动后已自动导入（文件被改名为 `gyro_calibration.imported.json`，
+按设备 `MFX-S-004666` 保存 scale=0.05825 / signs=[1,1,1] / bias 等）。下次连接设备后
+`loadCalibrationIfNeeded` 会 `apply` → `gyroscopeEnabled=true`。

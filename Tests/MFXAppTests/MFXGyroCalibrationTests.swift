@@ -198,4 +198,27 @@ final class MFXGyroCalibrationTests: XCTestCase {
         XCTAssertEqual(recorder.engine.gyroscopeScale, 0.0291, accuracy: 1e-9)
         XCTAssertEqual(recorder.engine.gyroscopeAxisSigns, [-1, 1, -1])
     }
+
+    /// A controlled roll on the bar reaches ~90°, which is a better pose than
+    /// the in-app 30° tilt. The old 60° cap rejected exactly this calibration
+    /// (real 12-27 capture: scale 0.05825, angle 94.76°, residual 0.29°).
+    func testAcceptsA90DegreeRollCalibration() {
+        let result = MFXGyroCalibrationResult(
+            scale: 0.05825,
+            residualDegrees: 0.2886,
+            angleDegrees: 94.76,
+            sampleCount: 683,
+            axisSigns: [1, 1, 1],
+            biasLSB: [26.184, -2.318, -0.522],
+            source: "offline-fit"
+        )
+        XCTAssertTrue(result.isValid)
+        // Absurd angles / residuals must still be rejected.
+        XCTAssertFalse(MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 0.29, angleDegrees: 130
+        ).isValid)
+        XCTAssertFalse(MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 2.5, angleDegrees: 94.76
+        ).isValid)
+    }
 }
