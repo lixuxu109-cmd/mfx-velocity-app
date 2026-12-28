@@ -29,6 +29,8 @@ struct SessionView: View {
     @State private var showCalibration = false
     /// Sessions found on disk; reloaded whenever the archive is rewritten.
     @State private var history: [MFXSessionArchive.ArchivedSession] = []
+    /// Sessions whose JSON sidecar records `motionMode: horizontal`.
+    @State private var horizontalBaseNames: Set<String> = []
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -58,6 +60,16 @@ struct SessionView: View {
     }()
 
     private var reps: [RepSummary] { session.reps }
+
+    /// Direction of the session being captured. The training screen switches
+    /// per set, so this is the newest choice; archived rows read their own tag
+    /// from the JSON sidecar.
+    private var currentIsHorizontal: Bool { session.engine.motionMode == .horizontal }
+
+    /// Horizontal reps are signed by their net travel; tables show magnitude.
+    private func speed(_ value: Double) -> Double {
+        currentIsHorizontal ? abs(value) : value
+    }
 
     /// The session currently being captured; it is shown in the live section
     /// and excluded from the history list so it does not appear twice.
@@ -90,7 +102,7 @@ struct SessionView: View {
     }
 
     private var peakOfSession: Double {
-        reps.map(\.peakVelocity).max() ?? 0
+        reps.map { speed($0.peakVelocity) }.max() ?? 0
     }
 
     private var totalRangeOfMotion: Double {
@@ -104,7 +116,7 @@ struct SessionView: View {
 
     private var zoneCounts: [(zone: VelocityZone, count: Int)] {
         VelocityZone.allCases.map { zone in
-            (zone, reps.filter { VelocityZone.zone(for: $0.meanVelocity) == zone }.count)
+            (zone, reps.filter { VelocityZone.zone(for: speed($0.meanVelocity)) == zone }.count)
         }
     }
 
@@ -145,13 +157,13 @@ struct SessionView: View {
             ShareSheet(items: shareItems)
         }
         .sheet(item: $selectedRep) { rep in
-            RepDetailSheet(rep: rep)
+            RepDetailSheet(rep: rep, isHorizontal: currentIsHorizontal)
         }
         .sheet(item: $selectedArchive) { entry in
             ArchivedSessionDetailView(entry: entry)
         }
         .sheet(isPresented: $showCalibration) {
-            CalibrationSheet(session: session)
+            CalibrationSheet(session: session, isHorizontal: currentIsHorizontal)
         }
         .onAppear {
             refreshHistory()
@@ -218,16 +230,20 @@ struct SessionView: View {
 
     private var headerSubtitle: String {
         if !reps.isEmpty {
-            return "本次训练 · \(reps.count) 组 · \(timeRangeText)"
+            return "本次训练 · \(reps.count) 组 · \(timeRangeText)\(currentModeSuffix)"
         }
         if showsLiveCaptureCard {
-            return "本次采集 · \(session.rawPacketCount) 包 · 尚未识别动作"
+            return "本次采集 · \(session.rawPacketCount) 包 · 尚未识别动作\(currentModeSuffix)"
         }
         if !pastSessions.isEmpty {
             let latest = pastSessions[0]
             return "已存档 \(pastSessions.count) 场 · 最近 \(Self.historyDateFormatter.string(from: latest.startedAt))"
         }
         return "还没有训练记录"
+    }
+
+    private var currentModeSuffix: String {
+        currentIsHorizontal ? " · 水平" : ""
     }
 
     private var exportMenu: some View {
@@ -327,7 +343,7 @@ struct SessionView: View {
                 Button {
                     selectedRep = rep
                 } label: {
-                    RepLedgerRow(rep: rep)
+                    RepLedgerRow(rep: rep, isHorizontal: currentIsHorizontal)
                 }
                 .buttonStyle(.plain)
             }
@@ -421,17 +437,18 @@ struct SessionView: View {
 
     /// Coach-style note computed from the reps that were actually recorded.
     private var sessionNote: String {
-        guard let fastest = reps.max(by: { $0.peakVelocity < $1.peakVelocity }),
+        guard let fastest = reps.max(by: { speed($0.peakVelocity) < speed($1.peakVelocity) }),
               let last = reps.last else { return "" }
 
         let dominant = zoneCounts.max(by: { $0.count < $1.count })
         let dominantText = dominant.map { "\($0.count) 组落在\($0.zone.label)区" } ?? ""
-        let drop = fastest.peakVelocity - last.peakVelocity
+        let fastestPeak = speed(fastest.peakVelocity)
+        let drop = fastestPeak - speed(last.peakVelocity)
         let dropText = drop > 0.03
             ? String(format: "最后一组比最快一组慢 %.2f m/s，注意疲劳。", drop)
             : "组间速度稳定，可以继续加 2.5–5 kg。"
 
-        return "本场最快峰值 \(String(format: "%.2f", fastest.peakVelocity)) m/s（第 \(fastest.index) 组）；\(dominantText)。\(dropText)"
+        return "本场最快峰值 \(String(format: "%.2f", fastestPeak)) m/s（第 \(fastest.index) 组）；\(dominantText)。\(dropText)"
     }
 
     private var exportStamp: some View {
@@ -559,6 +576,9 @@ struct SessionView: View {
                             Text(historyDateText(entry.startedAt))
                                 .font(Typeface.paperNumber(13))
                                 .foregroundStyle(Paper.ink)
+                            if horizontalBaseNames.contains(entry.baseName) {
+                                HorizontalModeTag()
+                            }
                             if entry.isCaptureOnly {
                                 Text("原始记录")
                                     .font(Typeface.paperChinese(8, weight: .bold))
@@ -689,6 +709,9 @@ struct SessionView: View {
     /// file names, not the raw-packet JSON.
     private func refreshHistory() {
         history = MFXSessionArchive.archivedSessions(in: session.archiveBaseDirectory)
+        horizontalBaseNames = Set(
+            history.filter { SessionMotionModeProbe.isHorizontal($0) }.map(\.baseName)
+        )
     }
 
     private func presentShare(_ items: [Any], failure: String? = nil) {
@@ -745,6 +768,20 @@ struct SessionView: View {
 
 // MARK: - Ledger rows (shared with the archived-session sheet)
 
+/// Small 「水平」 stamp for rows and headers of a horizontal session.
+struct HorizontalModeTag: View {
+    var body: some View {
+        Text("水平")
+            .font(Typeface.paperChinese(8, weight: .bold))
+            .tracking(1)
+            .foregroundStyle(Paper.red)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 0.5))
+            .accessibilityLabel("水平模式")
+    }
+}
+
 struct RepLedgerHeader: View {
     var body: some View {
         HStack(spacing: 0) {
@@ -768,9 +805,14 @@ struct RepLedgerHeader: View {
 
 struct RepLedgerRow: View {
     let rep: RepSummary
+    /// Horizontal reps are signed by net travel; the ledger shows magnitude.
+    var isHorizontal: Bool = false
+
+    private var peak: Double { isHorizontal ? abs(rep.peakVelocity) : rep.peakVelocity }
+    private var mean: Double { isHorizontal ? abs(rep.meanVelocity) : rep.meanVelocity }
 
     var body: some View {
-        let zone = VelocityZone.zone(for: rep.meanVelocity)
+        let zone = VelocityZone.zone(for: abs(rep.meanVelocity))
         return HStack(spacing: 0) {
             Text(String(format: "%02d", rep.index))
                 .font(Typeface.paperNumber(12))
@@ -782,12 +824,12 @@ struct RepLedgerRow: View {
                 .foregroundStyle(Paper.red)
                 .frame(width: 26, alignment: .center)
 
-            Text(String(format: "%.3f", rep.peakVelocity))
+            Text(String(format: "%.3f", peak))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
-            Text(String(format: "%.3f", rep.meanVelocity))
+            Text(String(format: "%.3f", mean))
                 .font(Typeface.paperNumber(13))
                 .foregroundStyle(Paper.ink)
                 .frame(width: 62, alignment: .trailing)
@@ -820,6 +862,7 @@ struct ArchivedSessionDetailView: View {
     @State private var reps: [RepSummary] = []
     @State private var capture: MFXSessionArchive.CaptureSummary?
     @State private var deviceName: String?
+    @State private var isHorizontal = false
     @State private var shareItems: [Any] = []
     @State private var isSharing = false
     @State private var errorMessage: String?
@@ -831,7 +874,10 @@ struct ArchivedSessionDetailView: View {
         return formatter
     }()
 
-    private var peak: Double { reps.map(\.peakVelocity).max() ?? entry.peakVelocity }
+    private var peak: Double {
+        let raw = reps.map(\.peakVelocity).max() ?? entry.peakVelocity
+        return isHorizontal ? abs(raw) : raw
+    }
     private var totalDistance: Double {
         reps.isEmpty ? entry.totalDistance : reps.reduce(0) { $0 + $1.distance }
     }
@@ -878,6 +924,7 @@ struct ArchivedSessionDetailView: View {
         .task {
             reps = MFXSessionArchive.reps(for: entry)
             deviceName = MFXSessionArchive.deviceName(for: entry)
+            isHorizontal = SessionMotionModeProbe.isHorizontal(entry)
             if !entry.hasReps {
                 capture = MFXSessionArchive.captureSummary(for: entry)
             }
@@ -902,6 +949,9 @@ struct ArchivedSessionDetailView: View {
                     .font(Typeface.paperChinese(20, weight: .bold))
                     .tracking(2)
                     .foregroundStyle(Paper.ink)
+                if isHorizontal {
+                    HorizontalModeTag()
+                }
                 Spacer()
                 if entry.isCaptureOnly {
                     Text("未识别动作")
@@ -913,6 +963,12 @@ struct ArchivedSessionDetailView: View {
             Text(Self.dateFormatter.string(from: entry.startedAt))
                 .font(Typeface.paperChinese(11))
                 .foregroundStyle(Paper.dim)
+
+            if isHorizontal {
+                Text("水平模式 · 单向推，幅度按净位移计")
+                    .font(Typeface.paperChinese(10))
+                    .foregroundStyle(Paper.dim2)
+            }
 
             if let name = deviceName ?? capture?.deviceName ?? entry.deviceName, !name.isEmpty {
                 Text("设备 \(name)")
@@ -964,7 +1020,7 @@ struct ArchivedSessionDetailView: View {
                     Rectangle().fill(Paper.rule).frame(height: 1)
                 }
             ForEach(reps) { rep in
-                RepLedgerRow(rep: rep)
+                RepLedgerRow(rep: rep, isHorizontal: isHorizontal)
             }
         }
         .padding(.horizontal, 24)
@@ -1032,6 +1088,35 @@ struct ShareSheet: View {
     var body: some View { EmptyView() }
 }
 #endif
+
+/// Reads the optional top-level `motionMode` flag from a session JSON sidecar
+/// (`schema: 2`). Old sidecars have no key and stay vertical.
+///
+/// Only the head and tail are read: the sidecar can be tens of megabytes of raw
+/// packets. With the archive's sorted keys the flag sits before `raw`; the tail
+/// read keeps this working if a future writer puts it last.
+private enum SessionMotionModeProbe {
+    static func isHorizontal(_ session: MFXSessionArchive.ArchivedSession) -> Bool {
+        [session.jsonURL, session.captureURL]
+            .compactMap { $0 }
+            .contains { containsHorizontalFlag(in: $0) }
+    }
+
+    private static func containsHorizontalFlag(in url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return false }
+        defer { try? handle.close() }
+
+        var data = (try? handle.read(upToCount: 512)) ?? Data()
+        if let size = try? handle.seekToEnd(), size > 512 {
+            try? handle.seek(toOffset: max(0, size - 512))
+            data.append((try? handle.read(upToCount: 512)) ?? Data())
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        let compact = text.filter { !$0.isWhitespace }
+        return compact.contains("\"motionMode\":\"horizontal\"")
+    }
+}
 
 struct SessionView_Previews: PreviewProvider {
     static var previews: some View {

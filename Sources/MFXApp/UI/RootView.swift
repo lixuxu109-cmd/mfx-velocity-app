@@ -39,6 +39,14 @@ struct RootView: View {
             // building the scene.
             Self.lifecycleLog.notice("first-frame")
             if ProcessInfo.processInfo.arguments.contains("-mfx-demo") {
+                // The synthetic stream is a vertical squat: force the vertical
+                // axis so a leftover horizontal preference cannot silently
+                // show nothing (screenshots always want the squat demo).
+                UserDefaults.standard.set(
+                    MFXMotionMode.vertical.rawValue,
+                    forKey: MFXMotionModePreference.key
+                )
+                session.engine.motionMode = .vertical
                 session.startSimulation()
             }
         }

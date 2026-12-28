@@ -311,4 +311,54 @@ final class MFXSessionArchiveTests: XCTestCase {
         XCTAssertEqual(leftovers.count, 2, "only the newest session's csv + json")
         XCTAssertFalse(leftovers.contains(MFXSessionArchive.captureFileName(for: start)))
     }
+
+    /// The sidecar records which axis the session was measured along. The field
+    /// is optional so every session written before it existed still reads as
+    /// vertical; the CSV stays untouched (bench/export depend on its columns).
+    func testMotionModeIsRecordedAndLegacyFilesReadAsVertical() throws {
+        let url = try XCTUnwrap(
+            MFXSessionArchive.save(
+                [rep(1)],
+                startedAt: start,
+                in: base,
+                motionMode: .horizontal
+            )
+        )
+        let jsonURL = url.deletingLastPathComponent()
+            .appendingPathComponent(MFXSessionArchive.jsonFileName(for: start))
+        var payload = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        XCTAssertEqual(payload["motionMode"] as? String, "horizontal")
+        XCTAssertEqual(payload["schema"] as? Int, MFXSessionArchive.jsonSchemaVersion)
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(MFXSessionArchive.motionMode(for: session), .horizontal)
+
+        // The CSV columns are unchanged: mode lives only in the sidecar.
+        let csv = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(csv.hasPrefix(MFXSessionArchive.csvHeader + "\n"))
+
+        // A sidecar written before the field existed (or by an older build).
+        payload.removeValue(forKey: "motionMode")
+        let legacy = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        try legacy.write(to: jsonURL)
+        let legacySession = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(
+            MFXSessionArchive.motionMode(for: legacySession), .vertical,
+            "a missing motionMode must read as vertical"
+        )
+    }
+
+    func testCaptureSidecarRecordsMotionMode() throws {
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start,
+            in: base,
+            raw: (0..<3).map(packet),
+            motionMode: .horizontal
+        )
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(MFXSessionArchive.motionMode(for: session), .horizontal)
+        XCTAssertTrue(session.isCaptureOnly)
+    }
 }

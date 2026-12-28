@@ -42,6 +42,12 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
     /// Descent→drive cycles found inside the window. 1 = a single rep;
     /// 2 or more would have been discarded as merged, so a kept rep should be 1.
     public let descentDriveCycles: Int
+    /// Sign of the net displacement along the measurement axis: `+1` or `-1`.
+    /// Vertical mode always reports `+1` (the rep is one eccentric→concentric
+    /// cycle, its ROM is by definition positive). Horizontal mode reports the
+    /// sign of `x_end − x_start` along the learned travel axis, so a UI can
+    /// tell a forward push from a backward one.
+    public let direction: Double
 
     public var id: Int { index }
     public var duration: TimeInterval { max(0, endTime - startTime) }
@@ -55,7 +61,8 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         peakVelocity: Double,
         sampleCount: Int,
         waveform: [MFXRepSample] = [],
-        descentDriveCycles: Int = 1
+        descentDriveCycles: Int = 1,
+        direction: Double = 1
     ) {
         self.index = index
         self.startTime = startTime
@@ -66,7 +73,33 @@ public struct MFXRepRecord: Equatable, Sendable, Identifiable {
         self.sampleCount = sampleCount
         self.waveform = waveform
         self.descentDriveCycles = descentDriveCycles
+        self.direction = direction
     }
+}
+
+/// Which axis the engine integrates along.
+///
+/// * `.vertical` — project the linear acceleration onto gravity (`up = g/|g|`).
+///   Squat / press / overhead. This is the behaviour every earlier build had,
+///   and it stays bit-for-bit identical in this mode.
+/// * `.horizontal` — v1 of horizontal pushing (sled push, prowler, turf push).
+///   The sensor is mounted rigidly on the sled and does **not** rotate with the
+///   wheels, so the travel axis is learnt per movement from the push's own
+///   impulse and the integration runs along it. Yaw of the sensor about the
+///   vertical is irrelevant (the axis is horizontal by construction), and a
+///   pitched sensor is handled because `up` still comes from gravity.
+///
+/// v1 deliberately does **not** cover: reversing moves (rower: out and back —
+/// the return trip would merge into one window; `reversalSplit` is the hook for
+/// v1.1), and a sensor that spins about a horizontal axis (a rolling bar): the
+/// attitude is treated as fixed within a movement, so a rotating sensor makes
+/// the travel axis swing and the projection meaningless (the 2026-12-22 T01
+/// take: 3.3 rad/s roll, gravity swept 170°). See `docs/MFX-PROTOCOL.md` §4.
+public enum MFXMotionMode: String, Codable, Equatable, Sendable {
+    /// Squat / press: integrate along gravity. Default, unchanged behaviour.
+    case vertical
+    /// Sled push: integrate along a per-movement learnt horizontal axis.
+    case horizontal
 }
 
 /// Why a detected movement was thrown away instead of being reported as a rep.
@@ -136,6 +169,33 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
 /// the UI and hands finished reps to `onRep`.
 public final class MFXMotionEngine {
 
+    // MARK: Mode
+
+    /// Which axis the engine integrates along. Default `.vertical`.
+    ///
+    /// Switching modes resets the capture state to idle and forgets the learnt
+    /// horizontal axis (the velocity of one mode means nothing in the other, and
+    /// the sensor may have been re-mounted). Calibration and the gravity
+    /// reference are kept: the device itself has not moved. In practice the UI
+    /// flips this while idle, so the abort path is only a safety net.
+    public var motionMode: MFXMotionMode = .vertical {
+        didSet {
+            guard motionMode != oldValue else { return }
+            abortMovementForModeChange()
+        }
+    }
+
+    /// Unit vector, in the sensor frame, that horizontal mode integrated along.
+    /// Learnt from the first impulse of the latest candidate movement; `nil`
+    /// until one has been learnt and after `reset()` / a mode change.
+    /// Diagnostic only (UI / offline analysis): the engine does not read it back.
+    public private(set) var horizontalAxis: [Double]?
+
+    /// v1.1 hook: split an out-and-back movement (rower) at the reversal into
+    /// two reps. v1 keeps it `false` and does **not** split — an out-and-back is
+    /// measured as one window, which is why reversing moves are out of scope.
+    public var reversalSplit: Bool = false
+
     // MARK: Tuning
 
     /// "At rest" band around zero linear acceleration, in LSB (0.08 g).
@@ -199,6 +259,17 @@ public final class MFXMotionEngine {
     public var plausibleGravityRange: ClosedRange<Double> = 3000...20000
     /// Standard gravity, m/s².
     public var gravityConstant: Double = 9.80665
+    /// Horizontal mode: length of the axis-learning window, seconds. The push's
+    /// own impulse over this window (`Σ a_h·dt`) defines the travel axis.
+    public var horizontalAxisLearnWindow: Double = 0.30
+    /// Horizontal mode: if the impulse is too weak to trust by the end of the
+    /// learning window, keep learning up to this long and then fall back to the
+    /// dominant direction of the buffered horizontal energy, seconds.
+    public var horizontalAxisLearnTimeout: Double = 0.60
+    /// Horizontal mode: mean |a_h| over the learning window (LSB) that makes the
+    /// impulse direction trustworthy. 160 LSB ≈ 0.16 m/s² — well under a real
+    /// sled push's 1 m/s², well over the resting noise (0.05 m/s²).
+    public var horizontalAxisLearnMinimum: Double = 160
     /// Gain applied to every published velocity / displacement / position.
     /// 1.0 = as-measured; a tape/video calibration sets it to
     /// `trueDistance / measuredDistance`, which also corrects velocity.
@@ -250,6 +321,27 @@ public final class MFXMotionEngine {
     private var captureGravity: [Double] = [0, 0, 0]
     private var captureSensitivity: Double = 0.1
     private var captureRestBias: Double = 0
+
+    // Horizontal mode state. Kept apart from the vertical trackers so a vertical
+    // session is unaffected by this mode's extra work.
+    /// Resting horizontal zero offset, in LSB, in the sensor frame. Learnt while
+    /// quiet (same τ/gate as the vertical bias) and frozen for each movement.
+    private var horizontalBias: [Double] = [0, 0, 0]
+    private var captureHorizontalBias: [Double] = [0, 0, 0]
+    /// Raw (x, y, z) samples since the last quiet sample. The axis is learnt from
+    /// them and the start of the push is integrated retroactively, so the buffer
+    /// has to reach back to the window origin and hold at least the learning
+    /// window (1.5 s / 200 samples at the sensor's 66–100 Hz).
+    private var horizontalBuffer: [(t: TimeInterval, raw: [Double])] = []
+    /// Σ a_h·dt since the candidate started, and how long that sum covers.
+    private var horizontalAxisSum: [Double] = [0, 0, 0]
+    private var horizontalAxisSumTime: Double = 0
+    /// Smoothed along-axis acceleration of the previous sample (horizontal twin
+    /// of `smoothedAcceleration`).
+    private var horizontalSmoothed: Double = 0
+    /// Upper bound of `horizontalBuffer` (8 s at 100 Hz — longer than
+    /// `maximumRepDuration`, so the origin of any kept window survives).
+    private static let horizontalBufferLimit = 800
 
     /// 0 = idle, 1 = candidate motion (not yet a rep), 2 = capturing a rep.
     private var repPhase = 0
@@ -314,6 +406,16 @@ public final class MFXMotionEngine {
         }
 
         guard isCalibrated, let g = gravity else { return }
+
+        // Horizontal mode projects onto a per-movement learnt axis instead of
+        // gravity. It shares gravity / calibration / the sample clock with the
+        // vertical path but keeps its own trackers, so the vertical numbers
+        // below stay bit-identical (the existing squat tests depend on that).
+        if motionMode == .horizontal {
+            ingestHorizontal(channels, at: time, dt: dt)
+            return
+        }
+
         let gravityMagnitude = max(magnitude(g), 1)
         let up = [g[0] / gravityMagnitude, g[1] / gravityMagnitude, g[2] / gravityMagnitude]
 
@@ -781,6 +883,543 @@ public final class MFXMotionEngine {
         onRep?(record)
     }
 
+    // MARK: - Horizontal mode
+
+    /// Horizontal-mode twin of the vertical pipeline in `ingest`.
+    ///
+    /// Differences from the vertical path, all deliberate:
+    ///
+    /// * the measurement is the vector `a_h` = `(raw − g)` minus its component
+    ///   along `up` (so it lives in the horizontal plane of the sensor frame),
+    ///   minus a resting bias vector; `|a_h|` against `quietThreshold` is the
+    ///   rest/settle detector, exactly like the scalar projection vertically;
+    /// * the travel axis `f` is **not** known before the push starts, so a
+    ///   candidate first buffers its raw samples (from the last quiet sample)
+    ///   and learns `f` from the impulse of its first ~0.3 s; once `f` is known
+    ///   the buffered window is integrated retroactively ("回溯"), so the
+    ///   initial ~0.3 s of velocity is not lost;
+    /// * any push starts a rep (no "descent first" rule): a rep is promoted by
+    ///   `|v| > velocityTrigger` or `|a_h·f| > triggerThreshold`;
+    /// * settlement takes the net travel along `f` (position at the last moving
+    ///   sample minus position at the window origin), so mean = distance / time
+    ///   and the sign of the travel is the record's `direction`.
+    private func ingestHorizontal(_ channels: [Double], at time: TimeInterval, dt: Double) {
+        guard let g = gravity else { return }
+
+        // Live (rest-tracking) horizontal acceleration: used for arming, the
+        // settle detector and bias learning. It keeps following gravity between
+        // movements; the measurement itself uses the frozen snapshot.
+        let liveHorizontal = horizontalVector(
+            channels,
+            reference: g,
+            bias: horizontalBias
+        )
+        let liveQuiet = magnitude(liveHorizontal) <= quietThreshold
+
+        if liveQuiet {
+            liveQuietRun += dt
+        } else {
+            liveQuietRun = 0
+        }
+        if liveQuiet, liveQuietRun >= gravityUpdateDelay {
+            var updatedGravity = g
+            for i in 0..<3 {
+                updatedGravity[i] += (channels[i] - updatedGravity[i])
+                    * (dt / gravityTimeConstant)
+            }
+            gravity = updatedGravity
+            let biasAlpha = dt / biasTimeConstant
+            for i in 0..<3 { horizontalBias[i] += biasAlpha * liveHorizontal[i] }
+        }
+
+        if repPhase == 0 {
+            if liveQuiet {
+                // At rest: freeze the published values and remember this sample
+                // as the window origin of the next movement.
+                quietSeconds += dt
+                if quietSeconds >= armingQuietTime { isArmed = true }
+                velocity = 0
+                displacement = 0
+                horizontalBuffer = [(t: time, raw: channels)]
+                horizontalAxisSum = [0, 0, 0]
+                horizontalAxisSumTime = 0
+                return
+            }
+            guard isArmed else {
+                // Moving, but not still long enough before it: not a rep. Keep
+                // the latest sample so arming can still use a real origin.
+                quietSeconds = 0
+                horizontalBuffer = [(t: time, raw: channels)]
+                return
+            }
+            // Motion candidate: freeze the reference for the whole movement
+            // (the same reason as vertically — a slow push's coast must not
+            // tilt the projection). The buffer still ends at the last quiet
+            // sample, which is where the measurement window will start.
+            repPhase = 1
+            isArmed = false
+            isCapturingRep = false
+            repQuietSeconds = 0
+            candidateQuietSeconds = 0
+            integratedVelocity = 0
+            integratedPosition = 0
+            horizontalSmoothed = 0
+            repBuffer = []
+            motionEndIndex = 0
+            quietSeconds = 0
+            // The sensor may have been re-aimed between movements, so the axis
+            // is re-learnt from this movement's own impulse.
+            horizontalAxis = nil
+            horizontalAxisSum = [0, 0, 0]
+            horizontalAxisSumTime = 0
+            captureGravity = gravity ?? [0, 0, 0]
+            let captureMagnitude = max(magnitude(captureGravity), 1)
+            captureSensitivity = gravityConstant / captureMagnitude
+            captureHorizontalBias = horizontalBias
+        }
+
+        // Measurement acceleration against the frozen reference.
+        let frozenHorizontal = horizontalVector(
+            channels,
+            reference: captureGravity,
+            bias: captureHorizontalBias
+        )
+        horizontalBuffer.append((t: time, raw: channels))
+        if horizontalBuffer.count > Self.horizontalBufferLimit {
+            horizontalBuffer.removeFirst(horizontalBuffer.count - Self.horizontalBufferLimit)
+        }
+
+        // Learn the travel axis from the impulse of the movement's start. Until
+        // it is known nothing is integrated; the buffered start is caught up
+        // afterwards.
+        var projection = 0.0
+        if horizontalAxis == nil {
+            horizontalAxisSumTime += dt
+            for i in 0..<3 { horizontalAxisSum[i] += frozenHorizontal[i] * dt }
+            if let learned = learnHorizontalAxis() {
+                horizontalAxis = learned
+                backfillHorizontal()
+                projection = dot(frozenHorizontal, learned)
+            } else {
+                velocity = 0
+                displacement = 0
+            }
+        } else if let axis = horizontalAxis {
+            projection = dot(frozenHorizontal, axis)
+            integrateHorizontal(
+                acceleration: projection,
+                at: time,
+                dt: dt,
+                isQuiet: liveQuiet
+            )
+            velocity = integratedVelocity * scale
+            displacement = integratedPosition * scale
+        }
+
+        if repPhase == 1 {
+            // Any real push is a rep (horizontal has no eccentric limb).
+            if abs(integratedVelocity) > velocityTrigger
+                || abs(projection) > triggerThreshold
+                || abs(horizontalSmoothed) > triggerThreshold {
+                repPhase = 2
+                isCapturingRep = true
+                candidateQuietSeconds = 0
+            } else if liveQuiet {
+                // A nudge, not a push: drop the candidate.
+                candidateQuietSeconds += dt
+                quietSeconds += dt
+                if candidateQuietSeconds >= candidateQuietTimeout {
+                    repPhase = 0
+                    repBuffer = []
+                    motionEndIndex = 0
+                    integratedVelocity = 0
+                    integratedPosition = 0
+                    horizontalSmoothed = 0
+                    horizontalAxis = nil
+                    horizontalBuffer = []
+                    candidateQuietSeconds = 0
+                    repQuietSeconds = 0
+                    velocity = 0
+                    displacement = 0
+                    isCapturingRep = false
+                    isArmed = quietSeconds >= armingQuietTime
+                    return
+                }
+            } else {
+                candidateQuietSeconds = 0
+                quietSeconds = 0
+            }
+            return
+        }
+
+        // Capturing a promoted push.
+        if liveQuiet {
+            repQuietSeconds += dt
+        } else {
+            repQuietSeconds = 0
+        }
+        if repQuietSeconds >= settleQuietTime {
+            finishHorizontalRep()
+        }
+    }
+
+    /// `(raw − reference)` without its component along `reference`, minus the
+    /// resting bias: the horizontal line acceleration in the sensor frame.
+    private func horizontalVector(
+        _ channels: [Double],
+        reference: [Double],
+        bias: [Double]
+    ) -> [Double] {
+        let referenceMagnitude = max(magnitude(reference), 1)
+        let up = reference.map { $0 / referenceMagnitude }
+        let along = (channels[0] - reference[0]) * up[0]
+            + (channels[1] - reference[1]) * up[1]
+            + (channels[2] - reference[2]) * up[2]
+        var horizontal = [0.0, 0.0, 0.0]
+        for i in 0..<3 {
+            horizontal[i] = (channels[i] - reference[i]) - along * up[i] - bias[i]
+        }
+        return horizontal
+    }
+
+    /// The travel axis for the current candidate, or nil while the evidence is
+    /// still too thin.
+    ///
+    /// A push starts with one coherent acceleration, so the direction of the
+    /// accumulated impulse `Σ a_h·dt` over the first ~0.3 s points along the
+    /// travel — and, because `a_h` is horizontal by construction, an arbitrary
+    /// yaw of the sensor (or a pitched mount, `up` is gravity) does not affect
+    /// the result. If that impulse is too weak (a very gentle ramp), keep
+    /// listening up to the timeout and then fall back to the principal direction
+    /// of the buffered horizontal energy.
+    private func learnHorizontalAxis() -> [Double]? {
+        guard horizontalAxisSumTime >= horizontalAxisLearnWindow else { return nil }
+        let meanAcceleration = magnitude(horizontalAxisSum)
+            / max(horizontalAxisSumTime, 1e-6)
+        if meanAcceleration >= horizontalAxisLearnMinimum {
+            let axis = normalize(horizontalAxisSum)
+            return magnitude(axis) > 0.5 ? axis : nil
+        }
+        guard horizontalAxisSumTime >= horizontalAxisLearnTimeout else { return nil }
+        if let dominant = dominantHorizontalDirection() { return dominant }
+        // Last resort: the single strongest sample of the buffer (it must have
+        // energy — the sensor left the rest band).
+        var strongest = [0.0, 0.0, 0.0]
+        var bestEnergy = 0.0
+        for entry in horizontalBuffer {
+            let vector = horizontalVector(
+                entry.raw,
+                reference: captureGravity,
+                bias: captureHorizontalBias
+            )
+            let energy = dot(vector, vector)
+            if energy > bestEnergy {
+                bestEnergy = energy
+                strongest = vector
+            }
+        }
+        return bestEnergy > 0 ? normalize(strongest) : nil
+    }
+
+    /// Principal direction of the buffered `a_h` energy (power iteration on the
+    /// 3×3 covariance), signed to agree with the accumulated impulse.
+    private func dominantHorizontalDirection() -> [Double]? {
+        var covariance = [Double](repeating: 0, count: 9)
+        var seed = [0.0, 0.0, 0.0]
+        var bestEnergy = -1.0
+        for entry in horizontalBuffer {
+            let vector = horizontalVector(
+                entry.raw,
+                reference: captureGravity,
+                bias: captureHorizontalBias
+            )
+            for row in 0..<3 {
+                for column in 0..<3 {
+                    covariance[row * 3 + column] += vector[row] * vector[column]
+                }
+            }
+            let energy = vector[0] * vector[0] + vector[1] * vector[1]
+                + vector[2] * vector[2]
+            if energy > bestEnergy {
+                bestEnergy = energy
+                seed = vector
+            }
+        }
+        guard bestEnergy > 0 else { return nil }
+        var direction = normalize(seed)
+        for _ in 0..<24 {
+            var next = [0.0, 0.0, 0.0]
+            for row in 0..<3 {
+                next[row] = covariance[row * 3] * direction[0]
+                    + covariance[row * 3 + 1] * direction[1]
+                    + covariance[row * 3 + 2] * direction[2]
+            }
+            let nextMagnitude = magnitude(next)
+            guard nextMagnitude > 1e-9 else { break }
+            direction = next.map { $0 / nextMagnitude }
+        }
+        if dot(direction, horizontalAxisSum) < 0 {
+            direction = direction.map { -$0 }
+        }
+        return direction
+    }
+
+    /// Re-integrate the buffered movement from the last quiet sample once the
+    /// axis is known. This is what keeps the start of the push: the axis cannot
+    /// be known before the push has begun, and waiting for it would throw away
+    /// up to ~0.5 m/s of initial velocity (and the corresponding travel).
+    private func backfillHorizontal() {
+        guard let axis = horizontalAxis, horizontalBuffer.count >= 2 else { return }
+        var window: [(t: TimeInterval, a: Double, v: Double)] = []
+        window.reserveCapacity(horizontalBuffer.count)
+        // Window origin: the last quiet sample, still at rest.
+        window.append((t: horizontalBuffer[0].t, a: 0, v: 0))
+        var velocity = 0.0
+        var position = 0.0
+        var smoothed = 0.0
+        var lastMovingIndex = 0
+        for index in 1..<horizontalBuffer.count {
+            let entry = horizontalBuffer[index]
+            let dt = max(0.002, entry.t - horizontalBuffer[index - 1].t)
+            let horizontal = horizontalVector(
+                entry.raw,
+                reference: captureGravity,
+                bias: captureHorizontalBias
+            )
+            if magnitude(horizontal) > quietThreshold {
+                lastMovingIndex = index
+            }
+            let projected = dot(horizontal, axis)
+            let alpha = 1 - exp(-dt / smoothingTimeConstant)
+            smoothed += alpha * (projected - smoothed)
+            let velocityBefore = velocity
+            velocity += 0.5 * (window[index - 1].a + smoothed)
+                * dt * captureSensitivity
+            position += 0.5 * (velocityBefore + velocity) * dt
+            window.append((t: entry.t, a: smoothed, v: velocity))
+        }
+        repBuffer = window
+        motionEndIndex = lastMovingIndex
+        integratedVelocity = velocity
+        integratedPosition = position
+        horizontalSmoothed = smoothed
+        horizontalBuffer = []
+    }
+
+    /// One live sample of an already-aimed movement: light smoothing (same
+    /// τ as vertically), trapezoid integration, no zero-velocity update.
+    private func integrateHorizontal(
+        acceleration: Double,
+        at time: TimeInterval,
+        dt: Double,
+        isQuiet: Bool
+    ) {
+        let alpha = 1 - exp(-dt / smoothingTimeConstant)
+        let smoothed = horizontalSmoothed + alpha * (acceleration - horizontalSmoothed)
+        let velocityBefore = integratedVelocity
+        integratedVelocity += 0.5 * (horizontalSmoothed + smoothed)
+            * dt * captureSensitivity
+        integratedPosition += 0.5 * (velocityBefore + integratedVelocity) * dt
+        horizontalSmoothed = smoothed
+        repBuffer.append((t: time, a: smoothed, v: integratedVelocity))
+        if !isQuiet {
+            motionEndIndex = repBuffer.count - 1
+        }
+    }
+
+    /// Constant acceleration still left in the rest tail, in m/s².
+    ///
+    /// Least-squares slope of the tail's velocity against time: while the sled
+    /// is still, the only thing that can move the velocity is the residual
+    /// zero-offset of the frozen reference, and it moves it linearly. `0` when
+    /// the tail has fewer than 5 samples (the caller then keeps the uncorrected
+    /// endpoint span). The slope is clamped to the rest band: a larger residual
+    /// could not have looked still in the first place, and a short noisy tail
+    /// must not extrapolate into a wild correction.
+    private func horizontalTailResidualBias(
+        tail: [(t: TimeInterval, a: Double, v: Double)],
+        start: TimeInterval
+    ) -> Double {
+        guard tail.count >= 5 else { return 0 }
+        let times = tail.map { $0.t - start }
+        let velocities = tail.map(\.v)
+        let meanTime = times.reduce(0, +) / Double(times.count)
+        let meanVelocity = velocities.reduce(0, +) / Double(velocities.count)
+        var covariance = 0.0
+        var variance = 0.0
+        for index in times.indices {
+            let offset = times[index] - meanTime
+            covariance += offset * (velocities[index] - meanVelocity)
+            variance += offset * offset
+        }
+        var slope = variance > 1e-9
+            ? covariance / variance
+            // Degenerate (all tail samples at one timestamp): fall back to the
+            // through-origin estimate b = mean(v) / mean(t), which is the same
+            // model with the origin (v = 0 at the window start) as an anchor.
+            : meanVelocity / max(meanTime, 1e-9)
+        let restBand = quietThreshold * captureSensitivity
+        slope = min(max(slope, -restBand), restBand)
+        return slope
+    }
+
+    /// Settlement of a horizontal rep.
+    ///
+    /// `distance` is the net travel along the axis: the position at the last
+    /// moving sample minus the position at the window origin (the last quiet
+    /// sample). No ascent/descent limb is extracted — a push is monotonic — so
+    /// mean velocity is `distance / duration` and `peakVelocity` is the largest
+    /// absolute velocity in the window.
+    ///
+    /// Note on detrending: the vertical path removes a straight line between the
+    /// two rest endpoints of its window. That line cannot be subtracted here,
+    /// because for a monotonic push the two endpoints *are* the extremes of the
+    /// travel — the endpoint line would zero out exactly the distance being
+    /// measured. What the vertical detrend really buys is that the velocity is
+    /// closed at the rest ends; horizontal mode gets the same closure by fitting
+    /// the residual acceleration out of the quiet tail (see
+    /// `horizontalTailResidualBias`), which removes `½·b·T²` from the travel
+    /// without touching the endpoint span itself.
+    private func finishHorizontalRep() {
+        let buffer = repBuffer
+        let endIndex = min(motionEndIndex, buffer.count - 1)
+        let quietUsed = repQuietSeconds
+        let hasAxis = horizontalAxis != nil
+
+        repPhase = 0
+        isCapturingRep = false
+        isArmed = false
+        velocity = 0
+        displacement = 0
+        repBuffer = []
+        repQuietSeconds = 0
+        candidateQuietSeconds = 0
+        integratedVelocity = 0
+        integratedPosition = 0
+        horizontalSmoothed = 0
+        // Carry the quiet tail into the idle arming counter.
+        quietSeconds = quietUsed
+        if quietSeconds >= armingQuietTime { isArmed = true }
+
+        guard hasAxis, endIndex >= 1 else {
+            onDiscard?(.tooFewSamples(buffer.count))
+            return
+        }
+        let window = Array(buffer[0...endIndex])
+        let start = window[0].t
+        let end = window[endIndex].t
+        let duration = end - start
+
+        guard duration <= maximumRepDuration else {
+            onDiscard?(.tooLong(duration: duration))
+            return
+        }
+        guard window.count >= minimumRepSamples else {
+            onDiscard?(.tooFewSamples(window.count))
+            return
+        }
+
+        // Position over the trimmed window (trapezoid on the velocity).
+        var positions = [Double](repeating: 0, count: window.count)
+        var previousTime = window[0].t
+        for index in 1..<window.count {
+            let step = max(0.002, window[index].t - previousTime)
+            previousTime = window[index].t
+            positions[index] = positions[index - 1]
+                + 0.5 * (window[index - 1].v + window[index].v) * step
+        }
+        let rawTravel = positions[window.count - 1] - positions[0]
+
+        // Residual-bias closure from the quiet tail.
+        //
+        // The window ends at the last *moving* sample, but the buffer keeps
+        // appending the settle tail (1.2 s of stillness — `motionEndIndex` only
+        // advances while the sled moves). At rest the true velocity is zero, so
+        // whatever velocity is left in that tail is the residual zero-offset of
+        // the frozen reference, and it ramps linearly: `v(t) = v_end + b·t`.
+        // That leaked constant acceleration inflates the travel by `½·b·T²`
+        // (28 mm for b = 0.04 m/s² over T = 1.2 s — 7% of a 0.4 m push), and it
+        // does **not** cancel at the window endpoints: unlike the vertical path
+        // there is no endpoint-line detrend here (for a monotonic push that
+        // would zero out the travel being measured). Fitting the slope over the
+        // tail and removing `½·b·T²` is the velocity closure the vertical path
+        // gets implicitly from its two quiet window ends.
+        //
+        // `0` when the tail is unusable (fewer than 5 samples, e.g. a capture
+        // that ended right at the movement): the raw endpoint span is reported.
+        let residualBias = horizontalTailResidualBias(
+            tail: Array(buffer[(endIndex + 1)...]),
+            start: start
+        )
+        let travel = rawTravel - 0.5 * residualBias * duration * duration
+        let signedDistance = travel * scale
+        let distance = abs(signedDistance)
+        let direction: Double = travel >= 0 ? 1 : -1
+
+        var peak = 0.0
+        for sample in window { peak = max(peak, abs(sample.v)) }
+        peak *= scale
+        let meanVelocity = duration > 0 ? distance / duration : 0
+
+        guard distance >= minimumDistance, peak >= minimumPeakVelocity else {
+            onDiscard?(.tooSmall(distance: distance, peak: peak))
+            return
+        }
+
+        let accelerationScale = captureSensitivity * scale
+        let waveform = window.enumerated().map { offset, sample in
+            MFXRepSample(
+                id: offset,
+                timeOffset: sample.t - start,
+                velocity: sample.v * scale,
+                acceleration: sample.a * accelerationScale
+            )
+        }
+
+        repCount += 1
+        displacement = signedDistance
+        velocity = 0
+
+        let record = MFXRepRecord(
+            index: repCount,
+            startTime: start,
+            endTime: end,
+            meanVelocity: meanVelocity,
+            distance: distance,
+            peakVelocity: peak,
+            sampleCount: window.count,
+            waveform: waveform,
+            descentDriveCycles: 1,
+            direction: direction
+        )
+        onRep?(record)
+    }
+
+    /// Reset the capture state after a mode switch, keeping the calibration and
+    /// the gravity reference (the device has not moved). The horizontal axis is
+    /// dropped because it belongs to the old mode's mounting.
+    private func abortMovementForModeChange() {
+        repPhase = 0
+        isCapturingRep = false
+        repBuffer = []
+        motionEndIndex = 0
+        integratedVelocity = 0
+        integratedPosition = 0
+        repQuietSeconds = 0
+        candidateQuietSeconds = 0
+        velocity = 0
+        displacement = 0
+        previousLinear = 0
+        smoothedAcceleration = 0
+        horizontalAxis = nil
+        horizontalBias = [0, 0, 0]
+        captureHorizontalBias = [0, 0, 0]
+        horizontalBuffer = []
+        horizontalAxisSum = [0, 0, 0]
+        horizontalAxisSumTime = 0
+        horizontalSmoothed = 0
+    }
+
     // MARK: - Reset
 
     /// Forget everything (new session / new connection).
@@ -811,6 +1450,13 @@ public final class MFXMotionEngine {
         isCalibrated = false
         isArmed = false
         repCount = 0
+        horizontalAxis = nil
+        horizontalBias = [0, 0, 0]
+        captureHorizontalBias = [0, 0, 0]
+        horizontalBuffer = []
+        horizontalAxisSum = [0, 0, 0]
+        horizontalAxisSumTime = 0
+        horizontalSmoothed = 0
     }
 
     /// Rodrigues rotation of a vector by a small rotation vector.
@@ -836,5 +1482,19 @@ public final class MFXMotionEngine {
 
     private func magnitude(_ values: [Double]) -> Double {
         values.reduce(0) { $0 + $1 * $1 }.squareRoot()
+    }
+
+    /// Dot product of two 3-vectors (0 when either is malformed).
+    private func dot(_ lhs: [Double], _ rhs: [Double]) -> Double {
+        guard lhs.count == 3, rhs.count == 3 else { return 0 }
+        return lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
+    }
+
+    /// Unit vector; returns the zero vector when the input is ~zero (the caller
+    /// treats that as "no direction yet").
+    private func normalize(_ vector: [Double]) -> [Double] {
+        let length = magnitude(vector)
+        guard length > 1e-9 else { return [0, 0, 0] }
+        return vector.map { $0 / length }
     }
 }

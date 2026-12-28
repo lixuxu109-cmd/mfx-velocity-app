@@ -3,11 +3,16 @@
 
 What it does
 ------------
-1. Decodes the **source frames** of a slow-motion `.mov`. iPhone stores 240 fps
-   footage in a 30 fps container ("slow motion"); decoding at the container
-   rate keeps every source frame, and the real time of that frame is
-   ``frame_index / source_fps``. The tool reports the implied slow-motion
-   factor so a wrong ``--source-fps`` is visible instead of silent.
+1. Decodes the **source frames** of a slow-motion `.mov` onto a uniform
+   ``source_fps`` grid. Modern iPhone files can be missing frames inside a
+   240 fps container (the frame pts still sit on the 240 fps grid, but every
+   ~10th frame is absent), so the tool reads each decoded frame's ``pts_time``
+   from ``showinfo`` and asks ffmpeg to resample to a CFR grid with
+   ``fps=<source_fps>``. Missing frames become duplicates, which keeps the
+   downstream ``time = frame_index / source_fps`` arithmetic correct. The QA
+   JSON reports the raw decoded count, the resampled count and the number of
+   dropped frames. Slow-motion playback containers (30 fps container carrying
+   120 fps source) still use the legacy frame-index time base.
 2. Tracks the bar's tracking target frame by frame:
    - ``circle``: the 50 mm matte disc from the L1 capture protocol (subpixel
      centre from a darkness centroid plus an algebraic circle fit on the edge);
@@ -51,12 +56,16 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -110,11 +119,138 @@ def video_stream_info(ffmpeg: str, video: str) -> dict:
                     info["width"] = int(parts[0])
                     info["height"] = int(parts[1])
                     break
+            rate = re.search(r"(\d+(?:\.\d+)?)\s*fps", stripped)
+            if rate:
+                info["stream_fps"] = float(rate.group(1))
     return info
 
 
+SHOWINFO_PTS = re.compile(r"\bpts_time:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)")
+
+
+class ShowInfoReader(threading.Thread):
+    """Drains ffmpeg's stderr and records each frame's ``pts_time`` in order.
+
+    ``showinfo`` logs at INFO level, so the decode must not run at
+    ``-loglevel error``. Reading stderr on a background thread is essential:
+    otherwise ffmpeg blocks once the 64 KiB pipe buffer is full and the frame
+    pipe deadlocks.
+    """
+
+    def __init__(self, stream: io.TextIOBase) -> None:
+        super().__init__(daemon=True)
+        self._stream = stream
+        self.pts_times: list[float] = []
+        self.messages: deque[str] = deque(maxlen=200)
+
+    def run(self) -> None:
+        try:
+            for line in self._stream:
+                match = SHOWINFO_PTS.search(line)
+                if match:
+                    try:
+                        self.pts_times.append(float(match.group(1)))
+                    except ValueError:
+                        continue
+                elif line.strip():
+                    self.messages.append(line.rstrip())
+        except (OSError, ValueError):
+            pass
+
+
+def probe_frame_pts(ffmpeg: str, video: str, frames: int = 6) -> list[float]:
+    """Decode the first few frames with ``showinfo`` and return their pts.
+
+    This decides the time base before the expensive pass: a source-rate
+    container has pts spacing near ``1/source_fps``; a slow-motion playback
+    container has much wider spacing (e.g. 1/30 s for a 120 fps source), so
+    the legacy frame-index time base must stay in effect.
+    """
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "info",
+        "-nostats",
+        "-i",
+        video,
+        "-map",
+        "0:v:0",
+        "-vf",
+        "showinfo",
+        "-frames:v",
+        str(frames),
+        "-an",
+        "-sn",
+        "-dn",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        probe = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=120
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    times: list[float] = []
+    for line in probe.stderr.splitlines():
+        match = SHOWINFO_PTS.search(line)
+        if match:
+            try:
+                times.append(float(match.group(1)))
+            except ValueError:
+                continue
+    return times
+
+
+def plan_time_base(
+    pts_times: list[float], source_fps: float
+) -> tuple[str, Optional[float], Optional[str]]:
+    """Choose between ``pts+cfr`` and the legacy frame-index time base.
+
+    Returns ``(time_base, median_interval_s, warning)``. The warning explains
+    a fallback; it is None when the pts path can be used.
+    """
+    if len(pts_times) < 2:
+        return (
+            "legacy",
+            None,
+            "showinfo reported no usable frame pts_time; "
+            "falling back to the legacy frame-index time base",
+        )
+    intervals = [b - a for a, b in zip(pts_times, pts_times[1:]) if b > a]
+    if not intervals:
+        return (
+            "legacy",
+            None,
+            "showinfo reported non-increasing pts; "
+            "falling back to the legacy frame-index time base",
+        )
+    intervals.sort()
+    median = intervals[len(intervals) // 2]
+    nominal = 1.0 / source_fps
+    if median > 1.5 * nominal:
+        return (
+            "legacy",
+            median,
+            f"container presents a frame every {median * 1000.0:.2f} ms "
+            f"(~{1.0 / median:.1f} fps, source is {source_fps:g} fps): "
+            "slow-motion playback container, keeping the legacy frame-index time base",
+        )
+    return "pts+cfr", median, None
+
+
 class FrameSource:
-    """Streams grayscale frames out of ffmpeg, one at a time."""
+    """Streams grayscale frames out of ffmpeg, one at a time.
+
+    With ``sample_fps`` set the filter chain is
+    ``crop,showinfo,fps=<sample_fps>,format=gray`` and the output is CFR on
+    that grid, so frame *i* is at ``i / sample_fps``. ``showinfo`` sits before
+    the ``fps`` filter, so ``raw_frame_count``/``pts_times`` describe the frames
+    actually present in the container (after the crop). Without ``sample_fps``
+    the legacy ``-vsync 0`` raw-frame stream is used.
+    """
 
     def __init__(
         self,
@@ -123,16 +259,23 @@ class FrameSource:
         crop: Optional[tuple[int, int, int, int]] = None,
         max_frames: Optional[int] = None,
         stream_info: Optional[dict] = None,
+        sample_fps: Optional[float] = None,
     ) -> None:
         self.video = video
         self.ffmpeg = ffmpeg
         self.crop = crop
         self.index = 0
+        self.sample_fps = sample_fps
+        self.raw_frame_count = 0
+        self.pts_times: list[float] = []
+        self._reader: Optional[ShowInfoReader] = None
+        self._stderr: Optional[io.TextIOBase] = None
         self._remaining = max_frames
+        chain: list[str] = []
         if crop is not None:
             x, y, w, h = crop
             self.width, self.height = w, h
-            filters = f"crop={w}:{h}:{x}:{y},format=gray"
+            chain.append(f"crop={w}:{h}:{x}:{y}")
         else:
             if not stream_info or "width" not in stream_info:
                 stderr = video_stream_info(ffmpeg, video)["raw"]
@@ -140,27 +283,57 @@ class FrameSource:
                     "could not determine the video frame size; pass --crop.\n" + stderr[-800:]
                 )
             self.width, self.height = stream_info["width"], stream_info["height"]
-            filters = "format=gray"
-        self.proc = subprocess.Popen(
-            [
+        if sample_fps:
+            chain.extend(("showinfo", f"fps={sample_fps:g}", "format=gray"))
+            command = [
                 ffmpeg,
                 "-hide_banner",
                 "-loglevel",
-                "error",
+                "info",
+                "-nostats",
                 "-i",
                 video,
-                "-vsync",
-                "0",
                 "-vf",
-                filters,
+                ",".join(chain),
+                "-fps_mode",
+                "cfr",
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
                 "gray",
                 "-",
-            ],
-            stdout=subprocess.PIPE,
-        )
+            ]
+            self.proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            if self.proc.stderr is not None:
+                self._stderr = io.TextIOWrapper(
+                    self.proc.stderr, encoding="utf-8", errors="replace"
+                )
+                self._reader = ShowInfoReader(self._stderr)
+                self._reader.start()
+        else:
+            chain.append("format=gray")
+            self.proc = subprocess.Popen(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    video,
+                    "-vsync",
+                    "0",
+                    "-vf",
+                    ",".join(chain),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "gray",
+                    "-",
+                ],
+                stdout=subprocess.PIPE,
+            )
 
     def read(self) -> Optional[np.ndarray]:
         if self._remaining is not None and self._remaining <= 0:
@@ -180,7 +353,29 @@ class FrameSource:
                 self.proc.stdout.close()
         except Exception:
             pass
-        self.proc.wait()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        if self._reader is not None:
+            self._reader.join(timeout=5)
+            if self._reader.is_alive() and self._stderr is not None:
+                try:
+                    self._stderr.close()
+                except Exception:
+                    pass
+                self._reader.join(timeout=2)
+            self.pts_times = list(self._reader.pts_times)
+            self.raw_frame_count = len(self.pts_times)
+        else:
+            self.raw_frame_count = self.index
+
+    def stderr_tail(self, lines: int = 8) -> str:
+        """Last ffmpeg messages, for error reporting when decoding fails early."""
+        if self._reader is None:
+            return ""
+        return "\n".join(list(self._reader.messages)[-lines:])
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +836,12 @@ def first_peak_after(
     protocol (and the engine's `summit` rule) ends the concentric phase at the
     first peak, not at the global maximum. Without this the top time can be
     several tenths of a second late.
+
+    The comparison is strict on both sides. A CFR resample of a clip with
+    missing frames duplicates the previous frame in the gap; treating a
+    plateau (``p[i] == p[i + 1]``) as a peak ended the ascent at ~80% of the
+    rise and biased the amplitude low by ~18%. A true plateau at the top is
+    still found by the global-maximum fallback.
     """
     window = position_mm[start : end + 1]
     lowest = float(position_mm[valley])
@@ -649,13 +850,17 @@ def first_peak_after(
     if rise <= 0:
         return valley
     for index in range(valley + 1, end):
-        if position_mm[index] < position_mm[index - 1]:
+        if position_mm[index] <= position_mm[index - 1]:
             continue
-        if index + 1 <= end and position_mm[index] < position_mm[index + 1]:
+        if index + 1 <= end and position_mm[index] <= position_mm[index + 1]:
             continue
         if position_mm[index] - lowest >= fraction * rise:
             return index
-    return int(np.argmax(window)) + start
+    # No strict peak (a flat top, or the top frame fell into a gap and was
+    # duplicated): take the first maximum of the ascent, not of the whole
+    # window - the window starts at the standing top before the descent.
+    ascent = position_mm[valley + 1 : end + 1]
+    return valley + 1 + int(np.argmax(ascent))
 
 
 def turnaround_valley(
@@ -1022,7 +1227,11 @@ class TemplateTrackerForArgs(Tracker):
 
 
 def extract_template_frame(
-    args: argparse.Namespace, ffmpeg: str, crop, stream_info: dict
+    args: argparse.Namespace,
+    ffmpeg: str,
+    crop,
+    stream_info: dict,
+    sample_fps: Optional[float] = None,
 ) -> np.ndarray:
     """Second pass: decode only up to --template-frame and return that frame."""
     source = FrameSource(
@@ -1031,6 +1240,7 @@ def extract_template_frame(
         crop=crop,
         max_frames=args.template_frame + 1,
         stream_info=stream_info,
+        sample_fps=sample_fps,
     )
     frame = source.read()
     while frame is not None and source.index - 1 < args.template_frame:
@@ -1039,6 +1249,51 @@ def extract_template_frame(
     if frame is None:
         raise SystemExit("could not read --template-frame")
     return frame
+
+
+def build_tracker_for_source(
+    args: argparse.Namespace,
+    ffmpeg: str,
+    crop,
+    stream_info: dict,
+    sample_fps: Optional[float],
+) -> Tracker:
+    """Build a tracker whose template frame (if any) comes from the same grid."""
+    if args.tracker == "template" and args.template_frame > 0:
+        template_frame = extract_template_frame(args, ffmpeg, crop, stream_info, sample_fps)
+        tracker = TemplateTrackerForArgs(args)
+        tracker.prepare(template_frame)
+        return tracker
+    return build_tracker(args)
+
+
+def track_source(
+    args: argparse.Namespace,
+    ffmpeg: str,
+    crop,
+    stream_info: dict,
+    sample_fps: Optional[float],
+    dt: float,
+) -> tuple[list[TrackSample], FrameSource]:
+    """Decode and track one pass; returns samples and the closed source."""
+    tracker = build_tracker_for_source(args, ffmpeg, crop, stream_info, sample_fps)
+    source = FrameSource(
+        args.video,
+        ffmpeg,
+        crop=crop,
+        max_frames=args.max_frames,
+        stream_info=stream_info,
+        sample_fps=sample_fps,
+    )
+    samples: list[TrackSample] = []
+    frame = source.read()
+    frame_index = 0
+    while frame is not None:
+        samples.append(tracker.track(frame, frame_index, frame_index * dt))
+        frame_index += 1
+        frame = source.read()
+    source.close()
+    return samples, source
 
 
 # ---------------------------------------------------------------------------
@@ -1108,33 +1363,47 @@ def main(argv: Optional[list[str]] = None) -> int:
     stream_info = video_stream_info(ffmpeg, args.video)
     container_duration = stream_info.get("container_duration_s")
 
-    if args.tracker == "template" and args.template_frame > 0:
-        template_frame = extract_template_frame(args, ffmpeg, crop, stream_info)
-        tracker: Tracker = TemplateTrackerForArgs(args)
-        tracker.prepare(template_frame)  # type: ignore[attr-defined]
-    else:
-        tracker = build_tracker(args)
+    time_base_notes: list[str] = []
+    probe_pts = probe_frame_pts(ffmpeg, args.video)
+    time_base, _probe_interval, time_base_warning = plan_time_base(probe_pts, args.source_fps)
+    if time_base_warning:
+        time_base_notes.append(time_base_warning)
 
-    source = FrameSource(
-        args.video,
-        ffmpeg,
-        crop=crop,
-        max_frames=args.max_frames,
-        stream_info=stream_info,
-    )
-    samples: list[TrackSample] = []
-    frame = source.read()
-    frame_index = 0
-    while frame is not None:
-        samples.append(tracker.track(frame, frame_index, frame_index * dt))
-        frame_index += 1
-        frame = source.read()
-    source.close()
+    sample_fps = args.source_fps if time_base == "pts+cfr" else None
+    samples, source = track_source(args, ffmpeg, crop, stream_info, sample_fps, dt)
+    frames_raw = source.raw_frame_count
+    if time_base == "pts+cfr" and frames_raw == 0:
+        # showinfo worked in the probe but not in the full pass: keep the
+        # documented fallback rather than silently tagging the wrong time base.
+        time_base = "legacy"
+        sample_fps = None
+        time_base_notes.append(
+            "showinfo yielded no frame pts while decoding; re-decoded with the "
+            "legacy frame-index time base"
+        )
+        samples, source = track_source(args, ffmpeg, crop, stream_info, None, dt)
+        frames_raw = len(samples)
     if len(samples) < 10:
-        raise SystemExit("not enough frames tracked; check --crop / --template")
+        detail = source.stderr_tail()
+        raise SystemExit(
+            "not enough frames tracked; check --crop / --template"
+            + (f"\nffmpeg: {detail}" if detail else "")
+        )
 
     decoded_seconds = len(samples) * dt
     slow_factor = (container_duration / decoded_seconds) if container_duration else None
+    frames_out = len(samples)
+    is_pts_time_base = time_base == "pts+cfr"
+    frames_decoded_raw = frames_raw if is_pts_time_base else len(samples)
+    effective_fps = (
+        frames_decoded_raw / container_duration
+        if container_duration and container_duration > 0
+        else None
+    )
+    dropped_frames = None
+    if container_duration and is_pts_time_base:
+        expected_out = int(round(container_duration * args.source_fps))
+        dropped_frames = expected_out - frames_decoded_raw
 
     # Scale.
     if args.scale_px_per_mm:
@@ -1281,11 +1550,23 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.qa_json:
         relative_scale, scale_terms = scale.relative_uncertainty()
-        warnings: list[str] = []
+        warnings: list[str] = list(time_base_notes)
         if slow_factor is not None and abs(slow_factor - round(slow_factor)) > 0.05:
             warnings.append(
                 f"slow-motion factor {slow_factor:.3f} is not close to an integer; "
                 "check --source-fps against the expected capture duration"
+            )
+        if (
+            is_pts_time_base
+            and effective_fps is not None
+            and abs(effective_fps - args.source_fps) / args.source_fps > 0.02
+        ):
+            missing_percent = 100.0 * (1.0 - effective_fps / args.source_fps)
+            expected = int(round((container_duration or 0.0) * args.source_fps))
+            warnings.append(
+                f"素材缺帧 {missing_percent:.1f}% (missing frames: {frames_decoded_raw} decoded "
+                f"vs {expected} expected at {args.source_fps:g} fps); "
+                f"已按 pts 重采样到 {args.source_fps:g} fps CFR 网格"
             )
         quality_p05 = float(np.nanpercentile(quality, 5))
         if quality_p05 < 0.5:
@@ -1296,8 +1577,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             "schema": 1,
             "video": os.path.abspath(args.video),
             "sourceFps": args.source_fps,
+            "sampleFps": args.source_fps,
+            "timeBase": time_base,
+            "framesDecodedRaw": frames_decoded_raw,
+            "framesOut": frames_out,
             "containerDurationS": container_duration,
             "decodedVideoSeconds": decoded_seconds,
+            "effectiveFps": effective_fps,
+            "droppedFrames": dropped_frames,
             "slowMotionFactor": slow_factor,
             "tracker": args.tracker,
             "scale": {
@@ -1307,7 +1594,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "terms": scale_terms,
             },
             "tracking": {
-                "frames": len(samples),
+                "frames": frames_out,
                 "qualityMin": float(np.nanmin(quality)),
                 "qualityMean": float(np.nanmean(quality)),
                 "qualityP05": quality_p05,

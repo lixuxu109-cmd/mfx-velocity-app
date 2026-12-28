@@ -130,25 +130,66 @@ def encode_video(path: Path) -> None:
         raise unittest.SkipTest(f"ffmpeg could not encode the test video: {proc.stderr[-400:]}")
 
 
+def encode_with_missing_frames(source: Path, path: Path) -> None:
+    """Re-encode the 240 fps clip without every 10th frame, preserving pts.
+
+    ``mod(n,10)`` keeps the frames whose index is not a multiple of 10, i.e.
+    drops 10% of the frames (``not(mod(n,10))`` would keep only 10%). The
+    original pts are kept on the 240 fps grid, which is exactly the container
+    state of the recent iPhone clips (interval 4.17 ms with 8.33 ms gaps).
+    """
+    if not FFMPEG or not os.path.exists(FFMPEG):
+        raise unittest.SkipTest("ffmpeg is not available")
+    command = [
+        FFMPEG,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(source),
+        "-vf",
+        "select='mod(n,10)'",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "16",
+        str(path),
+    ]
+    proc = subprocess.run(command, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise unittest.SkipTest(
+            f"ffmpeg could not encode the dropped-frame video: {proc.stderr[-400:]}"
+        )
+
+
 class EndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.tempdir = tempfile.mkdtemp(prefix="mfx-truth-e2e-")
         cls.video = Path(cls.tempdir) / "synthetic.mov"
         encode_video(cls.video)
+        cls.dropped_video = Path(cls.tempdir) / "synthetic-missing.mov"
+        encode_with_missing_frames(cls.video, cls.dropped_video)
 
     @classmethod
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tempdir, ignore_errors=True)
 
-    def _run_tool(self, *extra: str) -> tuple[list[dict], dict]:
+    def _run_tool(
+        self, *extra: str, video: Path | None = None
+    ) -> tuple[list[dict], dict]:
         out = Path(self.tempdir) / "truth.csv"
         qa_path = Path(self.tempdir) / "qa.json"
         command = [
             sys.executable,
             str(TOOLS_DIR / "truth_extract.py"),
             "--video",
-            str(self.video),
+            str(video or self.video),
             "--source-fps",
             str(FPS),
             "--tracker",
@@ -170,7 +211,8 @@ class EndToEndTests(unittest.TestCase):
         proc = subprocess.run(command, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             self.fail(f"truth_extract failed: {proc.stderr[-1500:]}")
-        rows = list(csv.DictReader(out.open(encoding="utf-8")))
+        with out.open(encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
         qa = __import__("json").loads(qa_path.read_text(encoding="utf-8"))
         return rows, qa
 
@@ -244,6 +286,42 @@ class EndToEndTests(unittest.TestCase):
         proc = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertNotEqual(proc.returncode, 0, "a filtered-out capture must fail loudly")
         self.assertIn("no reps detected", proc.stderr + proc.stdout)
+
+    def test_missing_frames_resampled_on_the_pts_grid(self) -> None:
+        """A 10%-missing clip keeps the duration and its timeline on a 240 grid.
+
+        The duplicate frames in the gaps must not compress the timeline:
+        the last tracking sample sits within two frames of the container
+        duration, the QA reports the drop, and the recovered motion still
+        matches the analytic squat.
+        """
+        track_csv = Path(self.tempdir) / "dropped-track.csv"
+        rows, qa = self._run_tool(
+            "--track-csv", str(track_csv), video=self.dropped_video
+        )
+        self.assertEqual(len(rows), 1, f"expected one rep, got {len(rows)}: {rows}")
+        self.assertEqual(qa["timeBase"], "pts+cfr")
+        self.assertEqual(qa["sampleFps"], FPS)
+        self.assertGreater(qa["droppedFrames"], 0)
+        self.assertTrue(
+            any(("missing" in warning) or ("缺帧" in warning)
+                for warning in qa["warnings"]),
+            f"no missing-frame warning: {qa['warnings']}",
+        )
+
+        duration = float(qa["containerDurationS"])
+        expected_out = int(round(duration * FPS))
+        self.assertLessEqual(abs(int(qa["framesOut"]) - expected_out), 2)
+
+        with track_csv.open(encoding="utf-8") as handle:
+            track = list(csv.DictReader(handle))
+        last_t = float(track[-1]["t_video"])
+        self.assertLessEqual(abs(duration - last_t), 2.0 / FPS + 1e-9)
+
+        # The timeline is not compressed: the recovered amplitude/mean are
+        # those of the analytic 0.30 m / 0.50 s ascent.
+        self.assertAlmostEqual(float(rows[0]["video_distance_m"]), DISTANCE_M, delta=0.005)
+        self.assertAlmostEqual(float(rows[0]["video_mean_mps"]), MEAN_MPS, delta=0.01)
 
 
 if __name__ == "__main__":

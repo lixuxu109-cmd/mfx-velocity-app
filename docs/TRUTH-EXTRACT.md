@@ -14,6 +14,10 @@ python3 -m venv .venv
 .venv/bin/pip install -r Tools/requirements.txt
 
 # 新拍摄（50 mm 圆标 + 同平面 1 m 刚性尺）
+# 先做帧审计：0 = 合格，1 = 缺帧/不合格，2 = 读不了
+python3 Tools/clip_audit.py --video analysis/2026-12-20-l1-v1/tune/IMG_0001.mov \
+  --expect-fps 240
+
 .venv/bin/python Tools/truth_extract.py \
   --video analysis/2026-12-20-l1-v1/tune/IMG_0001.mov \
   --source-fps 240 \
@@ -42,14 +46,45 @@ python3 -m venv .venv
 
 ### 1.1 帧与时间基（最容易搞错的一步）
 
-iPhone 把 240 fps 素材存成 **30 fps 容器 + 8× 慢动作**。工具用 ffmpeg 解码时保留
-每一帧（`-vsync 0`），并把第 *i* 帧的真实时间定义为 **`i / source_fps`**。
+**iPhone 的“240 fps”是名义值。** 最近三条素材（IMG_8831 / 8816 / 8826）的容器虽然标
+240 fps，实际只有 **214.4 / 215.3 / 215.3 fps**：帧 pts 仍在 240 网格（4.167 ms）上，
+但每隔约 10 帧缺一帧，间隔变成 8.333 ms。若仍用 `i / 240` 数帧，15.11 s 的片子会被
+压成 13.50 s，速度高估 ~12%（现有 `slowMotionFactor` 会算出 1.12 并警告，但 CSV 已经错了）。
 
-- `--source-fps` 必须填**源帧率**（v1 协议是 240；2026-12-15b 旧素材是 120）。
-- 工具会算出 `slowMotionFactor = 容器时长 / (帧数 / source_fps)` 并写进 QA；
-  不是整数（±0.05）会警告——通常意味着 `--source-fps` 填错了，或者视频被转码剪过。
-- 例：旧素材 3546 帧、容器 118.2 s、`--source-fps 120` → 解码时长 29.55 s、
-  倍率 4.0（正确）。若错填 240，倍率会变成 8.0 并触发警告。
+工具现在一次解码同时拿两样东西：
+
+1. 在 crop 之后、`fps` 重采样之前放 `showinfo`，用后台线程读 stderr、按解码顺序
+   收集每帧真实 `pts_time`（不阻塞管道；帧读完就 close/wait）。
+2. 输出侧用 `fps=<source_fps>` 显式重采样到 CFR 网格（配合 `-fps_mode cfr`）。
+   缺帧处补**重复帧**，所以输出第 *i* 帧的时间仍是 **`i / source_fps`**，下游的
+   均匀 dt、SG 求导、分段和端点数学都不用改。输出帧数 ≈ `容器时长 × source_fps`
+   （允许 ±2 帧；末尾常少 1–2 帧）。
+
+`--source-fps` 语义未变：填**源帧率**（v1 协议 240；2026-12-15b 旧素材 120）。QA JSON 新增：
+
+| 字段 | 含义 |
+|---|---|
+| `timeBase` | `pts+cfr`（正常）或 `legacy`（回退） |
+| `framesDecodedRaw` | 容器里实际解出的帧数（`showinfo` 计数） |
+| `framesOut` | 重采样后交给跟踪的帧数（≈ `containerDurationS × sourceFps`） |
+| `containerDurationS` | 容器时长（秒） |
+| `effectiveFps` | `framesDecodedRaw / containerDurationS` |
+| `sampleFps` | 重采样网格（= `--source-fps`） |
+| `droppedFrames` | `round(containerDurationS × sourceFps) − framesDecodedRaw` |
+
+当 `|effectiveFps − sourceFps| / sourceFps > 0.02` 时，`warnings` 里会写
+“素材缺帧 11% … 已按 pts 重采样到 240 网格”，**但不会拒绝出 CSV**：时间轴是对的，
+只是缺帧处是重复帧。注意重复帧会在 SG 速度里留下小纹波（合成测试里峰值约 +1–2%），
+判断 L1 时把它当作该条素材的额外不确定度，别把缺帧片当首选 validation。
+
+`slowMotionFactor = 容器时长 / (framesOut / source_fps)` 仍然写进 QA：在 `pts+cfr`
+模式下它约等于 1（解码时长已等于容器时长）；旧式“30 fps 容器 + 4×/8× 慢动作”
+素材仍是 4.0 / 8.0。不是整数（±0.05）仍会警告。
+
+**回退**：`showinfo` 没有 pts 或解析失败时，退回旧的 `-vsync 0` + `帧号/source_fps`，
+QA 写 `timeBase: "legacy"` 并附 warning；若容器本身就是慢动作播放容器（帧 pts 间隔
+明显大于 `1/source_fps`，例如 30 fps 容器承载 120 fps 源），也保留旧时间轴，避免把
+慢动作再重采样成 4 倍长。
 
 ### 1.2 跟踪
 
@@ -207,8 +242,9 @@ python3 Tools/capture_check.py \
 
 | 组 | 检查 |
 |---|---|
+| 视频前置 | 每条片先跑 `Tools/clip_audit.py --video <mov>`（退出码 0 合格 / 1 缺帧 / 2 读不了）；`truth_qa.json` 的 `droppedFrames > 2` 或 `effectiveFps` 偏离 >2% 只记 **WARN**，不 FAIL |
 | App 会话 | raw 包存在、EA03/EA04 双流、计数器丢包/重复（8 位回绕正确识别）、到达时间 vs 设备时钟、组数是否符合脚本、每组幅度/峰值/时长/波形是否合理、组时间顺序 |
-| 真值 | 行数与组数一致、每组真值窗口是否落在对应 App rep 区间（±0.10 s）、`truth_qa.json` 的跟踪质量/静态噪声/慢动作倍率 |
+| 真值 | 行数与组数一致、每组真值窗口是否落在对应 App rep 区间（±0.10 s）、`truth_qa.json` 的跟踪质量/静态噪声/慢动作倍率/时间基（`pts+cfr` 时倍率应为 ~1） |
 | 参考 | 三项预算是否 ≤ L1 门限/3；`--require-validation` 时不足即 FAIL，否则只 WARN（可作 tune） |
 
 退出码：0 无失败、1 有失败、2 输入缺失。**FAIL 不要试图“后面再修”**——重拍比事后

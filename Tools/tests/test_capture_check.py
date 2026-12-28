@@ -118,13 +118,20 @@ def write_truth(path: Path, rows: int = 12, u_amp_mm: float = 1.0) -> None:
             )
 
 
-def write_qa(path: Path, quality_p05: float = 0.9, slow: float = 8.0, sigma: float = 0.12) -> None:
+def write_qa(
+    path: Path,
+    quality_p05: float = 0.9,
+    slow: float = 8.0,
+    sigma: float = 0.12,
+    **extra,
+) -> None:
     payload = {
         "tracker": "circle",
         "slowMotionFactor": slow,
         "tracking": {"qualityP05": quality_p05, "staticSigmaPx": sigma},
         "warnings": [],
     }
+    payload.update(extra)
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -258,6 +265,43 @@ class TruthCheckTests(unittest.TestCase):
             write_qa(qa, quality_p05=0.2)
             checks = check.check_truth(truth, qa, meta, require_validation=True)
             self.assertEqual(self._status(checks, "tracking quality"), check.FAIL)
+
+    def test_missing_frames_warn_but_do_not_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta, truth, qa = self._prepare(root)
+            write_qa(
+                qa,
+                slow=1.0,
+                timeBase="pts+cfr",
+                sampleFps=240.0,
+                framesDecodedRaw=2123,
+                droppedFrames=244,
+            )
+            checks = check.check_truth(truth, qa, meta, require_validation=True)
+            self.assertEqual(
+                self._status(checks, "video frame completeness"), check.WARN
+            )
+            self.assertEqual(self._status(checks, "slow-motion factor"), check.PASS)
+            self.assertEqual([c for c in checks if c.status == check.FAIL], [])
+
+    def test_pts_time_base_without_missing_frames_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta, truth, qa = self._prepare(root)
+            write_qa(
+                qa,
+                slow=1.0,
+                timeBase="pts+cfr",
+                sampleFps=240.0,
+                framesDecodedRaw=2367,
+                droppedFrames=0,
+            )
+            checks = check.check_truth(truth, qa, meta, require_validation=True)
+            self.assertEqual(
+                self._status(checks, "video frame completeness"), check.PASS
+            )
+            self.assertEqual(self._status(checks, "slow-motion factor"), check.PASS)
 
 
 class CliTests(unittest.TestCase):

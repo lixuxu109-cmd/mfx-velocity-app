@@ -9,6 +9,8 @@ import MFXCore
 /// was bumped — the two things a peak/mean/ROM table cannot show.
 struct RepDetailSheet: View {
     let rep: RepSummary
+    /// Horizontal reps have no eccentric phase and are signed by net travel.
+    var isHorizontal: Bool = false
 
     @Environment(\.dismiss) private var dismiss
 
@@ -18,10 +20,20 @@ struct RepDetailSheet: View {
         return formatter
     }()
 
-    private var zone: VelocityZone { VelocityZone.zone(for: rep.meanVelocity) }
+    private var zone: VelocityZone { VelocityZone.zone(for: abs(rep.meanVelocity)) }
 
     private var peakIndex: Int? {
-        rep.waveform.indices.max { rep.waveform[$0].velocity < rep.waveform[$1].velocity }
+        rep.waveform.indices.max {
+            abs(rep.waveform[$0].velocity) < abs(rep.waveform[$1].velocity)
+        }
+    }
+
+    private var peak: Double {
+        isHorizontal ? abs(rep.peakVelocity) : rep.peakVelocity
+    }
+
+    private var mean: Double {
+        isHorizontal ? abs(rep.meanVelocity) : rep.meanVelocity
     }
 
     var body: some View {
@@ -90,9 +102,9 @@ struct RepDetailSheet: View {
     private var stats: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                statCell(String(format: "%.3f", rep.peakVelocity), "峰值 m/s")
+                statCell(String(format: "%.3f", peak), "峰值 m/s")
                 verticalRule
-                statCell(String(format: "%.3f", rep.meanVelocity), "均值 m/s")
+                statCell(String(format: "%.3f", mean), "均值 m/s")
             }
             HStack(spacing: 0) {
                 statCell(String(format: "%.3f", rep.distance), "幅度 m")
@@ -130,7 +142,7 @@ struct RepDetailSheet: View {
                     .font(Typeface.paperChinese(11, weight: .bold))
                     .foregroundStyle(Paper.ink2)
                 Spacer()
-                Text("向心 + / 离心 −")
+                Text(isHorizontal ? "水平 · 只看速度" : "向心 + / 离心 −")
                     .font(Typeface.paperChinese(9))
                     .foregroundStyle(Paper.dim2)
             }
@@ -143,7 +155,8 @@ struct RepDetailSheet: View {
             } else {
                 RepVelocityChart(
                     samples: rep.waveform,
-                    peakIndex: peakIndex
+                    peakIndex: peakIndex,
+                    isHorizontal: isHorizontal
                 )
                 .frame(height: 168)
             }
@@ -161,15 +174,11 @@ struct RepDetailSheet: View {
                 Text(merged ? "⚠︎" : "✓")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(merged ? Paper.red : Paper.ink)
-                Text(merged
-                     ? "这条记录里有 \(rep.descentDriveCycles) 次「下降 → 上升」，疑似两次动作被合并"
-                     : "下降 → 上升循环 \(rep.descentDriveCycles) 次，是一次完整动作")
+                Text(merged ? mergedCycleHeadline : completeCycleHeadline)
                     .font(Typeface.paperChinese(11, weight: .bold))
                     .foregroundStyle(merged ? Paper.red : Paper.ink2)
             }
-            Text(merged
-                 ? "两组之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度都按两次动作合计，不代表单次成绩。"
-                 : "引擎以静置 1.2 s 结算、单次动作时长不超过 6 s；出现 2 次循环会被自动丢弃，这里能保留说明通过了合并门。")
+            Text(merged ? mergedCycleFootnote : completeCycleFootnote)
                 .font(Typeface.paperChinese(10))
                 .lineSpacing(4)
                 .foregroundStyle(Paper.dim)
@@ -178,8 +187,34 @@ struct RepDetailSheet: View {
         .padding(.top, 16)
     }
 
+    private var completeCycleHeadline: String {
+        isHorizontal
+            ? "静置分隔的 \(rep.descentDriveCycles) 段推进，记为 1 组"
+            : "下降 → 上升循环 \(rep.descentDriveCycles) 次，是一次完整动作"
+    }
+
+    private var mergedCycleHeadline: String {
+        isHorizontal
+            ? "这条记录里有 \(rep.descentDriveCycles) 段被并在一起的推进"
+            : "这条记录里有 \(rep.descentDriveCycles) 次「下降 → 上升」，疑似两次动作被合并"
+    }
+
+    private var completeCycleFootnote: String {
+        isHorizontal
+            ? "水平 v1 只认单向净位移：静置 1.2 s 结算、单段运动不超过 6 s，往返动作不在支持范围内。"
+            : "引擎以静置 1.2 s 结算、单次动作时长不超过 6 s；出现 2 次循环会被自动丢弃，这里能保留说明通过了合并门。"
+    }
+
+    private var mergedCycleFootnote: String {
+        isHorizontal
+            ? "两次推进之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度按合计值显示，不代表单次成绩。"
+            : "两组之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度都按两次动作合计，不代表单次成绩。"
+    }
+
     private var footnote: some View {
-        Text("速度由 9949EA03 的加速度积分而来（包计数器均匀时钟 + 动作起点开窗 + 梯形积分）。零线以上为向心 / 以下为离心；幅度取上升段位移，均速 = 上升段位移 / 上升段时间。")
+        Text(isHorizontal
+             ? "水平模式：速度由水平面内的一根轴积分而来（轴由静置时的重力方向定义，绕竖直轴任意装夹、俯仰不影响）。幅度取整段净位移，均速 = 净位移 / 时长；水平模式不区分向心/离心。"
+             : "速度由 9949EA03 的加速度积分而来（包计数器均匀时钟 + 动作起点开窗 + 梯形积分）。零线以上为向心 / 以下为离心；幅度取上升段位移，均速 = 上升段位移 / 上升段时间。")
             .font(Typeface.paperChinese(9))
             .lineSpacing(4)
             .foregroundStyle(Paper.dim2)
@@ -193,6 +228,9 @@ struct RepDetailSheet: View {
 struct RepVelocityChart: View {
     let samples: [MFXRepSample]
     let peakIndex: Int?
+    /// Hide the "first upward zero crossing" marker: there is no such landmark
+    /// in a horizontal push.
+    var isHorizontal: Bool = false
 
     private struct Layout {
         let inset: CGFloat
@@ -251,7 +289,7 @@ struct RepVelocityChart: View {
                     .fill(Paper.red.opacity(0.12))
                 tracePath(layout)
                     .stroke(Paper.ink, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
-                if let bottomIndex {
+                if let bottomIndex, !isHorizontal {
                     bottomPath(layout, index: bottomIndex)
                         .stroke(Paper.dim2, style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
                 }
