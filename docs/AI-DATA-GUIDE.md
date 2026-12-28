@@ -46,7 +46,7 @@ index/sync.log           同步日志（每次一行）
 | `started_at` / `saved_at` | ISO8601 时间（**注意：文件名是本地时间；JSON 里是 ISO/UTC 口径，以 JSON 为准**） |
 | `exercise` | `metadata.exercise`（用户在本场信息里选的，可能空） |
 | `load_kg` | 用户填的负荷，不是传感器测的 |
-| `athlete` / `set_index` | 用户填的运动员 / 组序号（可能空） |
+| `athlete` / `set_index` | 用户填的运动员 / 旧手动组序号（可能空）；1B 的自动组号在 `training.sets[]` |
 | `motion_mode` | `vertical` 或 `horizontal`（缺省 vertical） |
 | `rep` | 组内序号（1 起） |
 | `start` / `end` | rep 起止时间（ISO8601，与 JSON `reps[].start/end` 同口径） |
@@ -63,7 +63,10 @@ index/sync.log           同步日志（每次一行）
 `index/sessions.json` 每条还有：`schema`、`metadata`（全套）、`provenance`（app 版本/构建、
 设备型号/固件/序列号、travelScale、motionMode、gyro 开关/scale/signs、引擎参数、recordedAt；
 1A 起还有完整 `measurementConfig` 快照）、`measurement_profile_id`、`measurement_config_id`、
-`raw_packets`、`raw_by_kind`、`session_key`、`versions`、`source_file`、`sha256`。
+`training`（1B 的 `workout → set → rep` 树：组边界/目标/冻结策略、逐 rep MCV/VL、
+质量门 `voiceEligible` 与 `qualityReasons` 等）、`raw_packets`、`raw_by_kind`、
+`session_key`、`versions`、`source_file`、`sha256`。`reps.csv` 仍是旧的平铺
+rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后续再扁平化。
 
 ## 4. AI 读取时必须遵守的规则
 
@@ -72,6 +75,7 @@ index/sync.log           同步日志（每次一行）
    及其不确定度，且 ≤ 目标/3**（见 `docs/L1-ACCEPTANCE.md`、`docs/STATISTICS.md`）。
 2. **当前没有 validation 通过的任何动作**。2026-12-15b 是 development、参考 C 级，只能定位问题。
    跨设备/跨装夹/跨人/跨温度都没有数据。
+   **1B 的 VL 是组内相对提示，不是精度/疲劳验证结论；VL 语音默认关闭待薄验证。**
 3. **看 `provenance.measurementConfig`**：`configID`、`measurementProfileID`、
    `accelerometerAxisGains`、标定描述、rollover 等参数记录了这组数是怎么来的。
    做跨场统计/对比时先按 `measurement_config_id`（可再按设备/装夹）分组；

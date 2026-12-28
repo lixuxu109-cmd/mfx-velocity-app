@@ -120,6 +120,31 @@ class SummarizeTests(unittest.TestCase):
         self.assertTrue(all(r["measurement_profile_id"] == "" for r in rows))
         self.assertTrue(all(r["measurement_config_id"] == "" for r in rows))
 
+    def test_summary_keeps_explicit_workout_set_rep_tree(self):
+        record = _session(metadata={"exercise": "squat", "loadKg": 100})
+        record["training"] = {
+            "schema": 1,
+            "id": "workout-1",
+            "sets": [{
+                "id": "set-1",
+                "setIndex": 1,
+                "gateReasons": [],
+                "reps": [{
+                    "repIndex": 1,
+                    "voiceEligible": True,
+                    "qualityReasons": [],
+                }],
+            }],
+        }
+        summary = sync.summarize_session(record, "f" * 64, "mfx_x.json", 10)
+        self.assertEqual(summary["training"]["id"], "workout-1")
+        self.assertEqual(
+            summary["training"]["sets"][0]["reps"][0]["repIndex"], 1
+        )
+        self.assertIsNone(sync.summarize_session(
+            _session(), "f" * 64, "mfx_old.json", 10
+        )["training"])
+
 
 class IndexTests(unittest.TestCase):
     def test_import_is_idempotent_and_content_addressed(self):

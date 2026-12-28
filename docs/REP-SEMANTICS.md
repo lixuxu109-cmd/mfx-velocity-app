@@ -152,8 +152,10 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   当前信号上与真实连续组无法区分（测试里
   8 s、±8000 LSB 的摇晃在开关打开时切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`；默认
   `continuousRepsEnabled=false` 时回到 `tooLong`）。2026-12-15b 真会话也证实了这种误切。
-  0.139–0.230 m 的准备晃动与 0.288 m 的起杠片段已由 0.30 m 门限抑制，但大摆动仍可能误切。引擎没有"开始组/结束组"边界或质量
-  模型；需要用户分组 / 后续质量模型来约束。已在现有 `testLongMovement...` 中锁定两种行为。
+  0.139–0.230 m 的准备晃动与 0.288 m 的起杠片段已由 0.30 m 门限抑制，但大摆动仍可能误切。
+  引擎本身仍不判组；1B 训练层在引擎之上提供显式的「开始组/结束组」边界和 VL
+  运行质量门（见 §8），但不会改变这里的 rep 切分语义。已在现有
+  `testLongMovement...` 中锁定两种行为。
 - **正速度偏置的顶部分割依赖短暂安静平台**：bar roll 后积分速度在顶部仍为正时，需要
   `rolloverQuietTopTime`（0.20 s）的安静平台才能切；若连续反弹完全没有静置且速度永不
   转负，仍可能不切。2026-12-28 16:13 场的顶部平台约 0.3 s，已可切出 5/5；这是当前
@@ -168,9 +170,9 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 - **只识别竖直的"下降→上升"模式**：没有 ecc-only rep、离心 MPV、粘滞点检测、左右侧/器械
   分类。纯向上的 rep 仅在 `concentricFirstAllowed=true` 时才存在（该模式只验合成数据，
   未上 L1 验证集）。
-- **新字段的下游**：`MFXRepRecord` → `RepSummary` / 存档 / CSV / UI 的接线由 data 子任务
-  负责（本任务不动 `Readings.swift`、`MFXSessionArchive.swift`、`MFXSessionRecorder.swift`、
-  `MFXApp/**`）；本文件只保证引擎侧赋值。`MFXSessionArchive` 目前不序列化新字段。
+- **新字段的下游**：`MFXRepRecord` → `RepSummary` / 存档 / UI 的接线已完成；MPV/推进
+  时间/向心优先写入 schema 3 JSON（CSV 六列不变）。1B 另加顶层 `training` 组树，
+  不改变 rep 字段和 CSV。
 - **未覆盖 / 后续**：L1 validation 重跑（默认连续切分是行为变更）；连续组质量模型/真值集
   （区分甩动）；顶后停顿、回弹的显式状态；`reversalSplit`（水平往返）；用真实杆数据验证
   MPV 的制动点与 a_lin 噪声；`docs/METRIC-CONTRACT.md`（`MFXRepRecord` 注释里的引用）若
@@ -192,3 +194,19 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   必须用 `arrival` 识别这类断流。选择不同动作时 App/Recorder 会先归档旧场再新开一场
   （实现见 `MFXSessionRecorder.setMetadata`），因此正常换动作不会再把两场混在一个
   archive 里。此修复属于数据完整性与检测门，不是精度验证。
+
+## 8. 显式组边界与 VL（1B，在引擎之上）
+
+- **边界**：`MFXTrainingWorkoutTracker` 在录制层管理 `workout → sets → reps`；只有
+  「开始本组」/「结束本组」改动边界（整场 reset 会归档并关闭进行中的组）。达到
+  `targetReps` 或 VL 阈值只给提示，**不自动结束组**；引擎的 rep 序号仍全局递增，
+  训练层用 `repIndex` 关联平铺 reps。
+- **不改测量**：训练层只读 `engine.gravityDirection`（只读观测）、配置快照和
+  `streamGapCount`，不向引擎回写；固定回放指标应保持不变。
+- **VL 门**：VL 以本组此前最好**有效** MCV 为基线；缺标定/姿态基准、断流、姿态相对
+  组起点的变化超过 `maxAttitudeChangeDegrees`、组内配置变化、非标准深蹲/竖直等
+  条件使本组 fail-closed：基线冻结、不播报后续 VL 建议，原因逐 rep 写入
+  `qualityReasons`，直到显式下一组。门不改变引擎的 rep 切分或指标。
+- **语音**：只在完成 rep 或状态变化时触发，不读实时速度；阈值/接近提示每组各最多
+  一次。VL 两类语音仍按既定顺序等薄验证后正式开放；训练数字和运行门本身不等于
+  精度证明。详见 [SCHEMA-V3.md](SCHEMA-V3.md) §1.2 与 [METRIC-CONTRACT.md](METRIC-CONTRACT.md) §2.3。

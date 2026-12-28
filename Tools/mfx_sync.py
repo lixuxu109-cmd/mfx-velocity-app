@@ -116,6 +116,9 @@ def summarize_session(record: dict, sha: str, source_name: str, size: int) -> di
         "rep_count": len(reps),
         "metadata": meta,
         "provenance": prov,
+        # 1B: the explicit workout → set → rep tree (per-rep VL, gate result
+        # and reasons). Absent on old archives; never synthesize it.
+        "training": record.get("training"),
         # Flat, queryable aliases for the nested provenance snapshot. Missing
         # means the archive predates measurementConfig (config unknown) — never
         # backfill these from appVersion/build or the legacy flat fields.

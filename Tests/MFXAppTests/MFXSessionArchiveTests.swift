@@ -810,4 +810,82 @@ final class MFXSessionArchiveTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - 1B: workout → set → rep archive
+
+    func testTrainingWorkoutRoundTripsInSessionAndCapture() throws {
+        let tracker = MFXTrainingWorkoutTracker()
+        let config = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        XCTAssertTrue(tracker.beginSet(
+            at: Date(timeIntervalSince1970: 1_800_000_000),
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(thresholdPercent: 20)
+        ))
+        _ = tracker.recordRep(MFXTrainingRepReading(
+            repIndex: 1,
+            completedAt: Date(timeIntervalSince1970: 1_800_000_100),
+            mcv: 1.0,
+            configuration: config,
+            attitudeDirection: [0, 0, 1],
+            streamGapCount: 0
+        ))
+        _ = tracker.endSet(at: Date(timeIntervalSince1970: 1_800_000_200))
+        let workout = try XCTUnwrap(tracker.workout)
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.sets[0].reps.count, 1)
+
+        let captureURL = try XCTUnwrap(
+            MFXSessionArchive.saveCapture(
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                raw: (0..<3).map(packet),
+                provenance: sampleProvenance(),
+                training: workout
+            )
+        )
+        let capture = try JSONDecoder().decode(
+            MFXSessionArchive.CaptureFile.self,
+            from: Data(contentsOf: captureURL)
+        )
+        XCTAssertEqual(capture.training, workout)
+
+        let csvURL = try XCTUnwrap(
+            MFXSessionArchive.save(
+                [rep(1)],
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                provenance: sampleProvenance(),
+                training: workout
+            )
+        )
+        let jsonURL = csvURL
+            .deletingPathExtension()
+            .appendingPathExtension("json")
+        let session = try JSONDecoder().decode(
+            MFXSessionArchive.SessionFile.self,
+            from: Data(contentsOf: jsonURL)
+        )
+        XCTAssertEqual(session.training, workout)
+        XCTAssertEqual(session.training?.sets.first?.setIndex, 1)
+        XCTAssertEqual(session.training?.sets.first?.reps.first?.repIndex, 1)
+        // This synthetic config deliberately has no gyro calibration, so the
+        // enforced gate records the suspension reason in the archived rep.
+        XCTAssertEqual(
+            session.training?.sets.first?.reps.first?.qualityReasons,
+            [.setAdviceSuspended]
+        )
+        XCTAssertTrue(
+            session.training?.sets.first?.gateReasons.contains(.missingCalibration) == true
+        )
+
+        // Legacy archives without `training` still decode; nil is the truth.
+        let archived = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertNotNil(MFXSessionArchive.provenance(for: archived))
+    }
 }

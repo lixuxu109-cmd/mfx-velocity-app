@@ -376,6 +376,15 @@ public final class MFXMotionEngine {
     public private(set) var isArmed = false
     /// Reps produced so far.
     public private(set) var repCount = 0
+    /// Unit gravity direction in the current sensor frame, when the engine has
+    /// learned one. Read-only observation for the 1B set-quality gate; it does
+    /// not feed back into measurement or change any feed/update order.
+    public var gravityDirection: [Double]? {
+        guard let gravity else { return nil }
+        let length = magnitude(gravity)
+        guard length > 1e-9 else { return nil }
+        return gravity.map { $0 / length }
+    }
     // MARK: Internal state
 
     private var gravity: [Double]?

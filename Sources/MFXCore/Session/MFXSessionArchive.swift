@@ -156,7 +156,8 @@ public enum MFXSessionArchive {
         raw: [RawPacket] = [],
         motionMode: MFXMotionMode = .vertical,
         metadata: MFXSessionMetadata? = nil,
-        provenance: MFXSessionProvenance? = nil
+        provenance: MFXSessionProvenance? = nil,
+        training: MFXTrainingWorkout? = nil
     ) throws -> URL? {
         guard !reps.isEmpty else { return nil }
 
@@ -177,7 +178,8 @@ public enum MFXSessionArchive {
             raw: raw,
             motionMode: motionMode,
             metadata: metadata,
-            provenance: provenance
+            provenance: provenance,
+            training: training
         ) {
             let jsonURL = directory.appendingPathComponent(jsonFileName(for: startedAt))
             do {
@@ -234,6 +236,7 @@ public enum MFXSessionArchive {
         /// Optional on purpose: schema 1/2 files predate both blocks.
         let metadata: MFXSessionMetadata?
         let provenance: MFXSessionProvenance?
+        let training: MFXTrainingWorkout?
         let reps: [Rep]
         let raw: [RawPacket]
     }
@@ -254,7 +257,8 @@ public enum MFXSessionArchive {
         raw: [RawPacket] = [],
         motionMode: MFXMotionMode = .vertical,
         metadata: MFXSessionMetadata? = nil,
-        provenance: MFXSessionProvenance? = nil
+        provenance: MFXSessionProvenance? = nil,
+        training: MFXTrainingWorkout? = nil
     ) -> SessionFile {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -267,6 +271,7 @@ public enum MFXSessionArchive {
             savedAt: formatter.string(from: savedAt),
             metadata: metadata,
             provenance: provenance,
+            training: training,
             reps: reps.map { rep in
                 SessionFile.Rep(
                     index: rep.index,
@@ -296,7 +301,8 @@ public enum MFXSessionArchive {
         raw: [RawPacket] = [],
         motionMode: MFXMotionMode = .vertical,
         metadata: MFXSessionMetadata? = nil,
-        provenance: MFXSessionProvenance? = nil
+        provenance: MFXSessionProvenance? = nil,
+        training: MFXTrainingWorkout? = nil
     ) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -307,7 +313,8 @@ public enum MFXSessionArchive {
             raw: raw,
             motionMode: motionMode,
             metadata: metadata,
-            provenance: provenance
+            provenance: provenance,
+            training: training
         ))
     }
 
@@ -327,6 +334,7 @@ public enum MFXSessionArchive {
         let savedAt: String
         let metadata: MFXSessionMetadata?
         let provenance: MFXSessionProvenance?
+        let training: MFXTrainingWorkout?
         let packetCount: Int
         let raw: [RawPacket]
     }
@@ -353,7 +361,8 @@ public enum MFXSessionArchive {
         raw: [RawPacket],
         motionMode: MFXMotionMode = .vertical,
         metadata: MFXSessionMetadata? = nil,
-        provenance: MFXSessionProvenance? = nil
+        provenance: MFXSessionProvenance? = nil,
+        training: MFXTrainingWorkout? = nil
     ) throws -> Data {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -366,6 +375,7 @@ public enum MFXSessionArchive {
             savedAt: formatter.string(from: savedAt),
             metadata: metadata,
             provenance: provenance,
+            training: training,
             packetCount: raw.count,
             raw: raw
         )
@@ -383,7 +393,8 @@ public enum MFXSessionArchive {
         raw: [RawPacket],
         motionMode: MFXMotionMode = .vertical,
         metadata: MFXSessionMetadata? = nil,
-        provenance: MFXSessionProvenance? = nil
+        provenance: MFXSessionProvenance? = nil,
+        training: MFXTrainingWorkout? = nil
     ) throws -> URL? {
         guard !raw.isEmpty else { return nil }
         let directory = directory(in: base)
@@ -398,7 +409,8 @@ public enum MFXSessionArchive {
             raw: raw,
             motionMode: motionMode,
             metadata: metadata,
-            provenance: provenance
+            provenance: provenance,
+            training: training
         )
         try data.write(to: url, options: .atomic)
         prune(in: directory, keeping: retentionLimit)
