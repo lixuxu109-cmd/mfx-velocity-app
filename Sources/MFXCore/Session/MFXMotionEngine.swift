@@ -303,6 +303,14 @@ public final class MFXMotionEngine {
     public var plausibleGravityRange: ClosedRange<Double> = 3000...20000
     /// Standard gravity, m/s².
     public var gravityConstant: Double = 9.80665
+    /// Per-axis accelerometer gain correction (x, y, z; default identity).
+    /// Cheap MEMS accelerometers can differ by ~10% between axes: on the 12-27
+    /// controlled roll the raw |a| was 8789 LSB with z up but 7900 LSB with x
+    /// up. Without this, a rotated sensor leaves a constant ~900 LSB bias in
+    /// the projected acceleration, which keeps the settle detector from ever
+    /// seeing "quiet" (the gyro-on 12-28 capture produced 0 reps this way).
+    /// Calibrated from the same roll capture; applies before gravity learning.
+    public var accelerometerAxisGains: [Double] = [1, 1, 1]
     /// Horizontal mode: length of the axis-learning window, seconds. The push's
     /// own impulse over this window (`Σ a_h·dt`) defines the travel axis.
     public var horizontalAxisLearnWindow: Double = 0.30
@@ -414,6 +422,7 @@ public final class MFXMotionEngine {
     private var rolloverPendingSeconds = 0.0
     /// Throttle for the optional debug state trace (debugEvent nil = unused).
     private var lastDebugSeconds: TimeInterval = 0
+    private var lastIdleDebugSeconds: TimeInterval = 0
     private var rolloverTopIndex = 0
     /// True for a candidate opened at a rollover top: it waits for the next
     /// ascent instead of promoting on the descent. A residual negative
@@ -436,6 +445,10 @@ public final class MFXMotionEngine {
     /// tests and tools can drive the engine directly.
     public func ingest(axes channels: [Double], at time: TimeInterval) {
         guard channels.count == 3 else { return }
+        let gains = accelerometerAxisGains.count == 3 ? accelerometerAxisGains : [1, 1, 1]
+        let correctedChannels = [
+            channels[0] * gains[0], channels[1] * gains[1], channels[2] * gains[2]
+        ]
 
         let previousTime = lastSampleTime
         let dt: Double
@@ -455,7 +468,7 @@ public final class MFXMotionEngine {
         // Calibration: learn the gravity vector for the first second or so.
         if calibrationSeconds < calibrationDuration {
             for i in 0..<3 {
-                currentGravity[i] += (channels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
+                currentGravity[i] += (correctedChannels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
             }
             gravity = currentGravity
             calibrationSeconds += dt
@@ -492,7 +505,7 @@ public final class MFXMotionEngine {
         // bar is recognised as at rest after every movement.
         var liveLinear = 0.0
         for i in 0..<3 {
-            liveLinear += (channels[i] - g[i]) * up[i]
+            liveLinear += (correctedChannels[i] - g[i]) * up[i]
         }
         liveLinear -= restBias
         let liveQuiet = abs(liveLinear) <= quietThreshold
@@ -504,7 +517,7 @@ public final class MFXMotionEngine {
         }
         if liveQuiet, liveQuietRun >= gravityUpdateDelay {
             for i in 0..<3 {
-                currentGravity[i] += (channels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
+                currentGravity[i] += (correctedChannels[i] - currentGravity[i]) * (dt / gravityTimeConstant)
             }
             gravity = currentGravity
             restBias += (dt / biasTimeConstant) * (liveLinear)
@@ -528,7 +541,7 @@ public final class MFXMotionEngine {
             let cgMag = max(magnitude(captureGravity), 1)
             var raw = 0.0
             for i in 0..<3 {
-                raw += (channels[i] - captureGravity[i]) * (captureGravity[i] / cgMag)
+                raw += (correctedChannels[i] - captureGravity[i]) * (captureGravity[i] / cgMag)
             }
             linear = raw - captureRestBias
         } else {
@@ -626,6 +639,10 @@ public final class MFXMotionEngine {
         previousTime: TimeInterval,
         isQuiet: Bool
     ) {
+        if let debugEvent, time - lastIdleDebugSeconds >= 1.0 {
+            lastIdleDebugSeconds = time
+            debugEvent(String(format: "idle t=%.1f quiet=%@ q=%.2f armed=%@ linear=%.1f", time, isQuiet ? "1" : "0", quietSeconds, isArmed ? "1" : "0", linear))
+        }
         guard isQuiet else {
             // A motion candidate begins on the first sample outside the rest
             // band, but only after the bar has been still long enough to arm.
@@ -786,6 +803,7 @@ public final class MFXMotionEngine {
                 candidateQuietSeconds += dt
                 quietSeconds += dt
                 if candidateQuietSeconds >= candidateQuietTimeout {
+                    debugEvent?(String(format: "candidate-timeout t=%.2f v=%.3f", time, integratedVelocity))
                     // A nudge, not a rep: drop the candidate and go back to idle.
                     repPhase = 0
                     repBuffer = []

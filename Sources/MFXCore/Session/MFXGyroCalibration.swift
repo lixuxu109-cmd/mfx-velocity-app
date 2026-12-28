@@ -18,6 +18,11 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
     public let axisSigns: [Double]?
     /// Resting gyroscope offset in raw LSB, if the fit produced one.
     public let biasLSB: [Double]?
+    /// Per-axis accelerometer gain correction (x, y, z) measured from the
+    /// same controlled roll (raw |a| differs between axes by ~10%; see the
+    /// engine's `accelerometerAxisGains`). Optional: old calibration files
+    /// decode with nil and the engine keeps the identity gains.
+    public let accelerometerAxisGains: [Double]?
     /// `app-5s` for the guided in-app tilt, `offline-fit` for a
     /// `Tools/gyro_calibrate.py` fit imported through Documents.
     public let source: String?
@@ -30,6 +35,7 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
         sampleCount: Int = 0,
         axisSigns: [Double]? = nil,
         biasLSB: [Double]? = nil,
+        accelerometerAxisGains: [Double]? = nil,
         source: String? = nil
     ) {
         self.scale = scale
@@ -39,6 +45,7 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
         self.sampleCount = sampleCount
         self.axisSigns = axisSigns
         self.biasLSB = biasLSB
+        self.accelerometerAxisGains = accelerometerAxisGains
         self.source = source
     }
 
@@ -51,6 +58,9 @@ public struct MFXGyroCalibrationResult: Codable, Equatable, Sendable {
             && angleDegrees >= 5 && angleDegrees <= 120
             && residualDegrees <= 2
             && (axisSigns == nil || axisSigns?.count == 3)
+            && (accelerometerAxisGains == nil
+                || (accelerometerAxisGains?.count == 3
+                    && accelerometerAxisGains!.allSatisfy { $0 >= 0.5 && $0 <= 2.0 }))
     }
 }
 

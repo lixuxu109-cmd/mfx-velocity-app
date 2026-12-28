@@ -123,6 +123,19 @@ if rawArgs.contains("--debug") {
         FileHandle.standardError.write(Data(("DEBUG " + message + "\n").utf8))
     }
 }
+if let gainsIndex = rawArgs.firstIndex(of: "--accel-gains") {
+    guard gainsIndex + 1 < rawArgs.count else {
+        FileHandle.standardError.write(Data("--accel-gains requires x,y,z\n".utf8))
+        exit(2)
+    }
+    let parts = rawArgs[gainsIndex + 1].split(separator: ",").compactMap { Double($0) }
+    guard parts.count == 3 else {
+        FileHandle.standardError.write(Data("--accel-gains requires x,y,z\n".utf8))
+        exit(2)
+    }
+    recorder.engine.accelerometerAxisGains = parts
+    rawArgs.removeSubrange(gainsIndex...gainsIndex + 1)
+}
 let archive = FileManager.default.temporaryDirectory
     .appendingPathComponent("mfx-replay-\(UUID().uuidString)", isDirectory: true)
 try? FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)

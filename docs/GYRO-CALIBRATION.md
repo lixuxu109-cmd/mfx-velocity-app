@@ -140,3 +140,14 @@ rep 更差，而且连续组 + gyro 还不正确 → 需要重新跑 tune/valida
 iPhone 的 `Documents/` 且 App 启动后已自动导入（文件被改名为 `gyro_calibration.imported.json`，
 按设备 `MFX-S-004666` 保存 scale=0.05825 / signs=[1,1,1] / bias 等）。下次连接设备后
 `loadCalibrationIfNeeded` 会 `apply` → `gyroscopeEnabled=true`。
+
+### 2026-12-28 追加：per-axis 加速度增益（`accelerometerAxisGains`）
+
+0.4.3 启用 gyro 0.05825 后第一场（12-28）仍是 0 rep：陀螺把重力方向转对了，但加速度计
+三个轴灵敏度不同（x 轴比 z 低 ~11%，z 朝上 8789 LSB / x 朝上 7900 LSB），投影残差恒定 ~900 LSB，
+静置永远不成立 → 不再 arm。`Tools/gyro_calibrate.py` 现在还会用静止窗拟合 `accelerometerAxisGains`
+（本次 `[1.1143, 1, 1]`，各姿态 |K·a| 离散 0.06%），并写进 `gyro_calibration.json`；
+App 0.4.4 起 `MFXGyroCalibrationResult`/recorder/engine 会把它应用。
+
+回放：12-28 场 + 增益 → 7 个 rep（24.5–59.3 s，0.86–1.06 m）；12-15b 从 45.1 降到 40.6 mm
+（gyro 关 32.0 mm）。详见 `docs/ANALYSIS-2026-12-28-first-gyro-squat.md`。

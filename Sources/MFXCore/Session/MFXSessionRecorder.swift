@@ -476,6 +476,7 @@ public final class MFXSessionRecorder: ObservableObject {
         } else {
             engine.gyroscopeEnabled = false
             engine.gyroscopeAxisSigns = [1, 1, 1]
+            engine.accelerometerAxisGains = [1, 1, 1]
         }
     }
 
@@ -484,6 +485,7 @@ public final class MFXSessionRecorder: ObservableObject {
     private func apply(_ calibration: MFXGyroCalibrationResult) {
         engine.gyroscopeScale = calibration.scale
         engine.gyroscopeAxisSigns = calibration.axisSigns ?? [1, 1, 1]
+        engine.accelerometerAxisGains = calibration.accelerometerAxisGains ?? [1, 1, 1]
         engine.gyroscopeEnabled = true
     }
 

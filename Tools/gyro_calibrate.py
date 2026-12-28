@@ -165,6 +165,40 @@ def prepare_segment(
         )
 
 
+def fit_accel_axis_gains(accel_times, accel_values, segments: list[Segment]):
+    """Per-axis accelerometer gain correction from the static hold poses.
+
+    Cheap MEMS axes can differ by ~10%: raw |a| was 8789 LSB with z up but
+    7900 LSB with x up in the 2026-12-27 roll. We assume y and z share the
+    reference gain (only a roll about y was performed, so ky cannot be
+    separated) and solve kx such that all hold vectors have equal magnitude.
+    Returns [kx, 1, 1] or None when the hold poses cannot identify it.
+    """
+    rows = []
+    for segment in segments:
+        for t0, t1 in (segment.pre, segment.post):
+            mask = (accel_times >= t0) & (accel_times <= t1)
+            if mask.sum() < 8:
+                continue
+            rows.append(accel_values[mask].mean(axis=0))
+    if len(rows) < 2:
+        return None
+    a = np.array([[m[0] ** 2, m[1] ** 2 + m[2] ** 2] for m in rows])
+    b = np.ones(len(rows))
+    sol, *_ = np.linalg.lstsq(a, b, rcond=None)
+    u, w = float(sol[0]), float(sol[1])
+    if u <= 0 or w <= 0:
+        return None
+    kx = math.sqrt(u / w)
+    if not (0.5 <= kx <= 2.0):
+        return None
+    gains = np.array([kx, 1.0, 1.0])
+    scaled = np.array(rows) * gains
+    norms = np.linalg.norm(scaled, axis=1)
+    spread = float((norms.max() - norms.min()) / np.mean(norms)) if len(norms) else 0.0
+    print(f"  accel axis gains: x={kx:.4f} (y,z=1) — |K·a| spread {spread*100:.2f}% across holds")
+    return [round(kx, 4), 1.0, 1.0]
+
 def integrate_residual(segments: list[Segment], scale: float, signs: np.ndarray) -> float:
     """Sum of gravity-angle errors (degrees) over all segments."""
     total = 0.0
@@ -308,6 +342,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             "happened."
         )
 
+    gains = fit_accel_axis_gains(accel_times, accel_values, segments)
+
     if args.json_out:
         result = {
             "scale": round(best["scale"], 6),
@@ -317,6 +353,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "sampleCount": int(sum(len(segment.times) for segment in segments)),
             "axisSigns": [float(sign) for sign in best["signs"]],
             "biasLSB": [round(float(value), 3) for value in segments[0].bias],
+            "accelerometerAxisGains": gains,
             "source": "offline-fit",
         }
         envelope = {
