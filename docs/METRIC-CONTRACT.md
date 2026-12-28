@@ -1,0 +1,152 @@
+# 指标契约（MFX Velocity App v0.4）
+
+> 状态：schema 3 数据层契约。实现事实以本仓库代码为准；标 **「未实现」** 的
+> 指标只有定义，不能出现在验收结果或 UI 中当作已测值。
+> 相关：[L1 验收门限](L1-ACCEPTANCE.md)、[误差预算](ERROR-BUDGET.md)、
+> [schema 3 字段](SCHEMA-V3.md)、[统计设计](STATISTICS.md)。
+
+## 1. 符号、单位与精度
+
+| 量 | 内部单位 | 备注 |
+|---|---|---|
+| 速度、均速、峰值 | m/s | 竖直模式：正 = 向心 / 向上；负 = 离心。水平模式见下 |
+| 位移 / ROM | m | 竖直模式为沿重力轴的正向行程；水平模式为沿学到的行程轴的正向标量 |
+| 时间 | s | 设备时间由包计数器重建，**不是** BLE 到达时间 |
+| 负荷 `loadKg` | kg | 用户填写的训练元数据，不是传感器测得 |
+| 功率 | W | 仅定义，本版不计算 |
+
+- 水平模式（`motionMode == "horizontal"`，单向雪橇推 v1）：均速 = 净行程 /
+  窗口时长，峰值 = 窗口内 **|v|** 的最大值；`MFXRepRecord.direction` 给出
+  净位移符号（`+1` / `−1`）。不要把水平模式的“正向”解释成竖直模式的向上。
+- 内部计算全部是 `Double`，不中途舍入。JSON 保存全精度 Double。
+- CSV 只保留既有的 6 列（`MFXSessionArchive.csvHeader`），数值 6 位小数；
+  新指标 **不进 CSV**，只在 JSON。
+- 可见精度（v0.4 UI）：速度类（实时瞬时、峰值、MCV、MPV）2 位小数；幅度/位移
+  3 位小数；时长 2 位；标定系数 4 位小数。**显示位数不是准确度，也不是不确定度**。
+  VL 不在 UI 显示（未实现）。
+- 任何结论都要带设备、装夹、负荷、动作、算法/标定版本；同一场里的
+  “最好一组”不是测量真值。
+
+## 2. 每次 rep 的指标定义
+
+设一组动作的原始设备时间轴为 `t`，对向心段应用重力投影（竖直模式）或
+水平行程轴投影（水平模式）后得到速度 `v(t)`、线性加速度 `a(t)` 与位移
+`x(t)`。竖直模式在动作端点做去趋势（端点连线），再找谷底（bottom）与
+峰顶（summit）。
+
+| 字段 | 含义（本版口径） | 状态 |
+|---|---|---|
+| **MCV** `meanVelocity` | 向心段平均速度：竖直模式为 `(x[summit] − x[bottom]) / (t[summit] − t[bottom])`（端点去趋势后的行程 / 时间）；水平模式为净行程 / 窗口时长。CSV 列仍叫 `mean_velocity_mps`。 | **已实现**（engine 现行为 `meanVelocity`） |
+| **MPV** `meanPropulsiveVelocity` | 推进段平均速度：从向心段起点到**线性加速度首次 < −g 之前**（制动开始点）；即只对推进段位移 / 推进段时间取平均。线性加速度 = 投影后加速度减去重力分量。 | **已实现**（v0.4 engine）。**若没有制动段（或水平模式/旧文件），回退为 `meanVelocity`**（见 §2.1） |
+| `propulsiveTime` | 推进段时长（s）；无制动/未切分时 = 整个向心段时间（旧文件缺失）。 | **已实现**，JSON schema 3 可选字段；水平模式 = 窗口时长 |
+| `concentricFirst` | 该 rep 的测量窗口以向心开始、之前没有离心（例如从地面起的硬拉第一组）。只有 engine 的 `concentricFirstAllowed` 打开时才产出。 | **已实现**，JSON schema 3 可选字段；旧文件默认 false |
+| **peak** `peakVelocity` | 向心段内最大瞬时速度。竖直模式：`bottom…summit` 中 `v > 0` 的最大值；水平模式：整个窗口 `|v|` 的最大值。 | **已实现**（`peakVelocity`，CSV 列 `peak_velocity_mps`） |
+| **ROM** `distance` | 向心段位移 / 行程。竖直模式：端点去趋势后的 `x[summit] − x[bottom]`；水平模式：单调推的净行程并做尾部残留偏置修正，取绝对值。 | **已实现**（`distance`，CSV 列 `distance_m`） |
+| `duration` | rep 窗口时长（开始到最后静止） | **已实现**（CSV 列 `duration_s`） |
+| `waveform` | 每组 `{t,v,a}` 采样（s），用于回看 / 复核；不是独立指标。 | **已实现**（仅 JSON） |
+
+### 2.1 MCV 与 MPV 的关系
+
+- **MPV 通常大于 MCV**：制动阶段 `v` 下降且仍为正，把它算进均速会拉低平均值；
+  推进段排除这段减速，所以推进段均速一般更高。
+- **没有检测到制动（或水平模式 / 无推进段时）时 MPV = MCV**。实现上
+  `RepSummary.init` 与 `MFXRepRecord.init` 的 `meanPropulsiveVelocity` 默认参数
+  是 `nil`，内部存成 `meanVelocity`——这是兼容旧调用/旧文件的显式兜底，不是
+  推定“有制动”。`propulsiveTime == 0` 或 `meanPropulsiveVelocity == meanVelocity`
+  不能被单独当作“已做完推进段分析”的证据。
+- **阈值 −g** 用引擎的 `gravityConstant`（9.80665 m/s²）和经标定的加速度
+  单位；水平模式线性加速度由水平轴投影 + 去偏置得到。阈值和边界处理若改变，
+  必须更新本文件并在 provenance/版本里可追溯；不能用绝对阈值替代“首次
+  < −g”的规则。
+- **不包含**：离心段速度、总时长、组间休息、动作轨迹的平滑/插值。峰值是
+  采样到的最大值（当前有效采样约 100 Hz），未做亚采样峰值拟合；不要把它和
+  视频 240 fps 参考的峰值口径混为一谈。
+
+### 2.2 其他定义与本版实现状态
+
+| 指标 | 定义 | 本版状态 |
+|---|---|---|
+| **VL（velocity loss）** | 同一组/同一动作内的速度损失，候选定义 `VL_n = (V_best_so_far − V_n) / V_best_so_far × 100%`，`V` 是选定的向心速度（建议明确写用 MCV 还是 MPV；一般用 MCV，先声明再算）。分母不得为 0；第 1 组没有 VL。 | **未实现**。本版不计算、不存档 VL。需要组内多 rep 和稳定的 baseline，不能由单个 rep 推断。 |
+| **power** | 机械功率近似 `P ≈ m · g · v̄`（W），`v̄` 是所选平均速度（建议明确 MCV；若用 MPV 要标注）；`m` 来自 `metadata.loadKg`，不是仪器测的力。 | **未实现**。需要 load；`loadKg` 缺失时不计算。**不是功率计**：忽略加速度项、制动、离心功和身体质量，不能对外宣称“功率测量”。 |
+| **相对负荷** | 可选的 `loadKg / 体重` 或 %1RM | 未实现（本版无体重 / 1RM 字段） |
+| **平均速度区间** | VelocityZone 是 UI 分区（见 `VelocityZone.swift`），不是统计量 | 现有，另议 |
+
+### 2.3 数据 provenance（归档自描述）
+
+每个由 App 写出的 JSON（有 rep 的 `mfx_<ts>.json` 和只有 raw 的
+`mfx_<ts>_capture.json`）在 schema 3 带 `provenance`：
+`appVersion`、`appBuild`、`appCommit`（可为空）、`deviceModel`、`deviceFirmware`、
+`deviceSerial`、`travelScale`、`motionMode`、`gyroscopeEnabled`、`gyroscopeScale`、
+`gyroscopeAxisSigns`、`settleQuietTime`、`armingQuietTime`、
+`continuousRepsEnabled`、`concentricFirstAllowed`、`recordedAt`（ISO 8601）。
+设备身份来自标准 BLE Device Information 0x180A（Model 2A24 / Serial 2A25 /
+Firmware 2A26 / Manufacturer 2A29）；字段可缺，缺了就是 `null`/省略，不能
+从设备名反推固件。
+
+`metadata` 是训练上下文（`athlete`、`exercise`、`loadKg`、`setIndex`、
+`repsTarget`、`notes`），与 provenance（测量系统状态）分开存。旧 schema 1/2
+文件没有这两个块，读取时按“垂直模式、无 metadata/provenance、MPV = MCV”兼容。
+
+> **回退语义**：`MFXRepRecord` / `RepSummary` 的 `meanPropulsiveVelocity`
+> 初始化参数默认是 `nil`，内部存为 `meanVelocity`；`propulsiveTime` 默认 0、
+> `concentricFirst` 默认 false。这是对旧调用和“未产出推进段”的兼容兜底；
+> 读到 `propulsiveTime == 0` 时不能把它当成推进段分析已完成的证据。v0.4
+> engine 按 §2.1 产出这些字段，data 层只接线、落盘并随标定缩放。
+
+## 3. L1 内部研究门限 vs 产品决策门限
+
+### 3.1 L1 内部研究门限（不是产品承诺）
+
+来自 [`docs/L1-ACCEPTANCE.md`](L1-ACCEPTANCE.md)，机器可读门限在
+`bench/l1_gates.json`。它们只对声明的 validation 数据集、设备、装夹和配置
+有效；且要求参考不确定度 ≤ 目标/3（见 L1 §2）：
+
+| 指标 | L1 门限（对视频真值） |
+|---|---|
+| ROM 幅度 MAE | ≤ 5 mm |
+| ROM 最差组 | ≤ 10 mm |
+| 向心均速 MAE | ≤ 0.02 m/s |
+| 峰值速度 MAE | ≤ 0.05 m/s |
+| 漏抓 / 多抓 | 0 / 0 |
+| 同幅度组 CV | ≤ 3%（只限声明的同幅度组） |
+
+这些是**内部研究/验收线**，不是对用户的产品精度声明；开发集（例如
+2026-12-15b）不能用于 pass/fail。`docs/ERROR-BUDGET.md` 给出这些门限对应的
+误差预算：例如 0.6 s 动作 5 mm 允许约 0.028 m/s² 常值加速度偏置，1.2 s 只
+允许约 0.0069 m/s²；时间尺度 0.32% 就吃掉 5 mm 的 MAE 预算。预算表是
+分解约束，不是精度保证。
+
+### 3.2 拟议产品门限（讨论稿，需 lead/用户确认）
+
+以下是**候选产品口径**，尚未替代 L1 gates，也不应写进验收 JSON 的 `pass`
+判定：
+
+| 产品指标 | 拟议门限 |
+|---|---|
+| 向心均速 bias / 重复性 | ≤ 0.02 m/s |
+| ROM 相对误差（或重复性） | ≤ 1.5% |
+| 峰值速度 | ≤ 0.05 m/s |
+
+把 L1 的幅度门限换成相对量对照：
+
+- `5 mm / 0.78 m ≈ 0.64%`
+- `0.02 m/s / 1.14 m/s ≈ 1.75%`
+
+所以按相对变化，**L1 ROM 门限比均速门限严约 `1.75 / 0.64 ≈ 2.7×`**。
+这意味着“ROM 刚刚过 1.5%”不能自动推出均速/峰值过门限，反之亦然；产品
+指标要分开测、分开报告。候选的 1.5% ROM 比 L1 的 0.64% 宽，但两者定义不同
+（L1 是 MAE 对视频真值；产品稿提的是 bias/重复性），**不可直接互换**。
+
+判定建议（不是本文件新增门限）：先声明指标定义、单位和角色（development/
+tune/validation）；报告点估计 + bootstrap 95% CI；不要用单个 n=5 的 CV 或
+MAE 做“过/不过”的硬判。统计口径见 [STATISTICS.md](STATISTICS.md)。
+
+## 4. 可追溯性与变更规则
+
+- 修改 `meanVelocity`、`meanPropulsiveVelocity`、`peakVelocity`、`distance`
+  的定义、端点、阈值、滤波、采样约定或标定应用方式，要同步改本文件与
+  provenance（或至少让引擎语义版本可识别）；不能用同名字段静默改口径。
+- `travelScale` 标定会同步缩放已有 rep 的速度（包括 MPV）与位移；时间与
+  推进时间不缩放，`concentricFirst` 不变。重算后会立即重写归档及 provenance。
+- JSON 中的新字段均为可选（schema 3）；读者遇到缺失字段必须按兼容规则回退，
+  不能把缺失当 0 以外的另一套物理含义。

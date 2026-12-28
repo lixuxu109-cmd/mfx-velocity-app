@@ -198,4 +198,61 @@ final class MFXGyroCalibrationTests: XCTestCase {
         XCTAssertEqual(recorder.engine.gyroscopeScale, 0.0291, accuracy: 1e-9)
         XCTAssertEqual(recorder.engine.gyroscopeAxisSigns, [-1, 1, -1])
     }
+
+    /// The controlled-roll fit also carries per-axis accelerometer gains:
+    /// without them a rotated sensor leaves a constant projected residual and
+    /// the settle detector never re-arms (12-28 gyro-on capture: 0 reps).
+    func testAccelerometerAxisGainsReachEngine() throws {
+        let defaults = UserDefaults(suiteName: "mfx.gyro.gains.\(UUID().uuidString)")!
+        let result = MFXGyroCalibrationResult(
+            scale: 0.05825,
+            residualDegrees: 0.2886,
+            angleDegrees: 94.76,
+            sampleCount: 683,
+            axisSigns: [1, 1, 1],
+            biasLSB: [26.184, -2.318, -0.522],
+            accelerometerAxisGains: [1.1143, 1, 1],
+            source: "offline-fit"
+        )
+        XCTAssertTrue(result.isValid)
+        MFXGyroCalibrationStore.save(result, device: nil, defaults: defaults)
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient(), calibrationDefaults: defaults)
+        XCTAssertEqual(recorder.engine.accelerometerAxisGains, [1.1143, 1, 1])
+        XCTAssertEqual(recorder.engine.gyroscopeScale, 0.05825, accuracy: 1e-9)
+
+        // Out-of-range gains are rejected rather than applied.
+        XCTAssertFalse(MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 0.29, angleDegrees: 94.76,
+            accelerometerAxisGains: [3.0, 1, 1]
+        ).isValid)
+        // Old calibration files (no gains field) keep identity gains.
+        let old = MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 0.29, angleDegrees: 94.76
+        )
+        XCTAssertNil(old.accelerometerAxisGains)
+        XCTAssertTrue(old.isValid)
+    }
+
+    /// A controlled roll on the bar reaches ~90°, which is a better pose than
+    /// the in-app 30° tilt. The old 60° cap rejected exactly this calibration
+    /// (real 12-27 capture: scale 0.05825, angle 94.76°, residual 0.29°).
+    func testAcceptsA90DegreeRollCalibration() {
+        let result = MFXGyroCalibrationResult(
+            scale: 0.05825,
+            residualDegrees: 0.2886,
+            angleDegrees: 94.76,
+            sampleCount: 683,
+            axisSigns: [1, 1, 1],
+            biasLSB: [26.184, -2.318, -0.522],
+            source: "offline-fit"
+        )
+        XCTAssertTrue(result.isValid)
+        // Absurd angles / residuals must still be rejected.
+        XCTAssertFalse(MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 0.29, angleDegrees: 130
+        ).isValid)
+        XCTAssertFalse(MFXGyroCalibrationResult(
+            scale: 0.05825, residualDegrees: 2.5, angleDegrees: 94.76
+        ).isValid)
+    }
 }

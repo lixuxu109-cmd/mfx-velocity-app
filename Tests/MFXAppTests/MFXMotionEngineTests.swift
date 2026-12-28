@@ -445,13 +445,15 @@ final class MFXMotionEngineTests: XCTestCase {
 
     // MARK: - Handling noise
 
+    /// 8 s of slow, large, unbroken oscillation (`handling the sensor`).
+    ///
+    /// With continuous sets enabled (default) this is indistinguishable from a
+    /// long set of continuous reps: the rollover splits it at the tops into
+    /// valid reps instead of reporting one 8 s window. Turning continuous
+    /// rollover off restores the old single-window behaviour and the tooLong
+    /// discard. (This is the accepted behaviour change — a handler shake can
+    /// look like a continuous set; see docs/REP-SEMANTICS.md.)
     func testLongMovementIsDiscardedInsteadOfReported() {
-        let engine = MFXMotionEngine()
-        var records: [MFXRepRecord] = []
-        var discards: [MFXRepDiscardReason] = []
-        engine.onRep = { records.append($0) }
-        engine.onDiscard = { discards.append($0) }
-
         let gravity = MFXDemoPlayback.restingGravity
         let magnitude = (gravity[0] * gravity[0] + gravity[1] * gravity[1]
             + gravity[2] * gravity[2]).squareRoot()
@@ -466,36 +468,65 @@ final class MFXMotionEngineTests: XCTestCase {
             )
         }
 
-        // Calibrate + arm.
-        var time = 0.0
-        var counter: UInt16 = 0
-        for _ in 0..<90 {
-            counter &+= 1
-            engine.ingest(packet(0, counter: counter), at: time)
-            time += 0.04
-        }
-        XCTAssertTrue(engine.isArmed)
+        func run(continuous: Bool) -> (records: [MFXRepRecord], discards: [MFXRepDiscardReason]) {
+            let engine = MFXMotionEngine()
+            engine.continuousRepsEnabled = continuous
+            var records: [MFXRepRecord] = []
+            var discards: [MFXRepDiscardReason] = []
+            engine.onRep = { records.append($0) }
+            engine.onDiscard = { discards.append($0) }
 
-        // 8 s of slow, large travel (handling the sensor): above the trigger
-        // threshold most of the time, never quiet for a full settle window.
-        for _ in 0..<200 {
-            counter &+= 1
-            let shake = 8000.0 * sin(time * 2 * Double.pi / 2.0)
-            engine.ingest(packet(shake, counter: counter), at: time)
-            time += 0.04
-        }
-        // Settle.
-        for _ in 0..<40 {
-            counter &+= 1
-            engine.ingest(packet(0, counter: counter), at: time)
-            time += 0.04
+            // Calibrate + arm.
+            var time = 0.0
+            var counter: UInt16 = 0
+            for _ in 0..<90 {
+                counter &+= 1
+                engine.ingest(packet(0, counter: counter), at: time)
+                time += 0.04
+            }
+            XCTAssertTrue(engine.isArmed)
+
+            // 8 s of slow, large travel (handling the sensor): above the
+            // trigger threshold most of the time, never quiet for a full
+            // settle window.
+            for _ in 0..<200 {
+                counter &+= 1
+                let shake = 8000.0 * sin(time * 2 * Double.pi / 2.0)
+                engine.ingest(packet(shake, counter: counter), at: time)
+                time += 0.04
+            }
+            // Settle.
+            for _ in 0..<40 {
+                counter &+= 1
+                engine.ingest(packet(0, counter: counter), at: time)
+                time += 0.04
+            }
+            return (records, discards)
         }
 
-        XCTAssertTrue(records.isEmpty || records.allSatisfy { $0.distance < 2.0 })
-        XCTAssertTrue(discards.contains { reason in
-            if case .tooLong = reason { return true }
-            return false
-        }, "a 8 s movement should be discarded as too long, got \(discards)")
+        func containsTooLong(_ discards: [MFXRepDiscardReason]) -> Bool {
+            discards.contains { reason in
+                if case .tooLong = reason { return true }
+                return false
+            }
+        }
+
+        // Default (continuous rollover on): split at the tops, never one
+        // unbroken record longer than maximumRepDuration.
+        let continuous = run(continuous: true)
+        XCTAssertTrue(continuous.records.count >= 2, "expected the shake to split into several reps")
+        for record in continuous.records {
+            XCTAssertLessThanOrEqual(record.duration, MFXMotionEngine().maximumRepDuration)
+            XCTAssertLessThan(record.distance, 2.0)
+            XCTAssertEqual(record.descentDriveCycles, 1)
+        }
+        XCTAssertFalse(containsTooLong(continuous.discards))
+
+        // Old settle-gated path: still available through the switch.
+        let legacy = run(continuous: false)
+        XCTAssertTrue(legacy.records.isEmpty)
+        XCTAssertTrue(containsTooLong(legacy.discards),
+                      "with continuous rollover off, the 8 s movement should be tooLong, got \(legacy.discards)")
     }
 
     // MARK: - Horizontal mode (sled push)

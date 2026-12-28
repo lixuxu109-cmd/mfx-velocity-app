@@ -20,7 +20,11 @@ struct RepDetailSheet: View {
         return formatter
     }()
 
-    private var zone: VelocityZone { VelocityZone.zone(for: abs(rep.meanVelocity)) }
+    /// The zone table describes a completed vertical rep's mean concentric
+    /// velocity; horizontal pushes have no validated band mapping.
+    private var zone: VelocityZone? {
+        isHorizontal ? nil : VelocityZone.zone(for: abs(rep.meanVelocity))
+    }
 
     private var peakIndex: Int? {
         rep.waveform.indices.max {
@@ -34,6 +38,17 @@ struct RepDetailSheet: View {
 
     private var mean: Double {
         isHorizontal ? abs(rep.meanVelocity) : rep.meanVelocity
+    }
+
+    private var meanPropulsive: Double {
+        isHorizontal ? abs(rep.meanPropulsiveVelocity) : rep.meanPropulsiveVelocity
+    }
+
+    /// MPV equals MCV when there is no braking phase (and in horizontal mode),
+    /// so the extra row is only useful when the two differ visibly.
+    private var showsMPV: Bool {
+        guard !isHorizontal, rep.meanPropulsiveVelocity > 0 else { return false }
+        return abs(rep.meanPropulsiveVelocity - rep.meanVelocity) >= 0.005
     }
 
     var body: some View {
@@ -75,12 +90,20 @@ struct RepDetailSheet: View {
                     .font(Typeface.paperChinese(22, weight: .bold))
                     .tracking(2)
                     .foregroundStyle(Paper.ink)
-                Text(zone.label)
-                    .font(Typeface.paperChinese(10, weight: .bold))
-                    .foregroundStyle(Paper.red)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 1))
+                if let zone {
+                    Text(zone.label)
+                        .font(Typeface.paperChinese(10, weight: .bold))
+                        .foregroundStyle(Paper.red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 1))
+                }
+                if rep.concentricFirst {
+                    ConcentricFirstTag()
+                }
+                if isHorizontal {
+                    HorizontalModeTag()
+                }
                 Spacer()
             }
 
@@ -102,14 +125,29 @@ struct RepDetailSheet: View {
     private var stats: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                statCell(String(format: "%.3f", peak), "峰值 m/s")
+                statCell(String(format: "%.2f", peak), "峰值 m/s")
                 verticalRule
-                statCell(String(format: "%.3f", mean), "均值 m/s")
+                statCell(
+                    String(format: "%.2f", mean),
+                    isHorizontal ? "均速 m/s" : "MCV 向心均速 m/s"
+                )
             }
             HStack(spacing: 0) {
                 statCell(String(format: "%.3f", rep.distance), "幅度 m")
                 verticalRule
-                statCell(String(format: "%.3f", rep.duration), "时长 s")
+                statCell(String(format: "%.2f", rep.duration), "时长 s")
+            }
+            if showsMPV {
+                HStack(spacing: 0) {
+                    statCell(String(format: "%.2f", meanPropulsive), "MPV 推进段均速 m/s")
+                    verticalRule
+                    statCell(
+                        rep.propulsiveTime > 0
+                            ? String(format: "%.2f", rep.propulsiveTime)
+                            : "—",
+                        "推进时长 s"
+                    )
+                }
             }
         }
         .padding(.top, 6)
@@ -142,7 +180,7 @@ struct RepDetailSheet: View {
                     .font(Typeface.paperChinese(11, weight: .bold))
                     .foregroundStyle(Paper.ink2)
                 Spacer()
-                Text(isHorizontal ? "水平 · 只看速度" : "向心 + / 离心 −")
+                Text(isHorizontal ? "水平 Beta · 只看速度" : "向心 + / 离心 −")
                     .font(Typeface.paperChinese(9))
                     .foregroundStyle(Paper.dim2)
             }
@@ -169,16 +207,21 @@ struct RepDetailSheet: View {
 
     private var cycles: some View {
         let merged = rep.descentDriveCycles >= 2
+        let concentricFirst = rep.concentricFirst && !isHorizontal
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(merged ? "⚠︎" : "✓")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(merged ? Paper.red : Paper.ink)
-                Text(merged ? mergedCycleHeadline : completeCycleHeadline)
+                Text(merged
+                     ? mergedCycleHeadline
+                     : (concentricFirst ? concentricFirstHeadline : completeCycleHeadline))
                     .font(Typeface.paperChinese(11, weight: .bold))
                     .foregroundStyle(merged ? Paper.red : Paper.ink2)
             }
-            Text(merged ? mergedCycleFootnote : completeCycleFootnote)
+            Text(merged
+                 ? mergedCycleFootnote
+                 : (concentricFirst ? concentricFirstFootnote : completeCycleFootnote))
                 .font(Typeface.paperChinese(10))
                 .lineSpacing(4)
                 .foregroundStyle(Paper.dim)
@@ -193,6 +236,10 @@ struct RepDetailSheet: View {
             : "下降 → 上升循环 \(rep.descentDriveCycles) 次，是一次完整动作"
     }
 
+    private var concentricFirstHeadline: String {
+        "向心优先：测量窗从起杠上升开始，记为 1 组"
+    }
+
     private var mergedCycleHeadline: String {
         isHorizontal
             ? "这条记录里有 \(rep.descentDriveCycles) 段被并在一起的推进"
@@ -205,6 +252,10 @@ struct RepDetailSheet: View {
             : "引擎以静置 1.2 s 结算、单次动作时长不超过 6 s；出现 2 次循环会被自动丢弃，这里能保留说明通过了合并门。"
     }
 
+    private var concentricFirstFootnote: String {
+        "本条没有离心下降段（例如硬拉第一次起杠）；峰值、均速与幅度按上升段计。"
+    }
+
     private var mergedCycleFootnote: String {
         isHorizontal
             ? "两次推进之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度按合计值显示，不代表单次成绩。"
@@ -213,8 +264,8 @@ struct RepDetailSheet: View {
 
     private var footnote: some View {
         Text(isHorizontal
-             ? "水平模式：速度由水平面内的一根轴积分而来（轴由静置时的重力方向定义，绕竖直轴任意装夹、俯仰不影响）。幅度取整段净位移，均速 = 净位移 / 时长；水平模式不区分向心/离心。"
-             : "速度由 9949EA03 的加速度积分而来（包计数器均匀时钟 + 动作起点开窗 + 梯形积分）。零线以上为向心 / 以下为离心；幅度取上升段位移，均速 = 上升段位移 / 上升段时间。")
+             ? "水平 Beta：已接线，尚未 validation，不承诺精度。速度由水平面内的一根轴积分而来（轴由静置时的重力方向定义，绕竖直轴任意装夹、俯仰不影响）。幅度取整段净位移，均速 = 净位移 / 时长；水平模式不区分向心/离心。不支持往返/滚杆。"
+             : "速度由 9949EA03 的加速度积分而来（包计数器均匀时钟 + 动作起点开窗 + 梯形积分）。零线以上为向心 / 以下为离心；幅度取上升段位移，均速（MCV）= 上升段位移 / 上升段时间；MPV = 推进段均速（加速度低于 −g 的制动段之前），没有制动段时与 MCV 相同。")
             .font(Typeface.paperChinese(9))
             .lineSpacing(4)
             .foregroundStyle(Paper.dim2)

@@ -59,6 +59,10 @@ public final class MFXBLEClient: NSObject, ObservableObject {
     @Published public private(set) var streamActivationAttempts: Int = 0
     /// True once the accelerometer channel has delivered at least one frame.
     @Published public private(set) var dataStreamIsLive = false
+    /// Standard Device Information (0x180A) fields read from the peripheral.
+    /// Cleared when a new link connects; the last value survives a disconnect
+    /// so the session archive can still name the unit that produced the data.
+    @Published public private(set) var deviceInfo: MFXDeviceInfo?
 
     /// Raw payload sink: `(characteristicUUID, payload)`.
     public var onFrame: ((String, Data) -> Void)?
@@ -342,6 +346,82 @@ public final class MFXBLEClient: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Device Information (standard service 0x180A)
+
+    private static let standardBaseSuffix = "-0000-1000-8000-00805F9B34FB"
+
+    /// CoreBluetooth prints 16-bit UUIDs as `2A24` and 128-bit ones in full;
+    /// reduce either form to the four hex digits of the Bluetooth base UUID.
+    static func shortUUID(_ uuid: String) -> String? {
+        let upper = MFXProtocol.normalized(uuid)
+        if upper.count == 4 { return upper }
+        if upper.count == 8 { return String(upper.suffix(4)) }
+        guard upper.hasSuffix(standardBaseSuffix) else { return nil }
+        let prefix = String(upper.dropLast(standardBaseSuffix.count))
+        guard prefix.count == 8 else { return nil }
+        return String(prefix.suffix(4))
+    }
+
+    static func isDeviceInformationService(_ uuid: String) -> Bool {
+        shortUUID(uuid) == "180A"
+    }
+
+    /// `2A24` Model Number, `2A25` Serial Number, `2A26` Firmware Revision,
+    /// `2A29` Manufacturer Name.
+    static func deviceInfoField(for uuid: String) -> String? {
+        guard let short = shortUUID(uuid) else { return nil }
+        switch short {
+        case "2A24", "2A25", "2A26", "2A29":
+            return short
+        default:
+            return nil
+        }
+    }
+
+    /// Pure parser shared with the unit tests (no CoreBluetooth required).
+    /// Device Information strings are UTF-8 and may be NUL padded.
+    @discardableResult
+    static func parseDeviceInformation(
+        uuid: String,
+        data: Data,
+        into info: inout MFXDeviceInfo
+    ) -> Bool {
+        guard let field = deviceInfoField(for: uuid),
+              let raw = String(data: data, encoding: .utf8)
+        else { return false }
+        let value = raw.trimmingCharacters(
+            in: CharacterSet(charactersIn: "\0").union(.whitespacesAndNewlines)
+        )
+        guard !value.isEmpty else { return true }
+        switch field {
+        case "2A24": info.model = value
+        case "2A25": info.serial = value
+        case "2A26": info.firmware = value
+        case "2A29": info.manufacturer = value
+        default: return false
+        }
+        return true
+    }
+
+    private func absorbDeviceInformation(uuid: String, data: Data) {
+        var info = deviceInfo ?? MFXDeviceInfo()
+        guard Self.parseDeviceInformation(uuid: uuid, data: data, into: &info) else { return }
+        deviceInfo = info.isEmpty ? nil : info
+    }
+
+    private func requestDeviceInformation(
+        _ characteristics: [CBCharacteristic],
+        of service: CBService,
+        on peripheral: CBPeripheral
+    ) {
+        guard Self.isDeviceInformationService(service.uuid.uuidString) else { return }
+        for characteristic in characteristics
+        where characteristic.properties.contains(.read)
+            && Self.deviceInfoField(for: characteristic.uuid.uuidString) != nil {
+            peripheral.readValue(for: characteristic)
+        }
+    }
+
     static func describe(_ state: CBManagerState) -> String {
         switch state {
         case .poweredOn: return ""
@@ -413,6 +493,7 @@ extension MFXBLEClient: CBCentralManagerDelegate {
         serviceRetryCount = 0
         streamActivationAttempts = 0
         dataStreamIsLive = false
+        deviceInfo = nil
         lastConnectedDeviceName = peripheral.name
         UserDefaults.standard.set(
             peripheral.identifier.uuidString,
@@ -518,6 +599,11 @@ extension MFXBLEClient: CBPeripheralDelegate {
             }
         }
 
+        // 0x180A is read-only and never notified: request the four identity
+        // strings as soon as the standard service is enumerated. Failure of
+        // one read just leaves that optional field nil.
+        requestDeviceInformation(characteristics, of: service, on: peripheral)
+
         guard pendingServiceDiscoveries <= 0 else { return }
         startSubscriptions(on: peripheral)
     }
@@ -613,6 +699,13 @@ extension MFXBLEClient: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        // A read response is not a stream frame: keep it out of frameCount /
+        // lastFrameHex and out of the recorder's onFrame sink.
+        if Self.deviceInfoField(for: characteristic.uuid.uuidString) != nil {
+            guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+            absorbDeviceInformation(uuid: characteristic.uuid.uuidString, data: data)
+            return
+        }
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
         let uuid = characteristic.uuid.uuidString
         noteFrame(characteristic: uuid, data: data)

@@ -56,6 +56,10 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var calibration: MFXCalibration
     /// Per-device gyroscope attitude calibration (EA04).
     @Published public private(set) var gyroCalibration: MFXGyroCalibrationResult?
+    /// Training context stored with the session archive (schema 3).
+    /// Retained across `reset()` for the athlete/exercise, while per-set fields
+    /// (load, set index, notes) are cleared for the new set.
+    @Published public private(set) var metadata: MFXSessionMetadata = MFXSessionMetadata()
     /// Guided-tilt capture driven by the calibration screen.
     public let gyroCalibrator = MFXGyroCalibrator()
     /// Where the per-device calibration is stored (tests inject a scratch store).
@@ -96,6 +100,14 @@ public final class MFXSessionRecorder: ObservableObject {
     private static let captureArchiveInterval: TimeInterval = 5
     /// Flushes the outgoing session's tail when the link goes down.
     private var connectionStateCancellable: AnyCancellable?
+    /// Wall-clock arrival of the last packet from either stream. The packet
+    /// counter can resume as if no time passed after a long silent break (the
+    /// 2026-12-28 deadlift take paused 537 s while the device clock advanced
+    /// only 0.06 s), so this is the only reliable way to notice that the bar
+    /// was re-racked/re-aimed and the frozen gravity reference is stale.
+    private var lastPacketWallTime: TimeInterval?
+    /// Silence longer than this means a new live segment, not a dropped packet.
+    private static let streamGapThreshold: TimeInterval = 2.0
 
     /// Time source for incoming frames. Defaults to the wall clock; replay
     /// tools and tests substitute a deterministic clock so a capture can be
@@ -185,6 +197,7 @@ public final class MFXSessionRecorder: ObservableObject {
             let samples = MFXProtocol.decodeAccelerometerSamples(data)
             guard let packet = samples.first else { return }
             let now = clock()
+            resumeEngineIfStreamPaused(at: now)
             if timeOrigin == nil {
                 timeOrigin = now
                 originDate = Date()
@@ -233,6 +246,7 @@ public final class MFXSessionRecorder: ObservableObject {
         guard let packet = samples.first else { return }
 
         let now = clock()
+        resumeEngineIfStreamPaused(at: now)
         if gyroCalibrator.isCapturing, !samples.isEmpty {
             var averaged = [0.0, 0.0, 0.0]
             for sample in samples {
@@ -278,6 +292,16 @@ public final class MFXSessionRecorder: ObservableObject {
         }
     }
 
+    /// Long wall-clock silence: let the engine forget its frozen reference and
+    /// re-learn gravity from the resumed packets, while keeping the session
+    /// alive (rep numbering, metadata and engine configuration survive).
+    private func resumeEngineIfStreamPaused(at now: TimeInterval) {
+        if let last = lastPacketWallTime, now - last > Self.streamGapThreshold {
+            engine.resumeAfterStreamGap()
+        }
+        lastPacketWallTime = now
+    }
+
     private func appendRaw(
         t: Double,
         arrival: Double,
@@ -311,7 +335,10 @@ public final class MFXSessionRecorder: ObservableObject {
             distance: record.distance,
             duration: record.duration,
             waveform: record.waveform,
-            descentDriveCycles: record.descentDriveCycles
+            descentDriveCycles: record.descentDriveCycles,
+            meanPropulsiveVelocity: record.meanPropulsiveVelocity,
+            propulsiveTime: record.propulsiveTime,
+            concentricFirst: record.concentricFirst
         )
         reps.append(summary)
         Self.engineLog.notice("rep \(record.index, privacy: .public) dist \(record.distance, privacy: .public) mean \(record.meanVelocity, privacy: .public) peak \(record.peakVelocity, privacy: .public) n \(record.sampleCount, privacy: .public)")
@@ -338,6 +365,7 @@ public final class MFXSessionRecorder: ObservableObject {
         do {
             let device = bleClient.lastConnectedDeviceName
                 ?? (isSimulating ? "simulated" : nil)
+            let provenance = makeProvenance()
             if reps.isEmpty {
                 // 没有识别出 rep 也要落盘（原始包 sidecar），否则整条素材丢失、
                 // 视频无法与传感器对齐。节流到 5 s 一次，避免频繁重写大文件。
@@ -352,7 +380,9 @@ public final class MFXSessionRecorder: ObservableObject {
                     in: archiveBaseDirectory,
                     deviceName: device,
                     raw: rawPackets,
-                    motionMode: engine.motionMode
+                    motionMode: engine.motionMode,
+                    metadata: metadata,
+                    provenance: provenance
                 )
             } else {
                 lastArchiveURL = try MFXSessionArchive.save(
@@ -361,7 +391,9 @@ public final class MFXSessionRecorder: ObservableObject {
                     in: archiveBaseDirectory,
                     deviceName: device,
                     raw: rawPackets,
-                    motionMode: engine.motionMode
+                    motionMode: engine.motionMode,
+                    metadata: metadata,
+                    provenance: provenance
                 )
             }
             archiveError = nil
@@ -369,6 +401,92 @@ public final class MFXSessionRecorder: ObservableObject {
         } catch {
             archiveError = error.localizedDescription
         }
+    }
+
+    // MARK: - Session metadata
+
+    /// Apply training context. A *different* non-empty exercise means the
+    /// athlete has moved on to another lift; archive the finished session under
+    /// its old metadata and start a fresh one. Without this, choosing 硬拉 after
+    /// a squat set rewrote the squat archive as a deadlift session, mixed both
+    /// exercises' reps under one label, and let the engine keep a stale gravity
+    /// reference across the break. Setting the first exercise (nil → squat) or
+    /// editing load/notes still updates the current session in place.
+    public func setMetadata(_ newValue: MFXSessionMetadata) {
+        let oldExercise = metadata.exercise?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let newExercise = newValue.exercise?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let changesExercise = !oldExercise.isEmpty && oldExercise != newExercise
+        let hasSessionData = !reps.isEmpty || !rawPackets.isEmpty
+        if changesExercise, hasSessionData {
+            // reset() flushes the outgoing session first (with the old
+            // metadata), then clears reps/packets/raw history for the new set.
+            reset()
+        }
+        metadata = newValue
+        archiveAfterMetadataChange()
+    }
+
+    /// In-place convenience, e.g. `updateMetadata { $0.loadKg = 100 }`.
+    public func updateMetadata(_ transform: (inout MFXSessionMetadata) -> Void) {
+        var newValue = metadata
+        transform(&newValue)
+        setMetadata(newValue)
+    }
+
+    private func archiveAfterMetadataChange() {
+        if !reps.isEmpty {
+            archiveSession()
+        } else if !rawPackets.isEmpty {
+            // A capture-only session is throttled on the normal path; metadata
+            // is an explicit user edit, so bypass the 5 s throttle here.
+            flushArchive()
+        }
+    }
+
+    /// Start a new set/session: athlete and exercise survive, while the
+    /// per-set fields are cleared (setIndex should not silently increment;
+    /// the caller decides the next set number). reps target usually stays.
+    private func carryMetadataToNewSet() {
+        metadata = MFXSessionMetadata(
+            athlete: metadata.athlete,
+            exercise: metadata.exercise,
+            repsTarget: metadata.repsTarget
+        )
+    }
+
+    // MARK: - Provenance
+
+    private func makeProvenance() -> MFXSessionProvenance {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = (info["CFBundleShortVersionString"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "1.0"
+        let build = (info["CFBundleVersion"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "0"
+        let commit = (info["MFXAppCommit"] as? String ?? info["GitCommit"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let device = bleClient.deviceInfo
+        return MFXSessionProvenance(
+            appVersion: version,
+            appBuild: build,
+            appCommit: commit,
+            deviceModel: device?.model,
+            deviceFirmware: device?.firmware,
+            deviceSerial: device?.serial,
+            travelScale: engine.scale,
+            motionMode: engine.motionMode.rawValue,
+            gyroscopeEnabled: engine.gyroscopeEnabled,
+            gyroscopeScale: engine.gyroscopeScale,
+            gyroscopeAxisSigns: engine.gyroscopeAxisSigns,
+            settleQuietTime: engine.settleQuietTime,
+            armingQuietTime: engine.armingQuietTime,
+            continuousRepsEnabled: engine.continuousRepsEnabled,
+            concentricFirstAllowed: engine.concentricFirstAllowed,
+            recordedAt: formatter.string(from: Date())
+        )
     }
 
     // MARK: - Calibration
@@ -394,6 +512,7 @@ public final class MFXSessionRecorder: ObservableObject {
         } else {
             engine.gyroscopeEnabled = false
             engine.gyroscopeAxisSigns = [1, 1, 1]
+            engine.accelerometerAxisGains = [1, 1, 1]
         }
     }
 
@@ -402,6 +521,7 @@ public final class MFXSessionRecorder: ObservableObject {
     private func apply(_ calibration: MFXGyroCalibrationResult) {
         engine.gyroscopeScale = calibration.scale
         engine.gyroscopeAxisSigns = calibration.axisSigns ?? [1, 1, 1]
+        engine.accelerometerAxisGains = calibration.accelerometerAxisGains ?? [1, 1, 1]
         engine.gyroscopeEnabled = true
     }
 
@@ -477,7 +597,10 @@ public final class MFXSessionRecorder: ObservableObject {
                         acceleration: $0.acceleration * correction
                     )
                 },
-                descentDriveCycles: rep.descentDriveCycles
+                descentDriveCycles: rep.descentDriveCycles,
+                meanPropulsiveVelocity: rep.meanPropulsiveVelocity * correction,
+                propulsiveTime: rep.propulsiveTime,
+                concentricFirst: rep.concentricFirst
             )
         }
         peakVelocity *= correction
@@ -518,7 +641,10 @@ public final class MFXSessionRecorder: ObservableObject {
                         acceleration: $0.acceleration * correction
                     )
                 },
-                descentDriveCycles: rep.descentDriveCycles
+                descentDriveCycles: rep.descentDriveCycles,
+                meanPropulsiveVelocity: rep.meanPropulsiveVelocity * correction,
+                propulsiveTime: rep.propulsiveTime,
+                concentricFirst: rep.concentricFirst
             )
         }
         peakVelocity *= correction
@@ -576,11 +702,13 @@ public final class MFXSessionRecorder: ObservableObject {
         packetClock.reset()
         gyroscopeClock.reset()
         gyroscopeTimeOffset = nil
+        lastPacketWallTime = nil
         rawPackets.removeAll()
         lastCaptureArchive = 0
         lastArchiveURL = nil
         archiveError = nil
         archiveRevision &+= 1
+        carryMetadataToNewSet()
         isCalibrated = false
         isArmed = false
         isCapturingRep = false

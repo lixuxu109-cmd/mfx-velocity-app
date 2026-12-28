@@ -361,4 +361,224 @@ final class MFXSessionArchiveTests: XCTestCase {
         XCTAssertEqual(MFXSessionArchive.motionMode(for: session), .horizontal)
         XCTAssertTrue(session.isCaptureOnly)
     }
+
+    // MARK: - Schema 3: metadata, provenance, MPV
+
+    private func repWithPropulsiveFields() -> RepSummary {
+        RepSummary(
+            index: 1,
+            startTime: start,
+            endTime: start.addingTimeInterval(2),
+            peakVelocity: 1.3,
+            meanVelocity: 0.9,
+            distance: 0.44,
+            duration: 2,
+            waveform: [],
+            descentDriveCycles: 1,
+            meanPropulsiveVelocity: 1.01,
+            propulsiveTime: 0.63,
+            concentricFirst: true
+        )
+    }
+
+    private func sampleMetadata() -> MFXSessionMetadata {
+        MFXSessionMetadata(
+            athlete: "A-01",
+            exercise: "back-squat",
+            loadKg: 102.5,
+            setIndex: 3,
+            repsTarget: 5,
+            notes: "belt"
+        )
+    }
+
+    private func sampleProvenance() -> MFXSessionProvenance {
+        MFXSessionProvenance(
+            appVersion: "0.4.0",
+            appBuild: "7",
+            appCommit: "abc123",
+            deviceModel: "A2P-BarSen-NPE1",
+            deviceFirmware: "2.12",
+            deviceSerial: "88c255AEAD4C0",
+            travelScale: 1.0234,
+            motionMode: "vertical",
+            gyroscopeEnabled: true,
+            gyroscopeScale: 0.0305,
+            gyroscopeAxisSigns: [1, -1, 1],
+            settleQuietTime: 1.2,
+            armingQuietTime: 0.6,
+            continuousRepsEnabled: true,
+            concentricFirstAllowed: true,
+            recordedAt: "2026-12-23T12:00:00Z"
+        )
+    }
+
+    private func sessionPayload(
+        for session: MFXSessionArchive.ArchivedSession
+    ) throws -> [String: Any] {
+        let url = try XCTUnwrap(session.jsonURL)
+        return try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+    }
+
+    func testSchema3WritesMetadataProvenanceAndPropulsiveFieldsInJSONOnly() throws {
+        let metadata = sampleMetadata()
+        let provenance = sampleProvenance()
+        let rep = repWithPropulsiveFields()
+        let url = try XCTUnwrap(
+            MFXSessionArchive.save(
+                [rep],
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                metadata: metadata,
+                provenance: provenance
+            )
+        )
+        XCTAssertEqual(MFXSessionArchive.jsonSchemaVersion, 3)
+        XCTAssertEqual(MFXSessionArchive.csvHeader,
+                       "rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s")
+
+        // The CSV columns are frozen: new contract fields stay in the JSON.
+        let csv = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(csv.hasPrefix(MFXSessionArchive.csvHeader + "\n"))
+        XCTAssertFalse(csv.contains("propulsive"))
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        let payload = try sessionPayload(for: session)
+        XCTAssertEqual(payload["schema"] as? Int, 3)
+        XCTAssertEqual((payload["metadata"] as? [String: Any])?["loadKg"] as? Double, 102.5)
+        XCTAssertEqual((payload["metadata"] as? [String: Any])?["setIndex"] as? Int, 3)
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        XCTAssertEqual(prov["appVersion"] as? String, "0.4.0")
+        XCTAssertEqual(prov["deviceFirmware"] as? String, "2.12")
+        XCTAssertEqual(prov["travelScale"] as? Double, 1.0234)
+        XCTAssertEqual(prov["concentricFirstAllowed"] as? Bool, true)
+        let reps = try XCTUnwrap(payload["reps"] as? [[String: Any]])
+        XCTAssertEqual(reps[0]["meanPropulsiveVelocity"] as? Double, 1.01)
+        XCTAssertEqual(reps[0]["propulsiveTime"] as? Double, 0.63)
+        XCTAssertEqual(reps[0]["concentricFirst"] as? Bool, true)
+
+        // Typed round trip through the public accessors.
+        XCTAssertEqual(MFXSessionArchive.metadata(for: session), metadata)
+        XCTAssertEqual(MFXSessionArchive.provenance(for: session), provenance)
+        let restored = try XCTUnwrap(MFXSessionArchive.reps(for: session).first)
+        XCTAssertEqual(restored.meanPropulsiveVelocity, 1.01, accuracy: 0.000001)
+        XCTAssertEqual(restored.propulsiveTime, 0.63, accuracy: 0.000001)
+        XCTAssertTrue(restored.concentricFirst)
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(
+            MFXSessionArchive.SessionFile.self,
+            from: Data(contentsOf: try XCTUnwrap(session.jsonURL))
+        )
+        XCTAssertEqual(decoded.schema, 3)
+        XCTAssertEqual(decoded.metadata, metadata)
+        XCTAssertEqual(decoded.provenance, provenance)
+        XCTAssertEqual(decoded.reps.first?.meanPropulsiveVelocity, 1.01)
+    }
+
+    func testSchema3CaptureCarriesMetadataAndProvenance() throws {
+        let metadata = sampleMetadata()
+        let provenance = sampleProvenance()
+        let url = try XCTUnwrap(
+            MFXSessionArchive.saveCapture(
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                raw: (0..<3).map(packet),
+                metadata: metadata,
+                provenance: provenance
+            )
+        )
+        let decoded = try JSONDecoder().decode(
+            MFXSessionArchive.CaptureFile.self,
+            from: Data(contentsOf: url)
+        )
+        XCTAssertEqual(decoded.schema, 3)
+        XCTAssertEqual(decoded.metadata, metadata)
+        XCTAssertEqual(decoded.provenance, provenance)
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertTrue(session.isCaptureOnly)
+        XCTAssertEqual(MFXSessionArchive.metadata(for: session), metadata)
+        XCTAssertEqual(MFXSessionArchive.provenance(for: session)?.deviceSerial, "88c255AEAD4C0")
+        XCTAssertEqual(
+            MFXSessionArchive.provenance(for: session)?.travelScale ?? 0, 1.0234, accuracy: 0.000001
+        )
+    }
+
+    func testSchema2SidecarWithoutV3FieldsStillReads() throws {
+        _ = try MFXSessionArchive.save(
+            [repWithPropulsiveFields()],
+            startedAt: start,
+            in: base,
+            deviceName: "MFX-S-004666",
+            metadata: sampleMetadata(),
+            provenance: sampleProvenance()
+        )
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        let jsonURL = try XCTUnwrap(session.jsonURL)
+        var payload = try sessionPayload(for: session)
+        payload["schema"] = 2
+        payload.removeValue(forKey: "metadata")
+        payload.removeValue(forKey: "provenance")
+        payload.removeValue(forKey: "motionMode")
+        if var reps = payload["reps"] as? [[String: Any]] {
+            for index in reps.indices {
+                reps[index].removeValue(forKey: "meanPropulsiveVelocity")
+                reps[index].removeValue(forKey: "propulsiveTime")
+                reps[index].removeValue(forKey: "concentricFirst")
+            }
+            payload["reps"] = reps
+        }
+        let legacy = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        try legacy.write(to: jsonURL)
+
+        let legacySession = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertNil(MFXSessionArchive.metadata(for: legacySession))
+        XCTAssertNil(MFXSessionArchive.provenance(for: legacySession))
+        XCTAssertEqual(MFXSessionArchive.motionMode(for: legacySession), .vertical)
+        let restored = try XCTUnwrap(MFXSessionArchive.reps(for: legacySession).first)
+        XCTAssertEqual(restored.meanPropulsiveVelocity, restored.meanVelocity, accuracy: 0.000001)
+        XCTAssertEqual(restored.propulsiveTime, 0)
+        XCTAssertFalse(restored.concentricFirst)
+    }
+
+    func testSchema2REPSWithoutV3FieldsDecodes() throws {
+        // A literal schema-2 rep object: no MPV / propulsiveTime /
+        // concentricFirst keys at all.
+        let json = """
+        {
+          "schema": 2,
+          "device": "MFX-S-004666",
+          "motionMode": "vertical",
+          "startedAt": "2026-12-14T06:58:00Z",
+          "savedAt": "2026-12-14T06:58:02Z",
+          "reps": [{
+            "index": 1,
+            "start": "2026-12-14T06:58:00Z",
+            "end": "2026-12-14T06:58:02Z",
+            "peakVelocity": 1.3,
+            "meanVelocity": 0.9,
+            "distance": 0.44,
+            "duration": 2,
+            "descentDriveCycles": 1,
+            "samples": [{"t": 0, "v": 0.1, "a": 0.2}]
+          }],
+          "raw": []
+        }
+        """
+        let file = try JSONDecoder().decode(
+            MFXSessionArchive.SessionFile.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(file.schema, 2)
+        XCTAssertNil(file.metadata)
+        XCTAssertNil(file.provenance)
+        XCTAssertNil(file.reps[0].meanPropulsiveVelocity)
+        XCTAssertNil(file.reps[0].propulsiveTime)
+        XCTAssertNil(file.reps[0].concentricFirst)
+    }
 }

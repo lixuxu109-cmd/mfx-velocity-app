@@ -41,12 +41,24 @@ public struct RepSummary: Identifiable, Sendable {
     /// Descent→drive cycles inside the rep. 1 = one movement; ≥2 would have
     /// been rejected as merged by the engine, so a recorded rep should be 1.
     public let descentDriveCycles: Int
+    /// Mean propulsive velocity (m/s): the concentric phase up to the point
+    /// where linear acceleration drops below −g (braking starts). Equals
+    /// `meanVelocity` when there is no braking phase or in horizontal mode.
+    public let meanPropulsiveVelocity: Double
+    /// Duration of the propulsive phase, seconds (0 when not computed).
+    public let propulsiveTime: Double
+    /// True when the measurement window began with an ascent and had no
+    /// prior descent (first rep of a deadlift-style concentric-first move).
+    public let concentricFirst: Bool
 
     public init(index: Int, startTime: Date, endTime: Date,
                 peakVelocity: Double, meanVelocity: Double,
                 distance: Double, duration: Double,
                 waveform: [MFXRepSample] = [],
-                descentDriveCycles: Int = 1) {
+                descentDriveCycles: Int = 1,
+                meanPropulsiveVelocity: Double? = nil,
+                propulsiveTime: Double = 0,
+                concentricFirst: Bool = false) {
         self.index = index
         self.startTime = startTime
         self.endTime = endTime
@@ -56,5 +68,8 @@ public struct RepSummary: Identifiable, Sendable {
         self.duration = duration
         self.waveform = waveform
         self.descentDriveCycles = descentDriveCycles
+        self.meanPropulsiveVelocity = meanPropulsiveVelocity ?? meanVelocity
+        self.propulsiveTime = propulsiveTime
+        self.concentricFirst = concentricFirst
     }
 }
