@@ -181,6 +181,20 @@ final class MFXRepSegmentationTests: XCTestCase {
         XCTAssertEqual(engine.motionMode, .vertical)
     }
 
+    /// A descent→small-rise fragment (rack/unrack, bar adjustment) must not be
+    /// a rep: peak drive below the 0.3 m/s cycle gate means there was no real
+    /// concentric drive. Real 12-28 data had such a 0.209 m / 0.29 m/s rep.
+    func testFragmentWithoutCompleteDriveCycleIsRejected() {
+        let engine = makeEngine(continuous: false)
+        let result = run(engine) { engine in
+            // v_peak = depth·π/(2T) = 0.283 m/s < mergeVelocityGate (0.3);
+            // distance = 0.09 m still passes minimumDistance (0.08).
+            feedCycles(into: engine, reps: 1, depth: 0.09, descent: 0.5, ascent: 0.5)
+        }
+        XCTAssertTrue(result.records.isEmpty, "a 0.09 m / 0.28 m/s fragment is not a rep")
+        XCTAssertTrue(result.discards.contains(.noCompleteCycle), "discards: \(result.discards)")
+    }
+
     // MARK: - Continuous sets
 
     func testFiveContinuousSquatsBecomeFiveReps() {

@@ -134,6 +134,13 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
     /// The detected movement was too small to be a rep (sensor handling, a
     /// nudge, or a twitch): less travel / lower peak than the acceptance gate.
     case tooSmall(distance: Double, peak: Double)
+    /// A descent happened, but the drive never reached the rep gate: no
+    /// complete descent→ascent cycle. Seen on real 12-28 data: lifting the bar
+    /// off the rack (descent −0.48 m/s, rise only +0.29 m/s, 0.21 m) passed
+    /// the old amplitude/peak gates and was counted as a rep. The 12-25 set
+    /// also had two such non-cycle fragments (0.56 m and 0.14 m) that this
+    /// filter removes, leaving exactly the 5 real squats.
+    case noCompleteCycle
 
     public var message: String {
         switch self {
@@ -145,6 +152,8 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
             return "记录内含 \(cycles) 次下降→上升，判为两次动作被合并，丢弃"
         case .tooSmall(let distance, let peak):
             return String(format: "幅度 %.3f m / 峰值 %.2f m/s 低于动作门限，按碰撞丢弃", distance, peak)
+        case .noCompleteCycle:
+            return "没有完整的下降→上升循环（驱动峰值未过 0.3 m/s 门），按非完整动作丢弃"
         }
     }
 }
@@ -1049,6 +1058,15 @@ public final class MFXMotionEngine {
         }
         guard mergeCycles < 2 else {
             onDiscard?(.mergedCycles(mergeCycles))
+            return
+        }
+        // A non-concentric-first vertical rep must contain at least one real
+        // descent→drive cycle. Without this, racking / unracking fragments
+        // (descent then a small rise below the drive gate) pass the amplitude
+        // and peak gates: 12-28 rep 1 was 0.209 m / peak 0.29 m/s, cycles 0.
+        // Concentric-first (deadlift) reps are the opt-in exception.
+        if !concentricFirst, mergeCycles == 0 {
+            onDiscard?(.noCompleteCycle)
             return
         }
 
