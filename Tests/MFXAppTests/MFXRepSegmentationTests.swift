@@ -169,6 +169,48 @@ final class MFXRepSegmentationTests: XCTestCase {
         }
     }
 
+    /// A continuous set with a small positive acceleration bias during motion
+    /// and a short quiet plateau at each top. The bias leaves integrated
+    /// velocity positive at the top (as bar roll does on a real deadlift set),
+    /// so the legacy negative-velocity rollover cannot fire; only a quiet top
+    /// after deceleration can close the rep.
+    private func feedDriftingCycles(
+        into engine: MFXMotionEngine,
+        reps: Int,
+        depth: Double = 0.45,
+        descent: Double = 0.5,
+        ascent: Double = 0.5,
+        drift: Double = 0.35,
+        topPause: Double = 0.35,
+        lead: Double = 2.5,
+        tail: Double = 1.6,
+        rate: Double = 33
+    ) {
+        let vd = depth * Double.pi / (2 * descent)
+        let va = depth * Double.pi / (2 * ascent)
+        let cycle = descent + ascent + topPause
+        let total = lead + Double(reps) * cycle + tail
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < total {
+            var acceleration = 0.0
+            for rep in 0..<reps {
+                let start = lead + Double(rep) * cycle
+                if time >= start, time < start + descent {
+                    let u = time - start
+                    acceleration = -vd * Double.pi / descent
+                        * cos(Double.pi * u / descent) + drift
+                } else if time >= start + descent, time < start + descent + ascent {
+                    let u = time - start - descent
+                    acceleration = va * Double.pi / ascent
+                        * cos(Double.pi * u / ascent) + drift
+                }
+            }
+            feed(engine, vertical: acceleration, at: time)
+            time += dt
+        }
+    }
+
     /// One down-up squat with the sensor rotated 90° (gravity and movement
     /// along x instead of z), starting at `startTime` on the device clock.
     private func feedRotatedCycle(
@@ -283,7 +325,9 @@ final class MFXRepSegmentationTests: XCTestCase {
         XCTAssertFalse(engine.continuousRepsEnabled, "continuous sets are opt-in after the 12-15b regression")
         XCTAssertFalse(engine.concentricFirstAllowed, "upward-only reps stay opt-in")
         XCTAssertEqual(engine.rolloverConfirmTime, 0.10, accuracy: 1e-9)
-        XCTAssertEqual(engine.rolloverMinimumDistance, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(engine.rolloverMinimumDistance, 0.30, accuracy: 1e-9)
+        XCTAssertEqual(engine.rolloverQuietTopTime, 0.20, accuracy: 1e-9)
+        XCTAssertEqual(engine.rolloverQuietTopVelocityFraction, 0.7, accuracy: 1e-9)
         XCTAssertEqual(engine.motionMode, .vertical)
     }
 
@@ -477,6 +521,30 @@ final class MFXRepSegmentationTests: XCTestCase {
         }
     }
 
+    /// 2026-12-28 16:13 real deadlift set: bar roll leaves a positive velocity
+    /// offset at each top, so the negative-velocity rollover never fires. A
+    /// quiet plateau at the top after the ascent has decelerated must still
+    /// split every rep.
+    func testContinuousSetWithPositiveVelocityOffsetCutsAtQuietTop() {
+        let engine = makeEngine(continuous: true)
+        let depth = 0.45
+        let result = run(engine) { engine in
+            feedDriftingCycles(into: engine, reps: 4, depth: depth)
+        }
+
+        XCTAssertEqual(result.records.count, 4, "discards: \(result.discards)")
+        XCTAssertEqual(result.records.map(\.index), [1, 2, 3, 4])
+        for record in result.records {
+            // The injected bias also shifts the measured rise slightly; this
+            // test locks segmentation, not accuracy of a drift-free waveform.
+            XCTAssertEqual(record.distance, depth, accuracy: depth * 0.20)
+            XCTAssertGreaterThan(record.distance, engine.rolloverMinimumDistance)
+            XCTAssertFalse(record.concentricFirst)
+            XCTAssertEqual(record.descentDriveCycles, 1)
+            XCTAssertLessThan(record.duration, 1.5)
+        }
+    }
+
     // MARK: - Stream resume after a wall-clock gap
 
     /// 2026-12-28 deadlift capture: the phone archive resumed after a 537 s
@@ -511,7 +579,7 @@ final class MFXRepSegmentationTests: XCTestCase {
         XCTAssertEqual(engine.repCount, 1, "rep numbering must survive the gap")
         XCTAssertFalse(engine.continuousRepsEnabled)
         XCTAssertTrue(engine.concentricFirstAllowed)
-        XCTAssertEqual(engine.rolloverMinimumDistance, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(engine.rolloverMinimumDistance, 0.30, accuracy: 1e-9)
 
         // Nine minutes later on the wall clock, with the sensor rotated 90°
         // (gravity and movement now along x); the packet timestamp is far

@@ -31,8 +31,9 @@
 2026-12-15b 真会话回放（`bench/accuracy_bench.py`）从 5 个 rep 变成 **12 个**（多抓 7、
 5 组全部配对错位、幅度 MAE 32 mm → 572 mm）；17–20 s 的准备晃动被切成多个小 rep，
 真实 reps 也被从中劈开。合成半正弦剖面通过不代表真波形通过。因此**默认改回 `false`**，
-2026-12-28 又修掉了这 7 个准备晃动片段（见下面第 7 步和新门限）；真机 validation 仍未完成，
-所以全局默认仍为 `false`，只有 App 选「硬拉」时按动作打开。开关打开时：
+2026-12-28 又修掉了这 7 个准备晃动片段（见下面第 7 步和新门限），并在 0.4.6 的
+16:13 硬拉复测后补了顶部静置兜底（第 8 步）；真机 validation 仍未完成，所以全局默认
+仍为 `false`，只有 App 选「硬拉」时按动作打开。开关打开时：
 
 1. 捕获中（`repPhase == 2`）一旦见过**真正的向心上升** ——
    `integratedVelocity ≥ velocityTrigger`（0.08 m/s）或（`integratedVelocity > 0` 且
@@ -55,12 +56,20 @@
    残余常留下 −0.10 m/s 左右的负速度），候选会在 `candidateQuietTimeout = 0.3 s` 静置后
    静默丢弃，**不产生假 rep / 假 discard**。
 7. **rollover 小片段门限**：rollover 切出的段，以及从 rollover 顶部打开、后来走静置结算的
-   候选段，都必须通过 `rolloverMinimumDistance`（默认 **0.25 m**）。12-15b 的开杠准备
+   候选段，都必须通过 `rolloverMinimumDistance`（默认 **0.30 m**）。12-15b 的开杠准备
    晃动被切成 7 个 0.139–0.230 m 的片段，旧 `minimumDistance = 0.08 m` 放过了它们；
-   0.25 m 落在准备晃动（≤0.23 m）与真连续段（0.62–0.96 m）之间，真段保留。不通过时
-   按 `.tooSmall` 丢弃。非 rollover 段（idle 起步与 `continuousRepsEnabled=false` 整条
-   旧路径）仍只用 0.08 m，因此默认基线不变。
-8. 最后一段仍走原来的静置结算（1.2 s）。被丢弃的段（`tooLong` / `tooFewSamples` /
+   0.25→0.30 m 还拒绝了 2026-12-28 16:13 场 9.46–10.15 s 的 0.288 m 起杠片段
+   （随后真正的 5 个硬拉是 0.596–0.672 m）。不通过按 `.tooSmall` 丢弃。非 rollover 段
+   （idle 起步与 `continuousRepsEnabled=false` 整条旧路径）仍只用 0.08 m，默认基线不变。
+8. **静置顶部兜底（2026-12-28 16:13 修复）**：bar roll 会留下正的速度积分偏置，真实顶部
+   的 `integratedVelocity` 仍 >0（该场依次约 +0.95 / +1.47 m/s），原“负速度”掉头条件永不
+   触发。现在向心已出现后，若 `repQuietSeconds ≥ rolloverQuietTopTime`（默认 **0.20 s**）、
+   向心峰值 ≥ `velocityTrigger`、当前速度仍 > `velocityTrigger` 且已降到峰值的
+   `rolloverQuietTopVelocityFraction`（默认 **0.7**）以下，就判为顶部，以
+   `motionEndIndex`（静置平台前最后运动样本）结束当前 rep 并 rollover。顶部的短暂安静
+   平台是条件；若完全无静置且 v 始终不正，仍需后续算法。正常负速度段走原掉头逻辑，
+   与此兜底不重叠（兜底要求 `v > velocityTrigger`）。
+9. 最后一段仍走原来的静置结算（1.2 s）。被丢弃的段（`tooLong` / `tooFewSamples` /
    `tooSmall` / `mergedCycles`）也照常 `onDiscard`；状态机已经切到下一段候选，不会卡死。
 
 `continuousRepsEnabled = false` 完整恢复旧路径：整段一个窗口、1.2 s 静置、≥2 循环
@@ -72,7 +81,10 @@
 rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousRepsEnabled=false` 可用于
 回退对照。2026-12-28 起 12-15b 用 `--continuous 1` 回放固定为 **5 个真 rep**（7 个准备
 晃动片段被 `.tooSmall` 拒绝）；12-25 + gyro/gains 为 10（5 正常 + 5 连续），12-28 153301
-为 5。App 选「硬拉」时同时打开连续组和向心优先，其他动作仍默认关闭。
+为 5（增加断流修复后是 5 深蹲 + 5 硬拉 = 10）。0.4.6 的 16:13 真机连续硬拉 5 下只报
+2 个（正速度偏置导致不切），0.4.7 加静置顶部兜底并对齐 0.30 m 门限后恢复 **5 个**
+（13.07/14.77/16.85/18.88/21.13 s），9.46 s 的 0.288 m 起杠片段被拒绝。App 选「硬拉」
+时同时打开连续组和向心优先，其他动作仍默认关闭。
 
 ## 3. 向心优先：`concentricFirstAllowed`（默认 `false`）
 
@@ -125,7 +137,8 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 |---|---|---|
 | `continuousRepsEnabled` | `false`；App 选「硬拉」时自动 `true` | **opt-in**：打开后连续组按顶部切成 N rep（行为变更，需重验）；2026-12-15b 回放已复核默认 5 rep / 32.0 mm 基线不变，打开后 2026-12-28 起为 5 个真 rep（12-24 的 5→12 回归见 §2）。真机 validation 仍未完成 |
 | `rolloverConfirmTime` | `0.10 s` | 新增；掉头条件需持续这么久才切；不是动作门限 |
-| `rolloverMinimumDistance` | `0.25 m` | 仅 rollover 切出/从顶部续上的段使用；拒绝 12-15b 的 0.139–0.230 m 准备晃动片段。老的 `minimumDistance = 0.08 m` 对 idle 起步与连续组关闭路径不变 |
+| `rolloverMinimumDistance` | `0.30 m` | 仅 rollover 切出/从顶部续上的段使用；拒绝 12-15b 的 0.139–0.230 m 准备晃动与 16:13 的 0.288 m 起杠片段。老的 `minimumDistance = 0.08 m` 对 idle 起步与连续组关闭路径不变 |
+| `rolloverQuietTopTime` / `rolloverQuietTopVelocityFraction` | `0.20 s` / `0.7` | 正速度偏置下的顶部兜底：向心后安静平台持续 0.20 s，且速度仍 >`velocityTrigger` 但已降到向心峰值的 70% 以下；在静置平台前最后运动样本切分 |
 | `concentricFirstAllowed` | `false` | 旧深蹲验证集不受影响；硬拉类按动作启用后再验 |
 | `velocityTrigger` / `triggerThreshold` | `0.08 m/s` / `3000 LSB` | 沿用；rollover 的见顶/掉头与确认只借用这两个门限，没有新门限 |
 | `settleQuietTime` / `maximumRepDuration` / 最小样本·距离·峰值 | `1.2 s` / `6 s` / 10 / 0.08 m / 0.12 m/s | 未改 |
@@ -139,8 +152,12 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   当前信号上与真实连续组无法区分（测试里
   8 s、±8000 LSB 的摇晃在开关打开时切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`；默认
   `continuousRepsEnabled=false` 时回到 `tooLong`）。2026-12-15b 真会话也证实了这种误切。
-  0.139–0.230 m 的准备晃动已由 0.25 m 门限抑制，但大摆动仍可能误切。引擎没有"开始组/结束组"边界或质量
+  0.139–0.230 m 的准备晃动与 0.288 m 的起杠片段已由 0.30 m 门限抑制，但大摆动仍可能误切。引擎没有"开始组/结束组"边界或质量
   模型；需要用户分组 / 后续质量模型来约束。已在现有 `testLongMovement...` 中锁定两种行为。
+- **正速度偏置的顶部分割依赖短暂安静平台**：bar roll 后积分速度在顶部仍为正时，需要
+  `rolloverQuietTopTime`（0.20 s）的安静平台才能切；若连续反弹完全没有静置且速度永不
+  转负，仍可能不切。2026-12-28 16:13 场的顶部平台约 0.3 s，已可切出 5/5；这是当前
+  兜底的条件限制，不是精度/覆盖率承诺。
 - **水平模式不做连续切分**：仍是静置分隔的单窗口；`reversalSplit` 保持 `false`，划船机
   往返（出发再回来）不拆分；滚杆 / 传感器自转不在动作内补偿。见 HORIZONTAL-MODE.md。
 - **中途停顿 / 回弹没有专门检测**：向心后的反弹/来回振荡只要速度反复越过 ±`velocityTrigger`

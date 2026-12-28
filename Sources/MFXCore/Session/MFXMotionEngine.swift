@@ -312,10 +312,11 @@ public final class MFXMotionEngine {
     /// settle path). Reps that start from idle quiet keep `minimumDistance`,
     /// so the default-off path is untouched. Real 12-15b setup/unracking
     /// wobble was sliced by rollover into 0.139–0.230 m segments that still
-    /// passed 0.08 m; those are handling fragments, not reps. Genuine
-    /// continuous reps in the real sessions are 0.62–0.96 m, far above this
-    /// floor.
-    public var rolloverMinimumDistance: Double = 0.25
+    /// passed 0.08 m; those are handling fragments, not reps. A 0.288 m
+    /// setup fragment on the 2026-12-28 16:13 deadlift take is the next
+    /// largest offender; genuine continuous reps in the real sessions are
+    /// 0.596–0.956 m, far above this floor.
+    public var rolloverMinimumDistance: Double = 0.30
     /// Smallest peak concentric velocity (m/s) that counts as a rep.
     public var minimumPeakVelocity: Double = 0.12
     /// Resting |g| range that makes a unit calibration plausible, in LSB.
@@ -430,6 +431,17 @@ public final class MFXMotionEngine {
     /// (integrated velocity or linear acceleration past the existing trigger).
     /// Only then can a later negative velocity be the next rep's descent.
     private var ascentSeen = false
+    /// Largest integrated velocity seen since `ascentSeen` was set. A top can
+    /// be recognised from a quiet plateau after the ascent has decelerated
+    /// well below this peak even when drift leaves absolute velocity positive.
+    private var ascentPeakVelocity = 0.0
+    /// Quiet plateau duration at the top that closes a continuous-set rep when
+    /// the velocity never turns negative because of integration drift.
+    public var rolloverQuietTopTime: Double = 0.20
+    /// Fraction of the post-ascent peak velocity below which a quiet plateau
+    /// is accepted as the top. A coasting lift at constant velocity sits near
+    /// 1.0, whereas the top has decelerated to roughly 0.4–0.6 of the peak.
+    public var rolloverQuietTopVelocityFraction: Double = 0.7
     /// True when the current rep was promoted by an upward movement: its window
     /// has no descent before the concentric phase.
     private var repConcentricFirst = false
@@ -736,6 +748,7 @@ public final class MFXMotionEngine {
             candidateQuietSeconds = 0
             repConcentricFirst = true
             ascentSeen = true
+            ascentPeakVelocity = integratedVelocity
             rolloverPending = false
             rolloverPendingSeconds = 0
             rolloverCandidate = false
@@ -868,6 +881,7 @@ public final class MFXMotionEngine {
                     rolloverOpenedSegment = true
                     repConcentricFirst = false
                     ascentSeen = true
+                    ascentPeakVelocity = integratedVelocity
                     rolloverPending = false
                     rolloverPendingSeconds = 0
                 }
@@ -882,7 +896,32 @@ public final class MFXMotionEngine {
             if !ascentSeen, integratedVelocity >= velocityTrigger
                 || (integratedVelocity > 0 && linear >= triggerThreshold) {
                 ascentSeen = true
+                ascentPeakVelocity = integratedVelocity
                 debugEvent?("ascentSeen t=\(time) v=\(integratedVelocity) phase=\(repPhase)")
+            }
+            if ascentSeen {
+                ascentPeakVelocity = max(ascentPeakVelocity, integratedVelocity)
+            }
+            // A deadlift touch-and-go set rolls the bar every rep. The frozen
+            // attitude integration can leave a positive velocity offset at the
+            // top, so `integratedVelocity` never crosses zero and the normal
+            // turnaround below never fires (2026-12-28 16:13: 2 of 5 reps).
+            // A real top is also visible as a short quiet plateau after the
+            // ascent has fallen well below its peak velocity. Cut there,
+            // rebase the continuation to zero, and keep the existing
+            // negative-velocity path as the primary trigger.
+            let quietTopTurning = ascentSeen
+                && repQuietSeconds >= rolloverQuietTopTime
+                && ascentPeakVelocity >= velocityTrigger
+                && integratedVelocity > velocityTrigger
+                && integratedVelocity <= ascentPeakVelocity * rolloverQuietTopVelocityFraction
+            if quietTopTurning {
+                rolloverTopIndex = max(min(motionEndIndex, repBuffer.count - 1), 0)
+                debugEvent?("rollover-quiet-top t=\(time) v=\(integratedVelocity) peak=\(ascentPeakVelocity) top=\(rolloverTopIndex) len=\(repBuffer.count)")
+                rolloverPending = false
+                rolloverPendingSeconds = 0
+                rolloverToNextCandidate()
+                return
             }
             // After a real ascent, a negative velocity is the bar turning at
             // the top and starting the next repetition. Close this rep at the

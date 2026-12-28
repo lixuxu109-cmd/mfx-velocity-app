@@ -31,6 +31,11 @@ Cases
     in place; this is a required case and selects the newest capture with
     more than 3011 packets so it never mixes with the previous 3011-packet
     case above.
+  - 2026-12-28 16:13:05, 0.4.6 continuous deadlift take (1858 packets): 5 real
+    touch-and-go reps at ~13.07/14.77/16.85/18.88/21.13 s. The 0.4.6 App only
+    reported 2 because bar roll left integrated velocity positive at each top;
+    0.4.7's quiet-top rollover recovers all 5 and rejects the 0.288 m setup at
+    ~9.46 s.
 
 Exit status: 0 when every required case passes (SKIPs allowed when local lake
 data is absent), 1 when a required case fails, 2 on setup or usage errors.
@@ -172,6 +177,20 @@ CASES: tuple[Case, ...] = (
             "recovery + engine resume are in place; expected 10 reps = 5 squats "
             "(~19.31/23.38/27.35/31.05/35.73 s) + 5 deadlifts "
             "(~56.7/61.1/65.7/69.9/74.3 s original session time)"
+        ),
+    ),
+    Case(
+        key="12-28-1613-deadlift-continuous",
+        source="lake",
+        lake_timestamp="20261228_161305",
+        gyro=PRODUCTION_GYRO,
+        flags=PRODUCTION_FLAGS + ("--continuous", "1", "--concentric-first", "1"),
+        expected_reps=5,
+        expected_times=(13.07, 14.77, 16.85, 18.88, 21.13),
+        note=(
+            "0.4.6 真机硬拉 5 下只报 2 个：bar roll 在顶部留下正速度偏移，"
+            "旧 rollover 等不到负速度；0.4.7 静置顶部切分恢复 5 个并拒绝 9.46 s "
+            "的 0.288 m 起杠片段"
         ),
     ),
 )
