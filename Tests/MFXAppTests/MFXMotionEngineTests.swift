@@ -687,6 +687,9 @@ final class MFXMotionEngineTests: XCTestCase {
     }
 
     // MARK: - Replay CLI
+    // `Foundation.Process` does not exist on iOS, so the CLI-replay tests only
+    // compile (and run) on the macOS host where `swift test` can build MFXReplay.
+#if os(macOS)
 
     /// `swift build` puts MFXReplay next to the test bundle; a `swift test`-only
     /// run has no executable, so the CLI test skips instead of failing.
@@ -813,4 +816,5 @@ final class MFXMotionEngineTests: XCTestCase {
             "vertical mode must not see a horizontal push: \(vertical.output)"
         )
     }
+#endif
 }
