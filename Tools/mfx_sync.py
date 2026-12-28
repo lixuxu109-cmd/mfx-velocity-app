@@ -57,6 +57,7 @@ REP_COLUMNS = [
     "athlete", "set_index", "motion_mode", "rep", "start", "end",
     "mean_velocity_mps", "peak_velocity_mps", "distance_m", "duration_s",
     "mpv_mps", "propulsive_time_s", "concentric_first",
+    "measurement_profile_id", "measurement_config_id",
 ]
 
 
@@ -96,6 +97,9 @@ def summarize_session(record: dict, sha: str, source_name: str, size: int) -> di
     raw = record.get("raw") or []
     meta = record.get("metadata") or {}
     prov = record.get("provenance") or {}
+    measurement = prov.get("measurementConfig") if isinstance(prov, dict) else None
+    if not isinstance(measurement, dict):
+        measurement = {}
     kinds = {}
     for packet in raw:
         if isinstance(packet, dict):
@@ -112,6 +116,11 @@ def summarize_session(record: dict, sha: str, source_name: str, size: int) -> di
         "rep_count": len(reps),
         "metadata": meta,
         "provenance": prov,
+        # Flat, queryable aliases for the nested provenance snapshot. Missing
+        # means the archive predates measurementConfig (config unknown) — never
+        # backfill these from appVersion/build or the legacy flat fields.
+        "measurement_profile_id": measurement.get("measurementProfileID"),
+        "measurement_config_id": measurement.get("configID"),
         "raw_packets": len(raw),
         "raw_by_kind": kinds,
         "source_file": source_name,
@@ -149,6 +158,8 @@ def rep_rows(summary: dict, record: dict) -> list[dict]:
             "mpv_mps": rep.get("meanPropulsiveVelocity", ""),
             "propulsive_time_s": rep.get("propulsiveTime", ""),
             "concentric_first": rep.get("concentricFirst", False),
+            "measurement_profile_id": summary.get("measurement_profile_id") or "",
+            "measurement_config_id": summary.get("measurement_config_id") or "",
         })
     return rows
 

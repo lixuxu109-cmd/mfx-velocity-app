@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import MFXCore
 
 #if os(macOS)
 /// CLI-level regression tests for `MFXReplay`'s argument parsing.
@@ -25,6 +26,10 @@ final class MFXReplayArgumentTests: XCTestCase {
             let motionMode: String
             let continuousRepsEnabled: Bool
             let concentricFirstAllowed: Bool
+            let configSource: String?
+            let measurementProfileID: String?
+            let measurementConfigID: String?
+            let accelerometerAxisGains: [Double]?
         }
         struct Rep: Decodable {
             let index: Int
@@ -115,6 +120,64 @@ final class MFXReplayArgumentTests: XCTestCase {
         let url = dir.appendingPathComponent("tiny_session.json")
         try Data(Self.tinySessionJSON.utf8).write(to: url)
         return url
+    }
+
+    /// Build a schema-3 archive from the existing real accelerometer fixture
+    /// and attach the complete measurement snapshot. This lets the CLI prove
+    /// that its recorded-config path and the explicit-flags path replay the
+    /// same raw packets to the same reps.
+    private func makeFixtureSessionWithRecordedConfig() throws
+        -> (url: URL, config: MFXMeasurementConfiguration)
+    {
+        let config = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        let provenance = MFXSessionProvenance(
+            appVersion: "0.4.7",
+            appBuild: "10",
+            travelScale: config.travelScale,
+            motionMode: config.motionMode,
+            gyroscopeEnabled: config.gyroscopeEnabled,
+            gyroscopeScale: config.gyroscopeScale,
+            gyroscopeAxisSigns: config.gyroscopeAxisSigns,
+            settleQuietTime: config.settleQuietTime,
+            armingQuietTime: config.armingQuietTime,
+            continuousRepsEnabled: config.continuousRepsEnabled,
+            concentricFirstAllowed: config.concentricFirstAllowed,
+            recordedAt: "2026-12-28T08:00:00Z",
+            measurementConfig: config
+        )
+        let provenanceObject = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(provenance)
+        )
+        var raw: [[String: Any]] = []
+        for frame in MFXReplayFixture.frames {
+            guard let packet = MFXProtocol.decodeAccelerometer(frame.data) else { continue }
+            raw.append([
+                "t": frame.t,
+                "arrival": frame.t,
+                "kind": "a",
+                "counter": Int(packet.counter),
+                "hex": frame.data.map { String(format: "%02x", $0) }.joined()
+            ])
+        }
+        XCTAssertFalse(raw.isEmpty)
+        let payload: [String: Any] = [
+            "schema": MFXSessionArchive.jsonSchemaVersion,
+            "device": "MFX-S-004666",
+            "motionMode": config.motionMode,
+            "startedAt": "2026-12-28T08:00:00Z",
+            "savedAt": "2026-12-28T08:01:00Z",
+            "reps": [],
+            "raw": raw,
+            "provenance": provenanceObject
+        ]
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-replay-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("recorded_config.json")
+        try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            .write(to: url)
+        return (url, config)
     }
 
     private func runReplay(_ binary: URL, _ arguments: [String]) throws -> ReplayResult {
@@ -295,6 +358,90 @@ final class MFXReplayArgumentTests: XCTestCase {
         let noArgs = try runReplay(binary, [])
         XCTAssertEqual(noArgs.status, 2)
         XCTAssertTrue((noArgs.stdout + noArgs.stderr).contains("usage: MFXReplay"))
+    }
+
+    // MARK: - Recorded measurement configuration
+
+    func testRecordedConfigReplaysSameRepsAsExplicitFlags() throws {
+        let fixture = try makeFixtureSessionWithRecordedConfig()
+        let binary = try replayBinary()
+
+        let recorded = try decodeSummary(try runReplay(
+            binary,
+            [fixture.url.path, "--recorded-config", "--json"]
+        ))
+        XCTAssertEqual(recorded.config.configSource, "provenance")
+        XCTAssertEqual(recorded.config.measurementConfigID, fixture.config.configID)
+        XCTAssertEqual(
+            recorded.config.measurementProfileID,
+            fixture.config.measurementProfileID
+        )
+        XCTAssertFalse(recorded.config.gyroEnabled)
+
+        // Explicit flags with exactly the same effective configuration.
+        let explicit = try decodeSummary(try runReplay(
+            binary,
+            [fixture.url.path, "0.0305", "0", "0", "1,1,1", "0", "--json"]
+        ))
+        XCTAssertEqual(explicit.config.configSource, "flags")
+        XCTAssertEqual(explicit.config.measurementConfigID, fixture.config.configID)
+        XCTAssertEqual(explicit.config.measurementProfileID, fixture.config.measurementProfileID)
+
+        XCTAssertEqual(recorded.config.gyroScale, explicit.config.gyroScale, accuracy: 1e-12)
+        XCTAssertEqual(recorded.config.gyroEnabled, explicit.config.gyroEnabled)
+        XCTAssertEqual(recorded.config.gyroAxisSigns, explicit.config.gyroAxisSigns)
+        XCTAssertEqual(recorded.config.travelScale, explicit.config.travelScale, accuracy: 1e-12)
+        XCTAssertEqual(recorded.config.motionMode, explicit.config.motionMode)
+        XCTAssertEqual(
+            recorded.config.continuousRepsEnabled,
+            explicit.config.continuousRepsEnabled
+        )
+        XCTAssertEqual(
+            recorded.config.concentricFirstAllowed,
+            explicit.config.concentricFirstAllowed
+        )
+        XCTAssertEqual(
+            recorded.config.accelerometerAxisGains,
+            explicit.config.accelerometerAxisGains
+        )
+
+        XCTAssertEqual(recorded.reps.count, explicit.reps.count)
+        XCTAssertFalse(recorded.reps.isEmpty, "real fixture used for the replay must yield reps")
+        for (lhs, rhs) in zip(recorded.reps, explicit.reps) {
+            XCTAssertEqual(lhs.index, rhs.index)
+            XCTAssertEqual(lhs.startS ?? 0, rhs.startS ?? 0, accuracy: 1e-12)
+            XCTAssertEqual(lhs.endS ?? 0, rhs.endS ?? 0, accuracy: 1e-12)
+            XCTAssertEqual(lhs.distanceM, rhs.distanceM, accuracy: 1e-12)
+            XCTAssertEqual(lhs.meanVelocityMps, rhs.meanVelocityMps, accuracy: 1e-12)
+            XCTAssertEqual(lhs.peakVelocityMps, rhs.peakVelocityMps, accuracy: 1e-12)
+            XCTAssertEqual(lhs.durationS, rhs.durationS, accuracy: 1e-12)
+        }
+    }
+
+    func testRecordedConfigFailsClosedOnOldArchiveAndConflictingOverrides() throws {
+        let session = try makeTinySession()
+        let binary = try replayBinary()
+
+        let oldArchive = try runReplay(
+            binary,
+            [session.path, "--recorded-config", "--json"]
+        )
+        XCTAssertEqual(oldArchive.status, 2)
+        XCTAssertTrue(
+            oldArchive.stderr.contains("no provenance.measurementConfig"),
+            oldArchive.stderr
+        )
+
+        let conflict = try runReplay(
+            binary,
+            [session.path, "--recorded-config", "--continuous", "1", "--json"]
+        )
+        XCTAssertEqual(conflict.status, 2)
+        XCTAssertTrue(
+            conflict.stderr.contains("--recorded-config cannot be combined with"),
+            conflict.stderr
+        )
+        XCTAssertTrue(conflict.stderr.contains("--continuous"), conflict.stderr)
     }
 
     // MARK: - Invalid option values

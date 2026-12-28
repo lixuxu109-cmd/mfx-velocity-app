@@ -83,7 +83,10 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   ——**列不变**，新指标只进 JSON
 - `mfx_<ts>.json`：`schema:3` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
   + `metadata`（athlete/exercise/loadKg/setIndex/repsTarget/notes）与 `provenance`（app 版本/构建、
-  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）
+  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）；
+  **1A 起** `provenance.measurementConfig` 是完整生效配置快照（含 `configID`、
+  `measurementProfileID`、`accelerometerAxisGains`、标定描述、rollover 与全部引擎参数），
+  缺失=配置未知，不能用版本/旧字段补算
   + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
 - `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
   `motionMode`/`metadata`/`provenance`（没有 reps）
@@ -138,6 +141,13 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 ## 9. 当前状态（2026-12-28 最新）
 
 **v0.4（2026-12-23，10 个盲点修复）**
+
+- **2026-12-28 1A（配置自描述）**：`provenance.measurementConfig` 写入实际三轴增益、
+  陀螺标定描述、rollover/全部门限、模式与 `configID`（SHA-256，配置变化即变；不含
+  app 版本/界面）；`measurementProfileID` 标识算法语义。session 与 capture 都写；
+  旧档缺该对象时读取为 `nil`，不能反推。数据湖 `reps.csv` 增
+  `measurement_profile_id`/`measurement_config_id`；`MFXReplay --recorded-config`
+  按记录配置回放（旧档缺配置时 fail closed）。schema 仍 3，未 bump 版本号。
 
 - **2026-12-28 最新（0.4.7 / build 10）**：
   标准 5 次深蹲（顶部停 2–3 s）在 0.4.5/8 真机达成 5/5（12-28 15:33 场，无视频真值）。

@@ -78,10 +78,17 @@
 `appVersion`、`appBuild`、`appCommit`（可为空）、`deviceModel`、`deviceFirmware`、
 `deviceSerial`、`travelScale`、`motionMode`、`gyroscopeEnabled`、`gyroscopeScale`、
 `gyroscopeAxisSigns`、`settleQuietTime`、`armingQuietTime`、
-`continuousRepsEnabled`、`concentricFirstAllowed`、`recordedAt`（ISO 8601）。
+`continuousRepsEnabled`、`concentricFirstAllowed`、`recordedAt`（ISO 8601），以及
+1A 起的完整 `measurementConfig` 快照（含 `configID`、`measurementProfileID`、
+`accelerometerAxisGains`、标定描述、rollover 与其他全部生效引擎参数；字段见
+[SCHEMA-V3.md](SCHEMA-V3.md) §1.1）。`configID` 改变等价于任一生效测量语义/
+参数/标定改变；只改 app 版本或界面不改变它。
 设备身份来自标准 BLE Device Information 0x180A（Model 2A24 / Serial 2A25 /
 Firmware 2A26 / Manufacturer 2A29）；字段可缺，缺了就是 `null`/省略，不能
 从设备名反推固件。
+
+旧档没有 `measurementConfig` 时，配置是**未知**，不能由 app 版本、旧平铺字段
+或默认值补算 `configID`；这类历史不能进入“同配置”趋势或逐参数回放。
 
 `metadata` 是训练上下文（`athlete`、`exercise`、`loadKg`、`setIndex`、
 `repsTarget`、`notes`），与 provenance（测量系统状态）分开存。旧 schema 1/2

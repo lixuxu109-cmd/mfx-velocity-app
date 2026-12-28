@@ -485,7 +485,11 @@ public final class MFXSessionRecorder: ObservableObject {
             armingQuietTime: engine.armingQuietTime,
             continuousRepsEnabled: engine.continuousRepsEnabled,
             concentricFirstAllowed: engine.concentricFirstAllowed,
-            recordedAt: formatter.string(from: Date())
+            recordedAt: formatter.string(from: Date()),
+            measurementConfig: MFXMeasurementConfiguration(
+                engine: engine,
+                calibration: gyroCalibration
+            )
         )
     }
 

@@ -463,4 +463,71 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(restored.propulsiveTime, mid.propulsiveTime)
         XCTAssertEqual(restored.concentricFirst, mid.concentricFirst)
     }
+
+    // MARK: - 1A: effective measurement configuration in provenance
+
+    private func measurementConfig(
+        inProvenanceOf payload: [String: Any]
+    ) throws -> MFXMeasurementConfiguration {
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        let object = try XCTUnwrap(prov["measurementConfig"] as? [String: Any])
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(MFXMeasurementConfiguration.self, from: data)
+    }
+
+    func testSessionProvenanceRecordsEffectiveGainsAndRolloverConfig() throws {
+        recorder.engine.accelerometerAxisGains = [1.1143, 1, 1]
+        recorder.engine.rolloverMinimumDistance = 0.30
+        recorder.engine.rolloverQuietTopTime = 0.20
+        recorder.engine.rolloverQuietTopVelocityFraction = 0.70
+        recorder.engine.continuousRepsEnabled = true
+        recorder.engine.concentricFirstAllowed = true
+
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(
+            recorder.reps.count, 1,
+            "demo should still produce a rep: \(recorder.lastDiscardMessage ?? "none")"
+        )
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+        let payload = try jsonSidecar(for: csvURL)
+        let config = try measurementConfig(inProvenanceOf: payload)
+
+        XCTAssertEqual(config.accelerometerAxisGains, [1.1143, 1, 1])
+        XCTAssertEqual(config.rolloverMinimumDistance, 0.30)
+        XCTAssertEqual(config.rolloverQuietTopTime, 0.20)
+        XCTAssertEqual(config.rolloverQuietTopVelocityFraction, 0.70)
+        XCTAssertTrue(config.continuousRepsEnabled)
+        XCTAssertTrue(config.concentricFirstAllowed)
+        XCTAssertEqual(config.measurementProfileID, "mfx.motion-engine.v1.vertical")
+        XCTAssertTrue(config.isConfigIDConsistent)
+        XCTAssertEqual(config.configID.count, 64)
+
+        // The snapshot sits beside the legacy flat fields (kept for old
+        // readers); its ID is stored inside the snapshot.
+        let prov = try XCTUnwrap(payload["provenance"] as? [String: Any])
+        let stored = try XCTUnwrap(prov["measurementConfig"] as? [String: Any])
+        XCTAssertEqual(stored["configID"] as? String, config.configID)
+        XCTAssertEqual(stored["measurementProfileID"] as? String, config.measurementProfileID)
+    }
+
+    func testCaptureOnlyProvenanceCarriesMeasurementConfig() throws {
+        recorder.engine.accelerometerAxisGains = [1.1143, 1, 1]
+        recorder.engine.rolloverMinimumDistance = 0.31
+        recorder.engine.rolloverQuietTopTime = 0.21
+        recorder.engine.rolloverQuietTopVelocityFraction = 0.68
+
+        feedQuiet(packets: 60)
+        recorder.setMetadata(MFXSessionMetadata(notes: "capture config check"))
+        let url = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertTrue(url.lastPathComponent.hasSuffix("_capture.json"))
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        let config = try measurementConfig(inProvenanceOf: payload)
+        XCTAssertEqual(config.accelerometerAxisGains, [1.1143, 1, 1])
+        XCTAssertEqual(config.rolloverMinimumDistance, 0.31)
+        XCTAssertEqual(config.rolloverQuietTopTime, 0.21)
+        XCTAssertEqual(config.rolloverQuietTopVelocityFraction, 0.68)
+        XCTAssertTrue(config.isConfigIDConsistent)
+    }
 }

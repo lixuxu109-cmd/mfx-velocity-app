@@ -88,6 +88,38 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(first["concentric_first"], True)
         self.assertEqual(rows[1]["concentric_first"], False)
 
+    def test_measurement_config_ids_are_flat_and_visible(self):
+        record = _session(metadata={"exercise": "squat", "loadKg": 100})
+        record["provenance"]["measurementConfig"] = {
+            "schema": 1,
+            "measurementProfileID": "mfx.motion-engine.v1.vertical",
+            "configID": "c" * 64,
+            "accelerometerAxisGains": [1.1143, 1.0, 1.0],
+            "rolloverMinimumDistance": 0.30,
+        }
+        summary = sync.summarize_session(record, "c" * 64, "mfx_x.json", 100)
+        self.assertEqual(
+            summary["measurement_profile_id"], "mfx.motion-engine.v1.vertical"
+        )
+        self.assertEqual(summary["measurement_config_id"], "c" * 64)
+        self.assertEqual(
+            summary["provenance"]["measurementConfig"]["accelerometerAxisGains"],
+            [1.1143, 1.0, 1.0],
+        )
+        rows = sync.rep_rows(summary, record)
+        self.assertTrue(all(r["measurement_profile_id"] ==
+                            "mfx.motion-engine.v1.vertical" for r in rows))
+        self.assertTrue(all(r["measurement_config_id"] == "c" * 64 for r in rows))
+
+    def test_legacy_session_does_not_invent_measurement_ids(self):
+        record = _session()
+        summary = sync.summarize_session(record, "d" * 64, "mfx_old.json", 10)
+        self.assertIsNone(summary["measurement_profile_id"])
+        self.assertIsNone(summary["measurement_config_id"])
+        rows = sync.rep_rows(summary, record)
+        self.assertTrue(all(r["measurement_profile_id"] == "" for r in rows))
+        self.assertTrue(all(r["measurement_config_id"] == "" for r in rows))
+
 
 class IndexTests(unittest.TestCase):
     def test_import_is_idempotent_and_content_addressed(self):
@@ -154,6 +186,40 @@ class IndexTests(unittest.TestCase):
             self.assertEqual(summary["sessions"], 0)
             self.assertEqual(summary["reps"], 0)
             self.assertEqual((lake / "index" / "reps.csv").read_text().strip().split(",")[0], "session_id")
+
+    def test_index_csv_exposes_measurement_config_and_keeps_legacy_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lake = Path(tmp) / "lake"
+            src = Path(tmp) / "pull"
+            src.mkdir(parents=True)
+            new = _session(metadata={"exercise": "squat", "loadKg": 80})
+            new["provenance"]["measurementConfig"] = {
+                "measurementProfileID": "mfx.motion-engine.v1.vertical",
+                "configID": "e" * 64,
+            }
+            old = _session(started="2026-12-23T10:00:00Z")
+            (src / "mfx_new.json").write_text(json.dumps(new), encoding="utf-8")
+            (src / "mfx_old.json").write_text(json.dumps(old), encoding="utf-8")
+            sync.import_directory(src, lake)
+            sync.build_index(lake)
+            with (lake / "index" / "reps.csv").open() as fh:
+                reader = csv.DictReader(fh)
+                self.assertIn("measurement_profile_id", reader.fieldnames)
+                self.assertIn("measurement_config_id", reader.fieldnames)
+                rows = list(reader)
+            new_rows = [r for r in rows if r["exercise"] == "squat"]
+            old_rows = [r for r in rows if r["exercise"] == ""]
+            self.assertTrue(new_rows)
+            self.assertTrue(all(
+                r["measurement_profile_id"] == "mfx.motion-engine.v1.vertical"
+                and r["measurement_config_id"] == "e" * 64
+                for r in new_rows
+            ))
+            self.assertTrue(old_rows)
+            self.assertTrue(all(
+                r["measurement_profile_id"] == "" and r["measurement_config_id"] == ""
+                for r in old_rows
+            ))
 
     def test_schema2_without_metadata_still_indexed(self):
         with tempfile.TemporaryDirectory() as tmp:
