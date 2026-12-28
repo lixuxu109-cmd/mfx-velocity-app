@@ -190,6 +190,38 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(rows.count, recorder.reps.count + 1)
     }
 
+    func testFlushArchiveWritesCaptureWithoutWaitingForThrottle() throws {
+        feedQuiet(packets: 10)
+        XCTAssertEqual(recorder.rawPacketCount, 10)
+        XCTAssertNil(recorder.lastArchiveURL, "the 5 s throttle has not fired yet")
+
+        recorder.flushArchive()
+
+        let url = try XCTUnwrap(recorder.lastArchiveURL)
+        XCTAssertTrue(url.lastPathComponent.hasSuffix("_capture.json"))
+        let data = try Data(contentsOf: url)
+        let capture = try JSONDecoder().decode(MFXSessionArchive.CaptureFile.self, from: data)
+        XCTAssertEqual(capture.packetCount, 10)
+        XCTAssertEqual(capture.raw.count, 10)
+    }
+
+    func testResetSavesTheTailOfACaptureOnlySession() throws {
+        feedQuiet(packets: 40)
+        XCTAssertEqual(recorder.rawPacketCount, 40)
+
+        recorder.reset()
+
+        let files = try FileManager.default.contentsOfDirectory(
+            at: MFXSessionArchive.directory(in: archiveBase),
+            includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.hasSuffix("_capture.json") }
+        let url = try XCTUnwrap(files.first)
+        let data = try Data(contentsOf: url)
+        let capture = try JSONDecoder().decode(MFXSessionArchive.CaptureFile.self, from: data)
+        XCTAssertEqual(capture.packetCount, 40, "reset flushes the last packets before clearing")
+        XCTAssertEqual(recorder.rawPacketCount, 0)
+    }
+
     // MARK: - CSV
 
     func testCSVExportWritesHeaderAndRows() throws {

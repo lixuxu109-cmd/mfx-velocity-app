@@ -36,6 +36,9 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var isSimulating = false
     /// Accelerometer packets ingested (from the device or the demo playback).
     @Published public private(set) var frameCount: Int = 0
+    /// Raw packets (accelerometer + gyroscope) buffered for the current session.
+    /// Shown on the record page while a capture has not produced a rep yet.
+    @Published public private(set) var rawPacketCount: Int = 0
     /// Recent velocity samples for the live sparkline.
     @Published public private(set) var recentVelocities: [Double] = []
     /// True once the gravity reference has been learned.
@@ -61,6 +64,9 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var lastArchiveURL: URL?
     /// Set when the auto-archive could not be written.
     @Published public private(set) var archiveError: String?
+    /// Bumped after every archive write / reset so the record page can reload
+    /// the on-disk session list even when `lastArchiveURL` ends up unchanged.
+    @Published public private(set) var archiveRevision: Int = 0
     /// Wall-clock start of the current session (first packet or reset).
     public var sessionStartDate: Date { sessionStartedAt }
 
@@ -84,6 +90,12 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Raw packets of the current session, stored in the JSON sidecar.
     private var rawPackets: [MFXSessionArchive.RawPacket] = []
     private static let rawPacketLimit = 60_000
+    /// 上次写 capture sidecar 的时刻（节流用；没有 rep 的会话也要落盘）。
+    private var lastCaptureArchive: TimeInterval = 0
+    /// capture sidecar 的重写间隔（秒）。
+    private static let captureArchiveInterval: TimeInterval = 5
+    /// Flushes the outgoing session's tail when the link goes down.
+    private var connectionStateCancellable: AnyCancellable?
 
     /// Time source for incoming frames. Defaults to the wall clock; replay
     /// tools and tests substitute a deterministic clock so a capture can be
@@ -108,11 +120,26 @@ public final class MFXSessionRecorder: ObservableObject {
         bleClient.onFrame = { [weak self] uuid, data in
             self?.ingest(uuid: uuid, data: data)
         }
+        connectionStateCancellable = bleClient.$state
+            .dropFirst() // the initial .idle emission is not a session end
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                switch state {
+                case .idle, .disconnected, .failed:
+                    // A short take may end before the 5 s throttle fires; save
+                    // its last packets before the user opens the record page.
+                    self?.flushArchive()
+                default:
+                    break
+                }
+            }
         observeAppLifecycle()
     }
 
     deinit {
         playback?.stop()
+        connectionStateCancellable?.cancel()
         for observer in backgroundObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -131,7 +158,9 @@ public final class MFXSessionRecorder: ObservableObject {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.archiveSession()
+                // Force the write: the 5 s capture throttle could otherwise
+                // drop the last few seconds of a take that produced no rep.
+                self?.flushArchive()
             }
             backgroundObservers.append(observer)
         }
@@ -265,6 +294,11 @@ public final class MFXSessionRecorder: ObservableObject {
             counter: counter,
             hex: hex
         ))
+        rawPacketCount = rawPackets.count
+        // 每 32 个包摸一次；archiveSession() 内部按 5 s 节流。
+        if rawPackets.count % 32 == 0 {
+            archiveSession()
+        }
     }
 
     private func handleRep(_ record: MFXRepRecord) {
@@ -291,18 +325,45 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Write the current session to `<Documents>/sessions/` (no-op before the
     /// first rep). Runs after every rep and when the app goes to background.
     public func archiveSession() {
-        guard !reps.isEmpty else { return }
+        writeArchive(force: false)
+    }
+
+    /// Same as `archiveSession()`, but bypasses the 5 s capture throttle.
+    /// Used when the user asks to export while a capture is still running.
+    public func flushArchive() {
+        writeArchive(force: true)
+    }
+
+    private func writeArchive(force: Bool) {
         do {
             let device = bleClient.lastConnectedDeviceName
                 ?? (isSimulating ? "simulated" : nil)
-            lastArchiveURL = try MFXSessionArchive.save(
-                reps,
-                startedAt: sessionStartedAt,
-                in: archiveBaseDirectory,
-                deviceName: device,
-                raw: rawPackets
-            )
+            if reps.isEmpty {
+                // 没有识别出 rep 也要落盘（原始包 sidecar），否则整条素材丢失、
+                // 视频无法与传感器对齐。节流到 5 s 一次，避免频繁重写大文件。
+                guard !rawPackets.isEmpty else { return }
+                let now = clock()
+                if !force {
+                    guard now - lastCaptureArchive >= Self.captureArchiveInterval else { return }
+                }
+                lastCaptureArchive = now
+                lastArchiveURL = try MFXSessionArchive.saveCapture(
+                    startedAt: sessionStartedAt,
+                    in: archiveBaseDirectory,
+                    deviceName: device,
+                    raw: rawPackets
+                )
+            } else {
+                lastArchiveURL = try MFXSessionArchive.save(
+                    reps,
+                    startedAt: sessionStartedAt,
+                    in: archiveBaseDirectory,
+                    deviceName: device,
+                    raw: rawPackets
+                )
+            }
             archiveError = nil
+            archiveRevision &+= 1
         } catch {
             archiveError = error.localizedDescription
         }
@@ -483,6 +544,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Stop the synthetic stream; live values keep their last sample.
     public func stopSimulation() {
         guard isSimulating else { return }
+        flushArchive()
         isSimulating = false
         playback?.stop()
         playback = nil
@@ -494,11 +556,14 @@ public final class MFXSessionRecorder: ObservableObject {
 
     /// Clear the session (reps, live values, counters).
     public func reset() {
+        // Save the tail of the outgoing session before its packets are cleared.
+        flushArchive()
         stopSimulation()
         gyroCalibrator.cancel()
         engine.reset()
         reps.removeAll()
         frameCount = 0
+        rawPacketCount = 0
         peakVelocity = 0
         liveVelocity = 0
         liveDisplacement = 0
@@ -510,8 +575,10 @@ public final class MFXSessionRecorder: ObservableObject {
         gyroscopeClock.reset()
         gyroscopeTimeOffset = nil
         rawPackets.removeAll()
+        lastCaptureArchive = 0
         lastArchiveURL = nil
         archiveError = nil
+        archiveRevision &+= 1
         isCalibrated = false
         isArmed = false
         isCapturingRep = false

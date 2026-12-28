@@ -130,4 +130,185 @@ final class MFXSessionArchiveTests: XCTestCase {
         XCTAssertEqual(lines.count, 3)
         XCTAssertEqual(lines[0].split(separator: ",").count, 6)
     }
+
+    // MARK: - History (record page)
+
+    private func packet(_ index: Int) -> MFXSessionArchive.RawPacket {
+        MFXSessionArchive.RawPacket(
+            t: Double(index) * 0.01,
+            arrival: Double(index) * 0.01,
+            kind: "a",
+            counter: index,
+            hex: String(repeating: "00", count: 20)
+        )
+    }
+
+    func testArchivedSessionsListsRepsAndCaptureNewestFirst() throws {
+        _ = try MFXSessionArchive.save([rep(1)], startedAt: start, in: base, deviceName: "MFX-A")
+        _ = try MFXSessionArchive.save(
+            [rep(1), rep(2)],
+            startedAt: start.addingTimeInterval(3600),
+            in: base
+        )
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start.addingTimeInterval(7200),
+            in: base,
+            deviceName: "MFX-A",
+            raw: (0..<4).map(packet)
+        )
+
+        let sessions = MFXSessionArchive.archivedSessions(in: base)
+        XCTAssertEqual(sessions.count, 3)
+        XCTAssertEqual(sessions[0].repCount, 0)
+        XCTAssertTrue(sessions[0].isCaptureOnly)
+        XCTAssertEqual(sessions[1].repCount, 2)
+        XCTAssertEqual(sessions[2].repCount, 1)
+
+        // Newest first.
+        XCTAssertEqual(sessions[0].startedAt, start.addingTimeInterval(7200))
+        XCTAssertEqual(sessions[2].startedAt, start)
+
+        // A session's files are grouped into one row.
+        let newestRepSession = sessions[1]
+        XCTAssertNotNil(newestRepSession.csvURL)
+        XCTAssertNotNil(newestRepSession.jsonURL)
+        XCTAssertTrue(newestRepSession.hasReps)
+        XCTAssertEqual(newestRepSession.peakVelocity, 1.3, accuracy: 0.0001)
+        XCTAssertEqual(newestRepSession.totalDistance, 0.88, accuracy: 0.0001)
+    }
+
+    func testFirstRepRemovesCaptureSidecarOfTheSameSession() throws {
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start,
+            in: base,
+            raw: (0..<4).map(packet)
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: MFXSessionArchive.directory(in: base)
+                    .appendingPathComponent(MFXSessionArchive.captureFileName(for: start))
+                    .path
+            )
+        )
+
+        _ = try MFXSessionArchive.save([rep(1)], startedAt: start, in: base)
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: MFXSessionArchive.directory(in: base)
+                    .appendingPathComponent(MFXSessionArchive.captureFileName(for: start))
+                    .path
+            ),
+            "the JSON sidecar carries the raw packets now"
+        )
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(session.repCount, 1)
+        XCTAssertNil(session.captureURL)
+    }
+
+    func testArchivedSessionRestoresRepsFromJSONSidecar() throws {
+        _ = try MFXSessionArchive.save([rep(1), rep(2)], startedAt: start, in: base)
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        let reps = MFXSessionArchive.reps(for: session)
+        XCTAssertEqual(reps.count, 2)
+        XCTAssertEqual(reps[0].index, 1)
+        XCTAssertEqual(reps[0].peakVelocity, 1.3, accuracy: 0.0001)
+        XCTAssertEqual(reps[0].waveform.count, 5)
+        XCTAssertEqual(
+            reps[0].startTime.timeIntervalSince1970,
+            start.addingTimeInterval(4).timeIntervalSince1970,
+            accuracy: 1
+        )
+    }
+
+    func testArchivedSessionExposesDeviceFromSidecar() throws {
+        _ = try MFXSessionArchive.save(
+            [rep(1)],
+            startedAt: start,
+            in: base,
+            deviceName: "MFX-S-004666"
+        )
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(MFXSessionArchive.deviceName(for: session), "MFX-S-004666")
+    }
+
+    func testArchivedSessionRestoresRepsFromLegacyCSVOnly() throws {
+        let csvURL = try XCTUnwrap(
+            MFXSessionArchive.save([rep(1), rep(2)], startedAt: start, in: base)
+        )
+        // Emulates a session saved by an older build (no JSON sidecar).
+        try FileManager.default.removeItem(
+            at: csvURL.deletingLastPathComponent()
+                .appendingPathComponent(MFXSessionArchive.jsonFileName(for: start))
+        )
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertNotNil(session.csvURL)
+        XCTAssertNil(session.jsonURL)
+        let reps = MFXSessionArchive.reps(for: session)
+        XCTAssertEqual(reps.count, 2)
+        XCTAssertEqual(reps[1].index, 2)
+    }
+
+    func testMergedCSVHasRepsAndCaptureMarker() throws {
+        _ = try MFXSessionArchive.save([rep(1), rep(2)], startedAt: start, in: base)
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start.addingTimeInterval(3600),
+            in: base,
+            raw: (0..<4).map(packet)
+        )
+        let sessions = MFXSessionArchive.archivedSessions(in: base)
+        let csv = MFXSessionArchive.mergedCSV(for: sessions)
+        let lines = csv.split(separator: "\n")
+        XCTAssertEqual(lines.first.map(String.init), MFXSessionArchive.historyCSVHeader)
+        XCTAssertEqual(lines.count, 4, "header + 2 reps + 1 capture marker")
+        XCTAssertEqual(lines[1].split(separator: ",").count, 8)
+        XCTAssertTrue(lines[1].contains(",rep,"))
+        XCTAssertTrue(lines[3].contains(",capture,"))
+    }
+
+    func testExportMergedCSVWritesIntoExportsFolder() throws {
+        _ = try MFXSessionArchive.save([rep(1)], startedAt: start, in: base)
+        let url = try MFXSessionArchive.exportMergedCSV(
+            sessions: MFXSessionArchive.archivedSessions(in: base),
+            in: base
+        )
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "exports")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix(MFXSessionArchive.historyCSVHeader))
+    }
+
+    func testExportArchiveZipContainsAllSessionFiles() throws {
+        _ = try MFXSessionArchive.save([rep(1)], startedAt: start, in: base)
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start.addingTimeInterval(3600),
+            in: base,
+            raw: (0..<3).map(packet)
+        )
+        let url = try MFXSessionArchive.exportArchiveZip(in: base)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(Array(data.prefix(2)), [0x50, 0x4B], "ZIP magic bytes")
+        XCTAssertGreaterThan(data.count, 100)
+    }
+
+    func testRetentionTreatsCaptureAndRepsAsOneSession() throws {
+        _ = try MFXSessionArchive.saveCapture(
+            startedAt: start,
+            in: base,
+            raw: (0..<3).map(packet)
+        )
+        _ = try MFXSessionArchive.save(
+            [rep(1)],
+            startedAt: start.addingTimeInterval(3600),
+            in: base,
+            retention: 1
+        )
+        let leftovers = try FileManager.default.contentsOfDirectory(
+            at: MFXSessionArchive.directory(in: base),
+            includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertEqual(leftovers.count, 2, "only the newest session's csv + json")
+        XCTAssertFalse(leftovers.contains(MFXSessionArchive.captureFileName(for: start)))
+    }
 }
