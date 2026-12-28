@@ -14,6 +14,8 @@ struct TrainingView: View {
     @State private var showDevicePicker = false
     @State private var showGATTInspector = false
     @State private var showSessionInfo = false
+    @AppStorage("mfx.vlThresholdPercent") private var vlThresholdPercent = 20.0
+    @AppStorage("mfx.coachVoiceMuted") private var isCoachVoiceMuted = false
 
     /// Action direction, persisted as "vertical" / "horizontal". Defaults to
     /// vertical (squat / press), the only direction the first engine shipped.
@@ -75,41 +77,47 @@ struct TrainingView: View {
 
     var body: some View {
         GeometryReader { _ in
-            VStack(spacing: 0) {
-                header
-                    .padding(.horizontal, 22)
-                    .padding(.top, 8)
-
-                connectionRow
-                    .padding(.horizontal, 22)
-                    .padding(.top, 14)
-
-                if hasGATTData {
-                    gattRow
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    header
                         .padding(.horizontal, 22)
                         .padding(.top, 8)
+
+                    connectionRow
+                        .padding(.horizontal, 22)
+                        .padding(.top, 14)
+
+                    setPanel
+                        .padding(.horizontal, 22)
+                        .padding(.top, 10)
+
+                    if hasGATTData {
+                        gattRow
+                            .padding(.horizontal, 22)
+                            .padding(.top, 8)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    liveReadout
+                        .padding(.horizontal, 22)
+
+                    VelocitySparkline(samples: session.recentVelocities, style: sparklineStyle)
+                        .frame(height: 30)
+                        .padding(.horizontal, 26)
+                        .padding(.top, 10)
+
+                    Spacer(minLength: 8)
+
+                    simulationRow
+                        .padding(.horizontal, 22)
+
+                    recentReps
+                        .padding(.horizontal, 22)
+                        .padding(.top, 12)
+
+                    Color.clear.frame(height: 84) // clears the floating tab bar
                 }
-
-                Spacer(minLength: 10)
-
-                liveReadout
-                    .padding(.horizontal, 22)
-
-                VelocitySparkline(samples: session.recentVelocities, style: sparklineStyle)
-                    .frame(height: 30)
-                    .padding(.horizontal, 26)
-                    .padding(.top, 10)
-
-                Spacer(minLength: 8)
-
-                simulationRow
-                    .padding(.horizontal, 22)
-
-                recentReps
-                    .padding(.horizontal, 22)
-                    .padding(.top, 12)
-
-                Color.clear.frame(height: 84) // clears the floating tab bar
             }
         }
         .background(Instrument.bg.ignoresSafeArea())
@@ -137,7 +145,13 @@ struct TrainingView: View {
             applyRequestedMode(MFXMotionMode(rawValue: newValue) ?? .vertical)
         }
         .onChange(of: session.isCapturingRep) { _, capturing in
-            guard !capturing, let pending = pendingMotionMode else { return }
+            guard !capturing,
+                  session.activeTrainingSet == nil,
+                  let pending = pendingMotionMode else { return }
+            activate(pending)
+        }
+        .onChange(of: session.activeTrainingSet?.id) { _, activeID in
+            guard activeID == nil, let pending = pendingMotionMode else { return }
             activate(pending)
         }
         // The recorder owns reset / session switching; mirror whichever
@@ -194,7 +208,7 @@ struct TrainingView: View {
                 }
                 .disabled(session.reps.isEmpty && session.frameCount == 0)
                 .opacity(session.reps.isEmpty && session.frameCount == 0 ? 0.4 : 1)
-                .accessibilityLabel("清空本次训练")
+                .accessibilityLabel("结束本次训练并开始新一场")
             }
 
             motionModeBar
@@ -232,9 +246,9 @@ struct TrainingView: View {
 
             Group {
                 if let pending = pendingMotionMode {
-                    Text("\(title(for: pending)) · 下组生效")
+                    Text("\(title(for: pending)) · 本组结束后生效")
                 } else if isRecording {
-                    Text("录制中 · 下组生效")
+                    Text("录制中")
                 } else if isHorizontal {
                     Text("Beta · 未验证")
                 }
@@ -268,7 +282,11 @@ struct TrainingView: View {
         .accessibilityLabel(mode == .horizontal
                             ? "水平动作方向（Beta，尚未 validation）"
                             : "竖直动作方向")
-        .accessibilityHint(isRecording ? "录制中，切换将在下一组生效" : "切换动作方向")
+        .accessibilityHint(
+            (isRecording || session.activeTrainingSet != nil)
+                ? "本组进行中，切换将在本组结束后生效"
+                : "切换动作方向"
+        )
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -377,6 +395,188 @@ struct TrainingView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Training set panel (1B)
+
+    private var activeTrainingSet: MFXTrainingSet? {
+        session.activeTrainingSet
+    }
+
+    private var visibleTrainingSet: MFXTrainingSet? {
+        session.activeTrainingSet
+            ?? session.lastEndedTrainingSet
+            ?? session.trainingWorkout?.sets.last
+    }
+
+    /// Compact, glanceable set context: explicit start/end, target, rest timer,
+    /// MCV-relative VL, gate status and a voice mute control. Reaching a target
+    /// or the VL threshold never changes any of these states automatically.
+    private var setPanel: some View {
+        let set = visibleTrainingSet
+        let active = activeTrainingSet
+        let quality = qualitySummary(for: set, isActive: active != nil)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(setTitle(for: set, isActive: active != nil))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Instrument.ink)
+                        .lineLimit(1)
+
+                    HStack(spacing: 7) {
+                        Text(targetText(for: set))
+                            .font(.system(size: 10))
+                            .foregroundStyle(
+                                set?.targetReached == true ? Instrument.accent : Instrument.dim
+                            )
+                            .lineLimit(1)
+                        if active == nil,
+                           let set,
+                           set.isEnded,
+                           let endedAt = set.endedAtDate {
+                            RestTimerText(startedAt: endedAt)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button(active == nil ? "开始本组" : "结束本组") {
+                    if active == nil {
+                        _ = session.beginTrainingSet(
+                            vlThresholdPercent: MFXVLPolicy(
+                                thresholdPercent: vlThresholdPercent
+                            ).thresholdPercent
+                        )
+                    } else {
+                        _ = session.endTrainingSet()
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(active == nil ? Instrument.bg : Instrument.accent)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(
+                    active == nil ? Instrument.accent : Instrument.accent.opacity(0.12),
+                    in: Capsule()
+                )
+                .buttonStyle(.plain)
+                .disabled(isRecording)
+                .opacity(isRecording ? 0.55 : 1)
+                .accessibilityHint(isRecording ? "本次动作识别完成后可用" : "显式开始或结束当前组")
+
+                Button {
+                    isCoachVoiceMuted.toggle()
+                } label: {
+                    Image(systemName: isCoachVoiceMuted
+                          ? "speaker.slash.fill"
+                          : "speaker.wave.2.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isCoachVoiceMuted ? Instrument.dim2 : Instrument.accent)
+                        .frame(width: 30, height: 30)
+                        .background(Instrument.surface2, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isCoachVoiceMuted ? "开启语音提示" : "静音")
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(vlText(for: set))
+                    .font(Typeface.instrumentMono(12, weight: .semibold))
+                    .foregroundStyle(vlColor(for: set))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Text("阈值 \(thresholdText(for: set))")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Instrument.dim2)
+                    .lineLimit(1)
+            }
+
+            Text(quality.text)
+                .font(.system(size: 9.5))
+                .foregroundStyle(quality.color)
+                .lineLimit(2)
+        }
+        .padding(12)
+        .background(Instrument.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Instrument.line, lineWidth: 1)
+        )
+    }
+
+    private func setTitle(for set: MFXTrainingSet?, isActive: Bool) -> String {
+        guard let set else { return "尚未开始组" }
+        if isActive { return "第 \(set.setIndex) 组 · 进行中" }
+        return set.isEnded ? "第 \(set.setIndex) 组 · 已结束" : "第 \(set.setIndex) 组"
+    }
+
+    private func targetText(for set: MFXTrainingSet?) -> String {
+        guard let set, let target = set.targetReps else {
+            return set == nil ? "目标次数未设" : "本组未设目标次数"
+        }
+        if set.targetReached {
+            return "目标 \(target) 次 · \(set.completedReps)/\(target) 已达成"
+        }
+        return "目标 \(target) 次 · \(set.completedReps)/\(target)"
+    }
+
+    private func thresholdText(for set: MFXTrainingSet?) -> String {
+        let value = set?.policy.thresholdPercent
+            ?? MFXVLPolicy(thresholdPercent: vlThresholdPercent).thresholdPercent
+        return percentText(value)
+    }
+
+    private func percentText(_ value: Double) -> String {
+        value.rounded() == value
+            ? String(format: "%.0f%%", value)
+            : String(format: "%.1f%%", value)
+    }
+
+    private func vlText(for set: MFXTrainingSet?) -> String {
+        guard let set, let rep = set.reps.last else { return "VL —" }
+        guard let loss = rep.velocityLossPercent else { return "VL —" }
+        if loss < 0 {
+            return "较此前最好 +\(percentText(abs(loss)))"
+        }
+        let measured = "VL \(percentText(loss))"
+        return rep.voiceEligible ? measured : "\(measured) · 仅显示"
+    }
+
+    private func vlColor(for set: MFXTrainingSet?) -> Color {
+        guard let rep = set?.reps.last, rep.voiceEligible else { return Instrument.dim2 }
+        return Instrument.ink
+    }
+
+    private func qualitySummary(
+        for set: MFXTrainingSet?,
+        isActive: Bool
+    ) -> (text: String, color: Color) {
+        guard let set else { return ("质量门：等待开始本组", Instrument.dim2) }
+        var reasons = set.reps.last?.qualityReasons ?? []
+        if reasons.contains(.setAdviceSuspended) {
+            for reason in set.gateReasons where !reasons.contains(reason) {
+                reasons.append(reason)
+            }
+        } else if set.reps.last == nil {
+            reasons = set.gateReasons
+        }
+        if !reasons.isEmpty {
+            let details = reasons.map(\.explanation).joined(separator: "；")
+            return ("VL 不播报：\(details)", .orange)
+        }
+        if set.reps.last != nil {
+            if MFXVLVoiceRelease.isVLAdviceVoiceEnabled {
+                return ("质量门通过", Instrument.dim)
+            }
+            return ("质量门通过 · VL 语音待薄验证后开放", Instrument.dim)
+        }
+        return (
+            isActive ? "质量门通过，等待首次完成" : "质量门：等待开始本组",
+            Instrument.dim
+        )
+    }
+
     // MARK: - Live readout
 
     private var liveReadout: some View {
@@ -444,7 +644,7 @@ struct TrainingView: View {
     /// integration value and is not presented as a result.
     private var latestRepLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("本组 · 最近完成")
+            Text("最近完成")
                 .font(.system(size: 10))
                 .tracking(0.8)
                 .foregroundStyle(Instrument.dim2)
@@ -462,7 +662,7 @@ struct TrainingView: View {
                     ConcentricFirstTag(style: .instrument)
                 }
             } else {
-                Text("尚无完成组")
+                Text("尚无完成次")
                     .font(.system(size: 11))
                     .foregroundStyle(Instrument.dim2)
             }
@@ -491,9 +691,9 @@ struct TrainingView: View {
         HStack(spacing: 0) {
             statCell("最高峰值", String(format: "%.2f", displayedPeak), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
-            statCell("已完成组均速", String(format: "%.2f", displayedMean), unit: "m/s")
+            statCell("已完成均速", String(format: "%.2f", displayedMean), unit: "m/s")
             Rectangle().fill(Instrument.line).frame(width: 1, height: 34)
-            statCell("已完成组", String(format: "%02d", session.reps.count), unit: "")
+            statCell("已完成次", String(format: "%02d", session.reps.count), unit: "")
         }
         .padding(.vertical, 12)
         .background(Instrument.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -617,7 +817,7 @@ struct TrainingView: View {
                     .tracking(1)
                     .foregroundStyle(Instrument.dim2)
                 Spacer()
-                Text("共 \(session.reps.count) 组")
+                Text("本次训练 · 共 \(session.reps.count) 次")
                     .font(.system(size: 10))
                     .foregroundStyle(Instrument.dim2)
             }
@@ -645,7 +845,7 @@ struct TrainingView: View {
     private var emptyHint: String {
         if session.isSimulating {
             if let discard = session.lastDiscardMessage { return "上一段动作被丢弃：\(discard)" }
-            return "正在采集，第一组完成后会显示在这里…"
+            return "正在采集，第一次完成后会显示在这里…"
         }
         if bleClient.state.isLive, !bleClient.dataStreamIsLive {
             return "已连上传感器，但 9949EA03 还没推帧——点开 GATT 诊断里的「重新激活数据流」，或断开重连。"
@@ -655,7 +855,7 @@ struct TrainingView: View {
                 ? "收到数据流。触发一次动作需要先静置 0.6 秒，再开始推。"
                 : "收到数据流。触发一次动作需要先静置 0.6 秒，再开始下蹲。"
         }
-        return "等待第一组动作数据…"
+        return "等待第一次动作数据…"
     }
 
     private func repRow(_ rep: RepSummary) -> some View {
@@ -716,7 +916,7 @@ struct TrainingView: View {
     /// can reappear after a tab switch while packets keep flowing, and a view
     /// appearance must never wipe the in-progress capture.
     private func syncMotionMode() {
-        guard !isRecording else { return }
+        guard !isRecording, session.activeTrainingSet == nil else { return }
         pendingMotionMode = nil
         session.engine.motionMode = motionMode
     }
@@ -726,7 +926,7 @@ struct TrainingView: View {
             pendingMotionMode = nil
             return
         }
-        guard !isRecording else {
+        guard !isRecording, session.activeTrainingSet == nil else {
             pendingMotionMode = mode
             return
         }
@@ -749,6 +949,33 @@ struct TrainingView: View {
     }
 }
 
+/// Product gate for the two VL-dependent voice cues. The earlier agreed
+/// sequence opens VL voice only after the thin validation passes; the
+/// launch argument lets an operator exercise the path during validation.
+/// Rep-count and set-end announcements are not gated by this flag.
+enum MFXVLVoiceRelease {
+    static var isVLAdviceVoiceEnabled: Bool {
+        ProcessInfo.processInfo.arguments.contains("-mfx-enable-vl-voice")
+    }
+}
+
+/// Count-up rest timer between sets. It starts when a set is explicitly ended
+/// and stops when the next set is explicitly started; it never auto-starts a
+/// set or changes the training state.
+private struct RestTimerText: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
+            Text(String(format: "休息 %02d:%02d", elapsed / 60, elapsed % 60))
+                .font(Typeface.instrumentMono(10, weight: .regular))
+                .foregroundStyle(Instrument.dim)
+                .monospacedDigit()
+        }
+    }
+}
+
 // MARK: - Session context form
 
 /// The sheet behind「本场信息」: optional training context that gives the raw
@@ -760,12 +987,13 @@ struct TrainingView: View {
 struct SessionInfoSheet: View {
     @EnvironmentObject private var session: MFXSessionRecorder
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("mfx.vlThresholdPercent") private var vlThresholdPercent = 20.0
 
     @State private var exerciseKey = ""
     @State private var athlete = ""
     @State private var loadText = ""
-    @State private var setText = ""
     @State private var repsTargetText = ""
+    @State private var vlThresholdText = ""
     @State private var notes = ""
     @State private var validationMessage: String?
     @State private var loaded = false
@@ -812,17 +1040,24 @@ struct SessionInfoSheet: View {
                 } header: {
                     Text("动作")
                 } footer: {
-                    Text("动作、负荷、运动员等信息随本场会话保存。动作方向仍由训练页的「竖直 / 水平」控制。")
+                    Text("动作、负荷、运动员等信息随本场会话保存。组编号由训练页「开始本组」自动生成；动作方向仍由训练页的「竖直 / 水平」控制。")
                 }
 
                 Section("训练上下文") {
                     TextField("运动员（可选）", text: $athlete)
                     TextField("负荷 kg（可选）", text: $loadText)
                         .keyboardType(.decimalPad)
-                    TextField("组序号（可选）", text: $setText)
-                        .keyboardType(.numberPad)
                     TextField("目标次数（可选）", text: $repsTargetText)
                         .keyboardType(.numberPad)
+                }
+
+                Section {
+                    TextField("VL 阈值 %（默认 20）", text: $vlThresholdText)
+                        .keyboardType(.decimalPad)
+                } header: {
+                    Text("VL 提示")
+                } footer: {
+                    Text("阈值只影响之后新开的组；进行中的组沿用开始时的阈值。VL 语音的正式开放仍以薄验证通过为准。")
                 }
 
                 Section("备注") {
@@ -864,8 +1099,10 @@ struct SessionInfoSheet: View {
         exerciseKey = metadata.exercise ?? ""
         athlete = metadata.athlete ?? ""
         loadText = metadata.loadKg.map(SessionExercisePresentation.weightText) ?? ""
-        setText = metadata.setIndex.map(String.init) ?? ""
         repsTargetText = metadata.repsTarget.map(String.init) ?? ""
+        vlThresholdText = vlThresholdPercent.rounded() == vlThresholdPercent
+            ? String(format: "%.0f", vlThresholdPercent)
+            : String(format: "%.1f", vlThresholdPercent)
         notes = metadata.notes ?? ""
         loaded = true
     }
@@ -888,17 +1125,6 @@ struct SessionInfoSheet: View {
             return
         }
 
-        let trimmedSet = setText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let setIndex: Int?
-        if trimmedSet.isEmpty {
-            setIndex = nil
-        } else if let value = Int(trimmedSet), value > 0 {
-            setIndex = value
-        } else {
-            validationMessage = "组序号需为正整数。"
-            return
-        }
-
         let trimmedTarget = repsTargetText.trimmingCharacters(in: .whitespacesAndNewlines)
         let repsTarget: Int?
         if trimmedTarget.isEmpty {
@@ -910,12 +1136,26 @@ struct SessionInfoSheet: View {
             return
         }
 
+        let normalizedVL = vlThresholdText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let threshold = Double(normalizedVL),
+              threshold.isFinite,
+              threshold >= 1,
+              threshold <= 100 else {
+            validationMessage = "VL 阈值需为 1–100 之间的数字，例如 20。"
+            return
+        }
+
         validationMessage = nil
+        vlThresholdPercent = threshold
         let metadata = MFXSessionMetadata(
             athlete: trimmedAthlete.isEmpty ? nil : trimmedAthlete,
             exercise: trimmedExercise.isEmpty ? nil : trimmedExercise,
             loadKg: loadKg,
-            setIndex: setIndex,
+            // Kept for old records that used the flat field; new set identity
+            // is generated by 「开始本组」 and lives in training.sets[].
+            setIndex: session.metadata.setIndex,
             repsTarget: repsTarget,
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes
         )

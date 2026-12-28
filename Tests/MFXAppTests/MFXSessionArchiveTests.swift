@@ -392,7 +392,9 @@ final class MFXSessionArchiveTests: XCTestCase {
         )
     }
 
-    private func sampleProvenance() -> MFXSessionProvenance {
+    private func sampleProvenance(
+        measurementConfig: MFXMeasurementConfiguration? = nil
+    ) -> MFXSessionProvenance {
         MFXSessionProvenance(
             appVersion: "0.4.0",
             appBuild: "7",
@@ -409,7 +411,8 @@ final class MFXSessionArchiveTests: XCTestCase {
             armingQuietTime: 0.6,
             continuousRepsEnabled: true,
             concentricFirstAllowed: true,
-            recordedAt: "2026-12-23T12:00:00Z"
+            recordedAt: "2026-12-23T12:00:00Z",
+            measurementConfig: measurementConfig
         )
     }
 
@@ -580,5 +583,309 @@ final class MFXSessionArchiveTests: XCTestCase {
         XCTAssertNil(file.reps[0].meanPropulsiveVelocity)
         XCTAssertNil(file.reps[0].propulsiveTime)
         XCTAssertNil(file.reps[0].concentricFirst)
+    }
+
+    // MARK: - Measurement configuration snapshot
+
+    func testMeasurementConfigIDChangesWithEveryEffectiveEngineSetting() {
+        let baseline = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        XCTAssertEqual(baseline.configID.count, 64)
+        XCTAssertEqual(baseline.measurementProfileID, "mfx.motion-engine.v1.vertical")
+        XCTAssertTrue(baseline.isConfigIDConsistent)
+        XCTAssertEqual(
+            baseline.configID,
+            MFXMeasurementConfiguration(engine: MFXMotionEngine()).configID
+        )
+
+        // Each closure changes exactly one effective measurement setting. If a
+        // snapshot property is added without participating in the ID, the
+        // corresponding case falls back to the baseline ID and fails here.
+        let mutations: [(String, (MFXMotionEngine) -> Void)] = [
+            ("motionMode", { $0.motionMode = .horizontal }),
+            ("travelScale", { $0.scale = 1.0234 }),
+            ("gyroscopeEnabled", { $0.gyroscopeEnabled = true }),
+            ("gyroscopeScale", { $0.gyroscopeScale = 0.05825 }),
+            ("gyroscopeAxisSigns", { $0.gyroscopeAxisSigns = [1, -1, 1] }),
+            ("accelerometerAxisGains", { $0.accelerometerAxisGains = [1.1143, 1, 1] }),
+            ("quietThreshold", { $0.quietThreshold = 900 }),
+            ("triggerThreshold", { $0.triggerThreshold = 3100 }),
+            ("velocityTrigger", { $0.velocityTrigger = 0.09 }),
+            ("gravityTimeConstant", { $0.gravityTimeConstant = 0.6 }),
+            ("calibrationDuration", { $0.calibrationDuration = 1.3 }),
+            ("armingQuietTime", { $0.armingQuietTime = 0.7 }),
+            ("gravityUpdateDelay", { $0.gravityUpdateDelay = 0.2 }),
+            ("settleQuietTime", { $0.settleQuietTime = 1.3 }),
+            ("continuousRepsEnabled", { $0.continuousRepsEnabled = true }),
+            ("rolloverConfirmTime", { $0.rolloverConfirmTime = 0.11 }),
+            ("concentricFirstAllowed", { $0.concentricFirstAllowed = true }),
+            ("candidateQuietTimeout", { $0.candidateQuietTimeout = 0.4 }),
+            ("biasTimeConstant", { $0.biasTimeConstant = 1.1 }),
+            ("gyroscopeBiasTimeConstant", { $0.gyroscopeBiasTimeConstant = 11 }),
+            ("gyroscopeStillGate", { $0.gyroscopeStillGate = 61 }),
+            ("smoothingTimeConstant", { $0.smoothingTimeConstant = 0.011 }),
+            ("maximumRepDuration", { $0.maximumRepDuration = 6.1 }),
+            ("mergeVelocityGate", { $0.mergeVelocityGate = 0.31 }),
+            ("minimumRepSamples", { $0.minimumRepSamples = 11 }),
+            ("minimumDistance", { $0.minimumDistance = 0.09 }),
+            ("minimumPeakVelocity", { $0.minimumPeakVelocity = 0.13 }),
+            ("rolloverMinimumDistance", { $0.rolloverMinimumDistance = 0.31 }),
+            ("rolloverQuietTopTime", { $0.rolloverQuietTopTime = 0.21 }),
+            ("rolloverQuietTopVelocityFraction", {
+                $0.rolloverQuietTopVelocityFraction = 0.71
+            }),
+            ("reversalSplit", { $0.reversalSplit = true }),
+            ("plausibleGravityRange", { $0.plausibleGravityRange = 3001...19999 }),
+            ("gravityConstant", { $0.gravityConstant = 9.81 }),
+            ("horizontalAxisLearnWindow", { $0.horizontalAxisLearnWindow = 0.31 }),
+            ("horizontalAxisLearnTimeout", { $0.horizontalAxisLearnTimeout = 0.61 }),
+            ("horizontalAxisLearnMinimum", { $0.horizontalAxisLearnMinimum = 161 })
+        ]
+
+        for (name, mutate) in mutations {
+            let engine = MFXMotionEngine()
+            mutate(engine)
+            let changed = MFXMeasurementConfiguration(engine: engine)
+            XCTAssertNotEqual(
+                changed.configID, baseline.configID,
+                "\(name) is not represented in configID"
+            )
+            XCTAssertTrue(changed.isConfigIDConsistent, name)
+        }
+    }
+
+    func testMeasurementConfigIDIncludesCalibrationDescriptorNotAppVersion() {
+        let engine = MFXMotionEngine()
+        engine.gyroscopeEnabled = true
+        engine.gyroscopeScale = 0.05825
+        engine.accelerometerAxisGains = [1.1143, 1, 1]
+        let timestamp = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = MFXGyroCalibrationResult(
+            scale: 0.05825,
+            residualDegrees: 0.29,
+            angleDegrees: 94.76,
+            calibratedAt: timestamp,
+            sampleCount: 180,
+            axisSigns: [1, 1, 1],
+            biasLSB: [26.18, -2.32, -0.52],
+            accelerometerAxisGains: [1.1143, 1, 1],
+            source: "offline-fit"
+        )
+        let second = MFXGyroCalibrationResult(
+            scale: 0.05825,
+            residualDegrees: 0.30,
+            angleDegrees: 94.76,
+            calibratedAt: timestamp,
+            sampleCount: 180,
+            axisSigns: [1, 1, 1],
+            biasLSB: [26.18, -2.32, -0.52],
+            accelerometerAxisGains: [1.1143, 1, 1],
+            source: "offline-fit"
+        )
+        let config = MFXMeasurementConfiguration(engine: engine, calibration: first)
+        let changed = MFXMeasurementConfiguration(engine: engine, calibration: second)
+        XCTAssertEqual(config.accelerometerAxisGains, [1.1143, 1, 1])
+        XCTAssertEqual(config.gyroscopeCalibrationSource, "offline-fit")
+        XCTAssertEqual(config.gyroscopeCalibrationSampleCount, 180)
+        XCTAssertEqual(config.gyroscopeCalibrationResidualDegrees, 0.29)
+        XCTAssertNotEqual(config.configID, changed.configID)
+
+        // App/build strings describe the binary, not the measurement identity.
+        let olderBuild = MFXSessionProvenance(
+            appVersion: "0.4.7", appBuild: "10",
+            measurementConfig: config
+        )
+        let newerBuild = MFXSessionProvenance(
+            appVersion: "0.9.0", appBuild: "99",
+            measurementConfig: config
+        )
+        XCTAssertEqual(olderBuild.configID, newerBuild.configID)
+        XCTAssertEqual(olderBuild.measurementProfileID, config.measurementProfileID)
+    }
+
+    func testMeasurementConfigIsPersistedAndRoundTripsInProvenance() throws {
+        let engine = MFXMotionEngine()
+        engine.gyroscopeEnabled = true
+        engine.gyroscopeScale = 0.05825
+        engine.gyroscopeAxisSigns = [1, -1, 1]
+        engine.accelerometerAxisGains = [1.1143, 1, 1]
+        engine.rolloverMinimumDistance = 0.30
+        engine.rolloverQuietTopTime = 0.20
+        engine.rolloverQuietTopVelocityFraction = 0.7
+        engine.continuousRepsEnabled = true
+        engine.concentricFirstAllowed = true
+        let config = MFXMeasurementConfiguration(engine: engine)
+        let provenance = sampleProvenance(measurementConfig: config)
+
+        let url = try XCTUnwrap(
+            MFXSessionArchive.saveCapture(
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                raw: (0..<3).map(packet),
+                provenance: provenance
+            )
+        )
+        let decoded = try JSONDecoder().decode(
+            MFXSessionArchive.CaptureFile.self,
+            from: Data(contentsOf: url)
+        )
+        XCTAssertEqual(decoded.provenance?.measurementConfig, config)
+        XCTAssertEqual(decoded.provenance?.configID, config.configID)
+
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        let stored = try XCTUnwrap(
+            (payload["provenance"] as? [String: Any])?["measurementConfig"]
+                as? [String: Any]
+        )
+        XCTAssertEqual(stored["configID"] as? String, config.configID)
+        XCTAssertEqual(stored["measurementProfileID"] as? String, config.measurementProfileID)
+        XCTAssertEqual(stored["accelerometerAxisGains"] as? [Double], [1.1143, 1, 1])
+        XCTAssertEqual(stored["rolloverMinimumDistance"] as? Double, 0.30)
+        XCTAssertEqual(stored["rolloverQuietTopTime"] as? Double, 0.20)
+        XCTAssertEqual(stored["gyroscopeAxisSigns"] as? [Double], [1, -1, 1])
+
+        let session = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertEqual(MFXSessionArchive.provenance(for: session)?.measurementConfig, config)
+    }
+
+    func testLegacySchema3ProvenanceWithoutSnapshotDoesNotInventConfig() throws {
+        // A real pre-1A provenance (0.4.6 / build 9) with the old flat fields:
+        // enough for display, but not enough to reconstruct gains, rollover
+        // tuning or a complete config ID.
+        let json = """
+        {
+          "schema": 3,
+          "device": "MFX-S-004666",
+          "startedAt": "2026-12-28T08:13:05Z",
+          "savedAt": "2026-12-28T08:13:06Z",
+          "motionMode": "vertical",
+          "provenance": {
+            "appVersion": "0.4.6",
+            "appBuild": "9",
+            "motionMode": "vertical",
+            "travelScale": 1.0,
+            "gyroscopeEnabled": true,
+            "gyroscopeScale": 0.05825,
+            "gyroscopeAxisSigns": [1, 1, 1],
+            "settleQuietTime": 1.2,
+            "armingQuietTime": 0.6,
+            "continuousRepsEnabled": true,
+            "concentricFirstAllowed": true,
+            "recordedAt": "2026-12-28T08:13:06Z"
+          },
+          "reps": [],
+          "raw": []
+        }
+        """
+        let file = try JSONDecoder().decode(
+            MFXSessionArchive.SessionFile.self,
+            from: Data(json.utf8)
+        )
+        let provenance = try XCTUnwrap(file.provenance)
+        XCTAssertEqual(provenance.gyroscopeScale, 0.05825)
+        XCTAssertNil(provenance.measurementConfig)
+        XCTAssertNil(provenance.configID)
+        XCTAssertNil(provenance.measurementProfileID)
+    }
+
+    func testTamperedMeasurementConfigFailsConsistencyAndReplay() throws {
+        let config = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        let encoded = try JSONEncoder().encode(config)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        object["accelerometerAxisGains"] = [2.0, 2.0, 2.0]
+        let tamperedData = try JSONSerialization.data(withJSONObject: object)
+        let tampered = try JSONDecoder().decode(
+            MFXMeasurementConfiguration.self,
+            from: tamperedData
+        )
+        XCTAssertFalse(tampered.isConfigIDConsistent)
+        XCTAssertThrowsError(try MFXMotionEngine().apply(tampered)) { error in
+            XCTAssertEqual(
+                error as? MFXMeasurementConfigurationError,
+                .inconsistentConfigID
+            )
+        }
+    }
+
+    // MARK: - 1B: workout → set → rep archive
+
+    func testTrainingWorkoutRoundTripsInSessionAndCapture() throws {
+        let tracker = MFXTrainingWorkoutTracker()
+        let config = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        XCTAssertTrue(tracker.beginSet(
+            at: Date(timeIntervalSince1970: 1_800_000_000),
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(thresholdPercent: 20)
+        ))
+        _ = tracker.recordRep(MFXTrainingRepReading(
+            repIndex: 1,
+            completedAt: Date(timeIntervalSince1970: 1_800_000_100),
+            mcv: 1.0,
+            configuration: config,
+            attitudeDirection: [0, 0, 1],
+            streamGapCount: 0
+        ))
+        _ = tracker.endSet(at: Date(timeIntervalSince1970: 1_800_000_200))
+        let workout = try XCTUnwrap(tracker.workout)
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.sets[0].reps.count, 1)
+
+        let captureURL = try XCTUnwrap(
+            MFXSessionArchive.saveCapture(
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                raw: (0..<3).map(packet),
+                provenance: sampleProvenance(),
+                training: workout
+            )
+        )
+        let capture = try JSONDecoder().decode(
+            MFXSessionArchive.CaptureFile.self,
+            from: Data(contentsOf: captureURL)
+        )
+        XCTAssertEqual(capture.training, workout)
+
+        let csvURL = try XCTUnwrap(
+            MFXSessionArchive.save(
+                [rep(1)],
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                provenance: sampleProvenance(),
+                training: workout
+            )
+        )
+        let jsonURL = csvURL
+            .deletingPathExtension()
+            .appendingPathExtension("json")
+        let session = try JSONDecoder().decode(
+            MFXSessionArchive.SessionFile.self,
+            from: Data(contentsOf: jsonURL)
+        )
+        XCTAssertEqual(session.training, workout)
+        XCTAssertEqual(session.training?.sets.first?.setIndex, 1)
+        XCTAssertEqual(session.training?.sets.first?.reps.first?.repIndex, 1)
+        // This synthetic config deliberately has no gyro calibration, so the
+        // enforced gate records the suspension reason in the archived rep.
+        XCTAssertEqual(
+            session.training?.sets.first?.reps.first?.qualityReasons,
+            [.setAdviceSuspended]
+        )
+        XCTAssertTrue(
+            session.training?.sets.first?.gateReasons.contains(.missingCalibration) == true
+        )
+
+        // Legacy archives without `training` still decode; nil is the truth.
+        let archived = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
+        XCTAssertNotNil(MFXSessionArchive.provenance(for: archived))
     }
 }

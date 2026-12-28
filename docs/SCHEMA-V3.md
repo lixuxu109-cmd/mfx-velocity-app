@@ -16,6 +16,7 @@
 | `savedAt` | String | ISO 8601 |
 | `metadata` | `MFXSessionMetadata?` | App 写入时为对象（字段可为空）；直接调 `save` 不传时为缺省 |
 | `provenance` | `MFXSessionProvenance?` | 测量系统/引擎/标定状态；App 每次写档都带 |
+| `training` | `MFXTrainingWorkout?` | 1B 起的 workout → set → rep 树；旧档缺失为 `nil`，见 §1.2 |
 | `reps` | `[Rep]` | 每组的基础字段 + 波形 + 新指标 |
 | `raw` | `[RawPacket]` | EA03/EA04 原始包（`t,arrival,kind,counter,hex`） |
 
@@ -46,6 +47,7 @@
 | `settleQuietTime` / `armingQuietTime` | 引擎门限 |
 | `continuousRepsEnabled` / `concentricFirstAllowed` | 引擎开关（约定名；见 §4 的合并说明） |
 | `recordedAt` | 本次写档时的 UTC ISO 8601 |
+| `measurementConfig` | **完整生效测量配置快照**（1A 起；旧档缺失为 `nil`，配置未知）。见 §1.1 |
 
 每个 `reps[i]` 在既有字段（`index,start,end,peakVelocity,meanVelocity,distance,
 duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
@@ -56,9 +58,161 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
 | `propulsiveTime` | Double? | 推进段时间（s）；缺失按 `0` |
 | `concentricFirst` | Bool? | 向心优先 rep；缺失按 `false` |
 
+### 1.1 `provenance.measurementConfig`（配置身份）
+
+1A 起新写的 session 与 capture 都带这个对象。**它是配置身份的判据**；上面那批
+旧的平铺字段继续保留，只用于旧读取器和兼容展示，不能单独重建/声明配置 ID。
+
+```json
+{
+  "schema": 1,
+  "measurementProfileID": "mfx.motion-engine.v1.vertical",
+  "configID": "64位小写SHA-256 hex",
+  "motionMode": "vertical",
+  "travelScale": 1.0,
+  "gyroscopeEnabled": true,
+  "gyroscopeScale": 0.05825,
+  "gyroscopeAxisSigns": [1, 1, 1],
+  "accelerometerAxisGains": [1.1143, 1, 1],
+  "gyroscopeBiasLSB": [26.18, -2.32, -0.52],
+  "gyroscopeCalibrationSource": "offline-fit",
+  "gyroscopeCalibrationResidualDegrees": 0.29,
+  "gyroscopeCalibrationAngleDegrees": 94.76,
+  "gyroscopeCalibratedAt": "2026-12-27T14:46:00Z",
+  "gyroscopeCalibrationSampleCount": 180,
+  "quietThreshold": 800,
+  "triggerThreshold": 3000,
+  "velocityTrigger": 0.08,
+  "gravityTimeConstant": 0.5,
+  "calibrationDuration": 1.2,
+  "armingQuietTime": 0.6,
+  "gravityUpdateDelay": 0.15,
+  "settleQuietTime": 1.2,
+  "continuousRepsEnabled": false,
+  "rolloverConfirmTime": 0.1,
+  "concentricFirstAllowed": false,
+  "candidateQuietTimeout": 0.3,
+  "biasTimeConstant": 1.0,
+  "gyroscopeBiasTimeConstant": 10.0,
+  "gyroscopeStillGate": 60,
+  "smoothingTimeConstant": 0.01,
+  "maximumRepDuration": 6.0,
+  "mergeVelocityGate": 0.3,
+  "minimumRepSamples": 10,
+  "minimumDistance": 0.08,
+  "minimumPeakVelocity": 0.12,
+  "rolloverMinimumDistance": 0.30,
+  "rolloverQuietTopTime": 0.20,
+  "rolloverQuietTopVelocityFraction": 0.7,
+  "reversalSplit": false,
+  "plausibleGravityMinimum": 3000,
+  "plausibleGravityMaximum": 20000,
+  "gravityConstant": 9.80665,
+  "horizontalAxisLearnWindow": 0.30,
+  "horizontalAxisLearnTimeout": 0.60,
+  "horizontalAxisLearnMinimum": 160
+}
+```
+
+- `configID` 对该对象除自身外的**全部存储字段**做 SHA-256：包括生效标定参数、
+  标定描述（来源/残差/时间等）、模式和每个引擎调参字段。任一实际值或算法
+  profile 改变，ID 改变；只改 UI/`appVersion`/`appBuild` 不改变 ID。
+- `measurementProfileID` = 引擎测量算法版本 + 模式（当前
+  `mfx.motion-engine.v1.vertical` / `.horizontal`）。测量语义改变时递增
+  `MFXMotionEngine.measurementProfileVersion`；旧版本 profile 的配置不能拿
+  当前引擎冒充可复现。
+- 旧档（schema 3 但在 1A 前写）没有这个对象：读作 `nil`，`configID` 为空。
+  **不得用 `appVersion/appBuild` 或旧的平铺字段补算一个 ID。**
+- 可随时用 `isConfigIDConsistent` 核对 `configID` 与内容是否一致；回放应用配置前
+  会校验，不一致时拒绝。回放器 `MFXReplay --recorded-config` 只接受这个对象，
+  旧档会报错退出，不退回默认值。
+- session 与 capture-only 文件都写该对象；CSV 的既有 6 列不变，新字段只在 JSON。
+
+### 1.2 `training`：workout → set → rep（1B）
+
+1B 起新写的 session 与 capture-only 文件可在顶层带 `training`（与 `provenance`
+并列）。旧档没有就是 `nil`，不能把旧的平铺 reps 猜成组边界。CSV 六列不变；
+`reps[].index` 仍是训练页/旧读取器的序号，`training.sets[].reps[].repIndex`
+指向同一条平铺 rep。
+
+```json
+{
+  "schema": 1,
+  "id": "workout UUID",
+  "startedAt": "2026-12-28T09:00:00.000Z",
+  "endedAt": "2026-12-28T09:30:00.000Z",
+  "sets": [{
+    "id": "set UUID",
+    "workoutID": "workout UUID",
+    "setIndex": 1,
+    "startedAt": "2026-12-28T09:00:10.000Z",
+    "endedAt": "2026-12-28T09:01:10.000Z",
+    "exercise": "squat",
+    "targetReps": 5,
+    "policy": {
+      "thresholdPercent": 20,
+      "nearThresholdMarginPercent": 5,
+      "maxAttitudeChangeDegrees": 10
+    },
+    "measurementConfigID": "64位 hex 或旧档 null",
+    "measurementConfiguration": {"...": "1A 快照，可缺"},
+    "streamGapCountAtStart": 0,
+    "attitudeBaseline": [0, 0, 1],
+    "gateReasons": [],
+    "reps": [{
+      "repIndex": 1,
+      "completedAt": "2026-12-28T09:00:20.000Z",
+      "mcv": 1.0,
+      "baselineMCV": null,
+      "baselineRepIndex": null,
+      "velocityLossPercent": null,
+      "isNewBest": false,
+      "voiceEligible": true,
+      "qualityReasons": [],
+      "attitudeChangeDegrees": 0.2
+    }],
+    "bestValidMCV": 1.0,
+    "bestValidRepIndex": 1,
+    "nearThresholdAnnounced": false,
+    "endSetSuggested": false
+  }]
+}
+```
+
+- **显式边界**：`setIndex` 由「开始本组」自动按 1、2…编号；组只在「结束本组」
+  或整场训练被重置/归档时写入 `endedAt`。达到 `targetReps` 或 VL 阈值只显示/
+  播报建议，**不自动结束组**，不加锁、不自动加减负荷。
+- **VL**：`velocityLossPercent = (baselineMCV − mcv) / baselineMCV × 100`，
+  基线是本组**此前**最好的通过门限的 MCV；首个有效 rep 为 `null`。负值是新高
+  （显示为“较此前最好 +x%”），不触发阈值。门限默认 20%，可在「本场信息」配
+  （1–100，只影响之后新开的组）。
+- **质量门 fail-closed**：组开始冻结 `measurementConfiguration`、姿态基线和
+  `streamGapCountAtStart`。以下情况使该组进入暂停：`missingCalibration`、
+  `unknownConfiguration`、`unsupportedExercise`、`unsupportedMode`、
+  `unsupportedConfiguration`、`invalidMeasurement`、`streamGap`、
+  `attitudeReferenceUnavailable`、`attitudeExceeded`、`configurationChanged`。
+  首个失败原因写入 `gateReasons` 与该 rep；之后该组每个 rep 的
+  `qualityReasons` 都带 `setAdviceSuspended`，且 `voiceEligible=false`。
+  门限失败后基线冻结、之后不再播报 `接近阈值` / `建议结束本组`；本组不自动恢复，
+  只能显式结束并开下一组。
+- **只记状态变化**：`nearThresholdAnnounced` 与 `endSetSuggested` 各只从 false
+  变为 true 一次（各自每组最多一次），重复 rep 不会重复播报。语音事件由
+  `MFXVoiceCue`（本次完成、接近阈值、建议结束本组、本组结束）实时产生，不读
+  实时瞬时速度；不保存到 JSON。静音只影响 App 播声音量，不改变这些状态。
+- `mcv` 在水平等不产生 MCV 的路径可为 `null`；当前运行质量门只给**标准深蹲
+  竖直模式**通过，其余动作仍记录/显示事实，但不开放 VL 语音建议。
+- **验证门**：按既定顺序，`接近阈值`/`建议结束本组` 的 VL 语音仍要等薄验证
+  判定后才正式开放；`MFXVLVoiceRelease.isVLAdviceVoiceEnabled` 默认关闭，仅
+  `-mfx-enable-vl-voice` 启动参数用于验证期内部试用。`本次完成`/`本组结束`
+  不受这个证据门影响。
+- 1A 的 `configID` 仍在 provenance；1B 的每个 set 也保留开始时的
+  `measurementConfigID`/快照，因此同一场 workout 跨组换配置时仍能按组追溯。
+  配置在组**内**变化会被质量门记为 `configurationChanged`，不会悄悄换基线。
+
 ## 2. capture-only JSON（`mfx_yyyyMMdd_HHmmss_capture.json`）
 
-没有 rep 的会话仍然写原始包侧车，schema 3 同样自描述：
+没有 rep 的会话仍然写原始包侧车，schema 3 同样自描述；1B 起它也可以带与
+§1.2 相同的 `training`（进行中的组、尚未有 rep 时的门限/目标信息），旧档缺省。
 
 ```json
 {
@@ -111,6 +265,9 @@ rep,timestamp,peak_velocity_mps,mean_velocity_mps,distance_m,duration_s
   Recorder 每次写档（含 capture）都带当前 `metadata` 与按当前引擎/标定
   现场构造的 `provenance`；标定后立即重写，`travelScale` 与缩放后的 rep
   同步。
+- **1A 兼容**：`measurementConfig` 是 `MFXSessionProvenance` 的可选字段；
+  旧 schema 1/2/3 或没有该字段的 capture 仍按原规则解码，读取结果为 `nil`。
+  存在旧平铺字段但没有 `measurementConfig` 仍是“配置未知”，不能算已知配置。
 - **合并约定**：engine 的 `continuousRepsEnabled` /
   `concentricFirstAllowed` 属性与这里的约定名一致；provenance 从 engine
   当前值读取（旧引擎缺这两个属性时按 true/false 默认值兜底）。App 版本

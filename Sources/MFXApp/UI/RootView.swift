@@ -1,6 +1,7 @@
 import SwiftUI
 import MFXCore
 import OSLog
+import AVFoundation
 
 /// Root navigation: live training (instrument, dark) and the session log
 /// (paper, light). The two screens deliberately live in different colour
@@ -10,6 +11,8 @@ struct RootView: View {
 
     @EnvironmentObject private var bleClient: MFXBLEClient
     @EnvironmentObject private var session: MFXSessionRecorder
+    @StateObject private var coachVoice = MFXCoachVoice()
+    @AppStorage("mfx.coachVoiceMuted") private var isCoachVoiceMuted = false
 
     enum Tab: Hashable { case training, session }
 
@@ -50,6 +53,40 @@ struct RootView: View {
                 session.startSimulation()
             }
         }
+        .onChange(of: session.voiceCueBatch) { _, batch in
+            playVoice(batch)
+        }
+        .onChange(of: isCoachVoiceMuted) { _, muted in
+            if muted { coachVoice.stop() }
+        }
+    }
+
+    private func playVoice(_ batch: MFXVoiceCueBatch?) {
+        guard !isCoachVoiceMuted, let batch else { return }
+        let cues = batch.cues.filter { cue in
+            !cue.kind.isVLAdvice || MFXVLVoiceRelease.isVLAdviceVoiceEnabled
+        }
+        coachVoice.speak(cues)
+    }
+}
+
+/// Small AVSpeechSynthesizer wrapper. The training state emits only explicit
+/// cue events; this layer turns them into short Chinese announcements and can
+/// stop immediately when the user mutes.
+final class MFXCoachVoice: ObservableObject {
+    private let synthesizer = AVSpeechSynthesizer()
+
+    func speak(_ cues: [MFXVoiceCue]) {
+        for cue in cues {
+            let utterance = AVSpeechUtterance(string: cue.kind.spokenText)
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            synthesizer.speak(utterance)
+        }
+    }
+
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
     }
 }
 

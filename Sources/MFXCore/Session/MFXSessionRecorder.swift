@@ -60,6 +60,13 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Retained across `reset()` for the athlete/exercise, while per-set fields
     /// (load, set index, notes) are cleared for the new set.
     @Published public private(set) var metadata: MFXSessionMetadata = MFXSessionMetadata()
+    /// Current workout (one training session) with its explicitly started and
+    /// ended sets. `nil` until the first set starts; derived from the training
+    /// tracker, never from rep-count heuristics.
+    @Published public private(set) var trainingWorkout: MFXTrainingWorkout?
+    /// The latest batch of coach voice cues. A batch is emitted only when a
+    /// rep completes or a set changes state; live velocity never appears here.
+    @Published public private(set) var voiceCueBatch: MFXVoiceCueBatch?
     /// Guided-tilt capture driven by the calibration screen.
     public let gyroCalibrator = MFXGyroCalibrator()
     /// Where the per-device calibration is stored (tests inject a scratch store).
@@ -106,6 +113,11 @@ public final class MFXSessionRecorder: ObservableObject {
     /// only 0.06 s), so this is the only reliable way to notice that the bar
     /// was re-racked/re-aimed and the frozen gravity reference is stale.
     private var lastPacketWallTime: TimeInterval?
+    /// Monotonic count of wall-clock stream gaps observed by the recorder.
+    /// A set records this at start and fails its VL gate if it increases.
+    public private(set) var streamGapCount = 0
+    private var trainingTracker = MFXTrainingWorkoutTracker()
+    private var voiceCueSequence = 0
     /// Silence longer than this means a new live segment, not a dropped packet.
     private static let streamGapThreshold: TimeInterval = 2.0
 
@@ -297,6 +309,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// alive (rep numbering, metadata and engine configuration survive).
     private func resumeEngineIfStreamPaused(at now: TimeInterval) {
         if let last = lastPacketWallTime, now - last > Self.streamGapThreshold {
+            streamGapCount &+= 1
             engine.resumeAfterStreamGap()
         }
         lastPacketWallTime = now
@@ -341,6 +354,19 @@ public final class MFXSessionRecorder: ObservableObject {
             concentricFirst: record.concentricFirst
         )
         reps.append(summary)
+        if trainingTracker.activeSet != nil {
+            let reading = MFXTrainingRepReading(
+                repIndex: record.index,
+                completedAt: originDate.addingTimeInterval(record.endTime),
+                mcv: engine.motionMode == .vertical ? record.meanVelocity : nil,
+                configuration: measurementConfiguration,
+                attitudeDirection: engine.isCalibrated ? engine.gravityDirection : nil,
+                streamGapCount: streamGapCount
+            )
+            let cues = trainingTracker.recordRep(reading)
+            syncTrainingState()
+            emitVoiceCues(cues)
+        }
         Self.engineLog.notice("rep \(record.index, privacy: .public) dist \(record.distance, privacy: .public) mean \(record.meanVelocity, privacy: .public) peak \(record.peakVelocity, privacy: .public) n \(record.sampleCount, privacy: .public)")
         lastDiscardMessage = nil
         peakVelocity = max(peakVelocity, record.peakVelocity)
@@ -382,7 +408,8 @@ public final class MFXSessionRecorder: ObservableObject {
                     raw: rawPackets,
                     motionMode: engine.motionMode,
                     metadata: metadata,
-                    provenance: provenance
+                    provenance: provenance,
+                    training: trainingWorkout
                 )
             } else {
                 lastArchiveURL = try MFXSessionArchive.save(
@@ -393,7 +420,8 @@ public final class MFXSessionRecorder: ObservableObject {
                     raw: rawPackets,
                     motionMode: engine.motionMode,
                     metadata: metadata,
-                    provenance: provenance
+                    provenance: provenance,
+                    training: trainingWorkout
                 )
             }
             archiveError = nil
@@ -485,7 +513,11 @@ public final class MFXSessionRecorder: ObservableObject {
             armingQuietTime: engine.armingQuietTime,
             continuousRepsEnabled: engine.continuousRepsEnabled,
             concentricFirstAllowed: engine.concentricFirstAllowed,
-            recordedAt: formatter.string(from: Date())
+            recordedAt: formatter.string(from: Date()),
+            measurementConfig: MFXMeasurementConfiguration(
+                engine: engine,
+                calibration: gyroCalibration
+            )
         )
     }
 
@@ -654,6 +686,70 @@ public final class MFXSessionRecorder: ObservableObject {
         MFXCalibrationStore.reset(device: calibrationDevice, defaults: calibrationDefaults)
     }
 
+    // MARK: - Training sets (1B)
+
+    /// Snapshot of the effective measurement configuration right now. This is
+    /// the same object written into `provenance.measurementConfig`.
+    public var measurementConfiguration: MFXMeasurementConfiguration {
+        MFXMeasurementConfiguration(engine: engine, calibration: gyroCalibration)
+    }
+
+    public var activeTrainingSet: MFXTrainingSet? {
+        trainingWorkout?.activeSet
+    }
+
+    public var lastEndedTrainingSet: MFXTrainingSet? {
+        trainingWorkout?.lastEndedSet
+    }
+
+    /// Explicit set boundary. It never starts automatically after a rep, and
+    /// it never cuts through a rep that the measurement engine is still
+    /// capturing.
+    @discardableResult
+    public func beginTrainingSet(
+        vlThresholdPercent: Double = MFXVLPolicy.defaultThresholdPercent
+    ) -> Bool {
+        guard !engine.isCapturingRep else { return false }
+        let attitude = engine.isCalibrated ? engine.gravityDirection : nil
+        let started = trainingTracker.beginSet(
+            at: Date(),
+            exercise: metadata.exercise,
+            targetReps: metadata.repsTarget,
+            configuration: measurementConfiguration,
+            attitudeBaseline: attitude,
+            streamGapCount: streamGapCount,
+            policy: MFXVLPolicy(thresholdPercent: vlThresholdPercent)
+        )
+        guard started else { return false }
+        syncTrainingState()
+        flushArchive()
+        return true
+    }
+
+    /// Explicitly end the active set. This is the only place (besides a whole
+    /// workout reset) that closes a set; reaching a target rep count or the VL
+    /// threshold only suggests, never ends it.
+    @discardableResult
+    public func endTrainingSet() -> Bool {
+        guard !engine.isCapturingRep else { return false }
+        let cues = trainingTracker.endSet(at: Date())
+        guard !cues.isEmpty else { return false }
+        syncTrainingState()
+        emitVoiceCues(cues)
+        flushArchive()
+        return true
+    }
+
+    private func syncTrainingState() {
+        trainingWorkout = trainingTracker.workout
+    }
+
+    private func emitVoiceCues(_ cues: [MFXVoiceCue]) {
+        guard !cues.isEmpty else { return }
+        voiceCueSequence += 1
+        voiceCueBatch = MFXVoiceCueBatch(sequence: voiceCueSequence, cues: cues)
+    }
+
     // MARK: - Demo playback
 
     /// Start synthesising squat packets (used when no sensor is at hand).
@@ -684,6 +780,13 @@ public final class MFXSessionRecorder: ObservableObject {
 
     /// Clear the session (reps, live values, counters).
     public func reset() {
+        // Archiving a whole workout is an explicit boundary: close an active
+        // set in the archived record, but do not speak a set-end cue or treat
+        // this as an automatic target/VL stop.
+        if trainingTracker.workout != nil {
+            trainingTracker.finishWorkout(at: Date())
+            syncTrainingState()
+        }
         // Save the tail of the outgoing session before its packets are cleared.
         flushArchive()
         stopSimulation()
@@ -713,6 +816,10 @@ public final class MFXSessionRecorder: ObservableObject {
         isArmed = false
         isCapturingRep = false
         lastDiscardMessage = nil
+        trainingTracker.reset()
+        trainingWorkout = nil
+        voiceCueBatch = nil
+        streamGapCount = 0
     }
 
     // MARK: - Export

@@ -197,6 +197,12 @@ public enum MFXRepDiscardReason: Equatable, Sendable {
 /// the UI and hands finished reps to `onRep`.
 public final class MFXMotionEngine {
 
+    /// Semantic version of the motion measurement algorithm. Increment this
+    /// whenever a change can alter a reported speed/distance/rep for the same
+    /// raw packets and settings. It is part of a provenance snapshot's
+    /// `measurementProfileID`, independent of app/build version strings.
+    public static let measurementProfileVersion = "mfx.motion-engine.v1"
+
     // MARK: Mode
 
     /// Which axis the engine integrates along. Default `.vertical`.
@@ -370,6 +376,15 @@ public final class MFXMotionEngine {
     public private(set) var isArmed = false
     /// Reps produced so far.
     public private(set) var repCount = 0
+    /// Unit gravity direction in the current sensor frame, when the engine has
+    /// learned one. Read-only observation for the 1B set-quality gate; it does
+    /// not feed back into measurement or change any feed/update order.
+    public var gravityDirection: [Double]? {
+        guard let gravity else { return nil }
+        let length = magnitude(gravity)
+        guard length > 1e-9 else { return nil }
+        return gravity.map { $0 / length }
+    }
     // MARK: Internal state
 
     private var gravity: [Double]?
@@ -1938,5 +1953,112 @@ public final class MFXMotionEngine {
         let length = magnitude(vector)
         guard length > 1e-9 else { return [0, 0, 0] }
         return vector.map { $0 / length }
+    }
+}
+
+/// Errors raised when a recorded measurement configuration cannot be applied
+/// to this engine. Replaying with an unknown algorithm version or a corrupted
+/// snapshot must fail loudly rather than silently use today's defaults.
+public enum MFXMeasurementConfigurationError: Error, LocalizedError, Equatable {
+    case unsupportedSchema(Int)
+    case inconsistentConfigID
+    case unsupportedProfile(String)
+    case unknownMotionMode(String)
+    case invalidValue(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedSchema(let schema):
+            return "unsupported measurement configuration schema \(schema)"
+        case .inconsistentConfigID:
+            return "measurement configuration contents do not match its configID"
+        case .unsupportedProfile(let profile):
+            return "unsupported measurement profile \(profile)"
+        case .unknownMotionMode(let mode):
+            return "unknown motion mode \(mode)"
+        case .invalidValue(let detail):
+            return "invalid measurement configuration: \(detail)"
+        }
+    }
+}
+
+extension MFXMotionEngine {
+    /// Apply a recorded measurement configuration before feeding packets.
+    ///
+    /// Only the effective engine parameters are restored. Calibration
+    /// descriptors (source, residual, timestamp, sample count) are retained in
+    /// provenance for auditing but are not engine state. The method fails
+    /// closed when the snapshot belongs to another algorithm version/profile,
+    /// has a mismatched configID, or carries malformed values.
+    public func apply(_ configuration: MFXMeasurementConfiguration) throws {
+        guard configuration.schema == MFXMeasurementConfiguration.schemaVersion else {
+            throw MFXMeasurementConfigurationError.unsupportedSchema(configuration.schema)
+        }
+        guard configuration.isConfigIDConsistent else {
+            throw MFXMeasurementConfigurationError.inconsistentConfigID
+        }
+        guard let mode = MFXMotionMode(rawValue: configuration.motionMode) else {
+            throw MFXMeasurementConfigurationError.unknownMotionMode(configuration.motionMode)
+        }
+        guard configuration.measurementProfileID ==
+                MFXMeasurementConfiguration.profileID(for: configuration.motionMode) else {
+            throw MFXMeasurementConfigurationError.unsupportedProfile(
+                configuration.measurementProfileID
+            )
+        }
+        guard configuration.gyroscopeAxisSigns.count == 3,
+              configuration.gyroscopeAxisSigns.allSatisfy(\.isFinite),
+              configuration.accelerometerAxisGains.count == 3,
+              configuration.accelerometerAxisGains.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+            throw MFXMeasurementConfigurationError.invalidValue(
+                "axis signs/gains must contain three finite values"
+            )
+        }
+        guard configuration.travelScale.isFinite, configuration.travelScale > 0,
+              configuration.gyroscopeScale.isFinite, configuration.gyroscopeScale >= 0,
+              configuration.plausibleGravityMinimum <= configuration.plausibleGravityMaximum else {
+            throw MFXMeasurementConfigurationError.invalidValue(
+                "travelScale, gyroscopeScale or plausible gravity range is invalid"
+            )
+        }
+
+        self.motionMode = mode
+        self.scale = configuration.travelScale
+        self.gyroscopeEnabled = configuration.gyroscopeEnabled
+        self.gyroscopeScale = configuration.gyroscopeScale
+        self.gyroscopeAxisSigns = configuration.gyroscopeAxisSigns
+        self.accelerometerAxisGains = configuration.accelerometerAxisGains
+        self.quietThreshold = configuration.quietThreshold
+        self.triggerThreshold = configuration.triggerThreshold
+        self.velocityTrigger = configuration.velocityTrigger
+        self.gravityTimeConstant = configuration.gravityTimeConstant
+        self.calibrationDuration = configuration.calibrationDuration
+        self.armingQuietTime = configuration.armingQuietTime
+        self.gravityUpdateDelay = configuration.gravityUpdateDelay
+        self.settleQuietTime = configuration.settleQuietTime
+        self.continuousRepsEnabled = configuration.continuousRepsEnabled
+        self.rolloverConfirmTime = configuration.rolloverConfirmTime
+        self.concentricFirstAllowed = configuration.concentricFirstAllowed
+        self.candidateQuietTimeout = configuration.candidateQuietTimeout
+        self.biasTimeConstant = configuration.biasTimeConstant
+        self.gyroscopeBiasTimeConstant = configuration.gyroscopeBiasTimeConstant
+        self.gyroscopeStillGate = configuration.gyroscopeStillGate
+        self.smoothingTimeConstant = configuration.smoothingTimeConstant
+        self.maximumRepDuration = configuration.maximumRepDuration
+        self.mergeVelocityGate = configuration.mergeVelocityGate
+        self.minimumRepSamples = configuration.minimumRepSamples
+        self.minimumDistance = configuration.minimumDistance
+        self.minimumPeakVelocity = configuration.minimumPeakVelocity
+        self.rolloverMinimumDistance = configuration.rolloverMinimumDistance
+        self.rolloverQuietTopTime = configuration.rolloverQuietTopTime
+        self.rolloverQuietTopVelocityFraction =
+            configuration.rolloverQuietTopVelocityFraction
+        self.reversalSplit = configuration.reversalSplit
+        self.plausibleGravityRange =
+            configuration.plausibleGravityMinimum...configuration.plausibleGravityMaximum
+        self.gravityConstant = configuration.gravityConstant
+        self.horizontalAxisLearnWindow = configuration.horizontalAxisLearnWindow
+        self.horizontalAxisLearnTimeout = configuration.horizontalAxisLearnTimeout
+        self.horizontalAxisLearnMinimum = configuration.horizontalAxisLearnMinimum
     }
 }

@@ -234,7 +234,7 @@ struct SessionView: View {
 
     private var headerSubtitle: String {
         if !reps.isEmpty {
-            return "本次训练 · \(reps.count) 组 · \(timeRangeText)\(currentModeSuffix)"
+            return "本次训练 · \(reps.count) 次 · \(timeRangeText)\(currentModeSuffix)"
         }
         if showsLiveCaptureCard {
             return "本次采集 · \(session.rawPacketCount) 包 · 尚未识别动作\(currentModeSuffix)"
@@ -322,7 +322,7 @@ struct SessionView: View {
 
     private var totals: some View {
         HStack(spacing: 0) {
-            totalCell(String(format: "%02d", reps.count), "组数")
+            totalCell(String(format: "%02d", reps.count), "次数")
             verticalRule
             totalCell(String(format: "%.2f", peakOfSession), "最高峰值 m/s")
             verticalRule
@@ -370,7 +370,7 @@ struct SessionView: View {
                 .buttonStyle(.plain)
             }
 
-            Text("点任一组查看速度曲线与循环次数")
+            Text("点任一次查看速度曲线与循环次数")
                 .font(Typeface.paperChinese(9))
                 .foregroundStyle(Paper.dim2)
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -397,11 +397,11 @@ struct SessionView: View {
     private var verticalZoneDistribution: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("强度分区 · 完成组均速")
+                Text("强度分区 · 完成次均速")
                     .font(Typeface.paperChinese(10))
                     .foregroundStyle(Paper.dim)
                 Spacer()
-                Text("\(reps.count) 组")
+                Text("\(reps.count) 次")
                     .font(Typeface.paperChinese(10))
                     .foregroundStyle(Paper.dim2)
             }
@@ -495,13 +495,13 @@ struct SessionView: View {
 
         let fastestPeak = speed(fastest.peakVelocity)
         var sentences = [
-            "本场最快峰值 \(String(format: "%.2f", fastestPeak)) m/s（第 \(fastest.index) 组）。"
+            "本场最快峰值 \(String(format: "%.2f", fastestPeak)) m/s（第 \(fastest.index) 次）。"
         ]
 
         if !currentIsHorizontal,
            let dominant = zoneCounts.max(by: { $0.count < $1.count }),
            dominant.count > 0 {
-            sentences.append("\(dominant.count) 组落在\(dominant.zone.label)区（按完成组均速）。")
+            sentences.append("\(dominant.count) 次落在\(dominant.zone.label)区（按完成次均速）。")
         }
 
         if last.index != fastest.index {
@@ -509,14 +509,14 @@ struct SessionView: View {
             let drop = fastestPeak - lastPeak
             if drop > 0.005 {
                 sentences.append(
-                    "末组（第 \(last.index) 组）峰值比本场最快低 \(String(format: "%.2f", drop)) m/s（峰值差，不等同于疲劳证据）。"
+                    "末次（第 \(last.index) 次）峰值比本场最快低 \(String(format: "%.2f", drop)) m/s（峰值差，不等同于疲劳证据）。"
                 )
             } else if drop < -0.005 {
                 sentences.append(
-                    "末组（第 \(last.index) 组）峰值比本场最快高 \(String(format: "%.2f", -drop)) m/s（峰值差，不等同于疲劳证据）。"
+                    "末次（第 \(last.index) 次）峰值比本场最快高 \(String(format: "%.2f", -drop)) m/s（峰值差，不等同于疲劳证据）。"
                 )
             } else {
-                sentences.append("末组（第 \(last.index) 组）峰值与本场最快基本持平。")
+                sentences.append("末次（第 \(last.index) 次）峰值与本场最快基本持平。")
             }
         }
 
@@ -528,7 +528,7 @@ struct SessionView: View {
         Button {
             exportCurrentSession()
         } label: {
-            Text("导出 CSV · \(reps.count) 组")
+            Text("导出 CSV · \(reps.count) 次")
                 .font(Typeface.paperChinese(12, weight: .bold))
                 .tracking(3)
                 .foregroundStyle(Paper.ink)
@@ -665,7 +665,7 @@ struct SessionView: View {
 
                         if entry.hasReps {
                             Text(String(
-                                format: "%d 组 · 峰值 %.2f m/s · 幅度 %.3f m",
+                                format: "%d 次 · 峰值 %.2f m/s · 幅度 %.3f m",
                                 entry.repCount,
                                 entry.peakVelocity,
                                 entry.totalDistance
@@ -733,7 +733,7 @@ struct SessionView: View {
             } else if let error = session.archiveError {
                 Text("自动存档失败：\(error)")
             } else {
-                Text("采集到的原始数据会每 5 秒自动存档，完成第一组后同时写入 CSV / JSON")
+                Text("采集到的原始数据会每 5 秒自动存档，完成第一次后同时写入 CSV / JSON")
             }
         }
         .font(Typeface.paperChinese(9))
@@ -760,7 +760,7 @@ struct SessionView: View {
                 .foregroundStyle(Paper.ink)
                 .padding(.top, 10)
 
-            Text("在「训练」页连接设备或打开模拟数据，\n完成的每一组动作都会记录在这里。\n没有识别出动作的采集也会以原始包留档。")
+            Text("在「训练」页连接设备或打开模拟数据，\n完成的每一次动作都会记录在这里。\n没有识别出动作的采集也会以原始包留档。")
                 .font(Typeface.paperChinese(12))
                 .lineSpacing(5)
                 .foregroundStyle(Paper.dim)
@@ -888,7 +888,7 @@ struct RepLedgerHeader: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            headerCell("组", width: 40, alignment: .leading)
+            headerCell("次", width: 40, alignment: .leading)
             headerCell(showsZone ? "区" : "", width: 26, alignment: .center)
             headerCell("峰值", width: nil, alignment: .trailing)
             headerCell("均值", width: 62, alignment: .trailing)
@@ -1099,7 +1099,7 @@ struct ArchivedSessionDetailView: View {
 
     private var totals: some View {
         HStack(spacing: 0) {
-            totalCell(String(format: "%02d", reps.count), "组数")
+            totalCell(String(format: "%02d", reps.count), "次数")
             Rectangle().fill(Paper.line).frame(width: 1, height: 40)
             totalCell(String(format: "%.2f", peak), "最高峰值 m/s")
             Rectangle().fill(Paper.line).frame(width: 1, height: 40)

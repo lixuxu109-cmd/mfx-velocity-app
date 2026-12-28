@@ -83,10 +83,15 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   ——**列不变**，新指标只进 JSON
 - `mfx_<ts>.json`：`schema:3` + 顶层可选 `motionMode`（`"vertical"|"horizontal"`，旧文件缺省=竖直）
   + `metadata`（athlete/exercise/loadKg/setIndex/repsTarget/notes）与 `provenance`（app 版本/构建、
-  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）
+  设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）；
+  **1A 起** `provenance.measurementConfig` 是完整生效配置快照（含 `configID`、
+  `measurementProfileID`、`accelerometerAxisGains`、标定描述、rollover 与全部引擎参数），
+  缺失=配置未知，不能用版本/旧字段补算
+  + **1B 起**顶层可选 `training`：`workout → sets[] → reps[]`（显式组边界/目标/冻结
+  VL 策略、逐 rep MCV/VL、质量门原因与 `voiceEligible`）；旧档缺失为 `nil`。CSV 六列不变
   + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
 - `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
-  `motionMode`/`metadata`/`provenance`（没有 reps）
+  `motionMode`/`metadata`/`provenance`/`training`（没有 reps；1B 的进行中组也会随原始包落盘）
 - `raw` 每项：`t`（设备时间，秒，自首个加速度包）、`arrival`（会话开始后的墙钟秒）、`kind`（`a`=EA03 / `g`=EA04）、`counter`（16 bit）、`hex`（20 字节原包）
 - schema 3 字段、旧 schema 1/2 读取规则见 `docs/SCHEMA-V3.md`；指标定义见
   `docs/METRIC-CONTRACT.md`，统计工具见 `docs/STATISTICS.md` / `Tools/metric_stats.py`；
@@ -139,6 +144,20 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
+- **2026-12-28 1B（训练组模型、VL 与语音）**：`training` 记录
+  `workout → sets → reps`；训练页显式「开始本组/结束本组」、组间休息计时、目标次数
+  视觉提示；VL 用此前最好有效 MCV 为基线（默认阈值 20%、可配），组内质量门
+  fail-closed 并逐 rep 记录原因；语音仅在本次完成/组状态变化触发、可静音、阈值提示
+  每组只一次。VL 语音（接近阈值/建议结束本组）按此前共识默认关闭，等薄验证判定；
+  `-mfx-enable-vl-voice` 只用于验证期内部试用。未做功率/目标处方/自动停组/通用置信度。
+
+- **2026-12-28 1A（配置自描述）**：`provenance.measurementConfig` 写入实际三轴增益、
+  陀螺标定描述、rollover/全部门限、模式与 `configID`（SHA-256，配置变化即变；不含
+  app 版本/界面）；`measurementProfileID` 标识算法语义。session 与 capture 都写；
+  旧档缺该对象时读取为 `nil`，不能反推。数据湖 `reps.csv` 增
+  `measurement_profile_id`/`measurement_config_id`；`MFXReplay --recorded-config`
+  按记录配置回放（旧档缺配置时 fail closed）。schema 仍 3，未 bump 版本号。
+
 - **2026-12-28 最新（0.4.7 / build 10）**：
   标准 5 次深蹲（顶部停 2–3 s）在 0.4.5/8 真机达成 5/5（12-28 15:33 场，无视频真值）。
   同一场随后改选「硬拉」录 5 下时，0.4.5 漏记 0 个硬拉：原始包有 537 s 墙钟断流
@@ -162,17 +181,19 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
 - App：**0.4.7 / build 10**（12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
-  `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
+  `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/目标次数/备注；
+  1B 起组号由「开始本组」自动生成，手动组序号入口移除，旧档字段仍可读）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
 - 引擎：`continuousRepsEnabled=false`（全局 opt-in；选「硬拉」时 App 自动打开）；`rolloverMinimumDistance=0.30 m` 修准备晃动/起杠片段误切；`rolloverQuietTopTime=0.20 s` + `rolloverQuietTopVelocityFraction=0.7` 在正速度偏置下按顶部安静平台兜底切分；墙钟断流 >2 s 时重新校准重力并保留 rep 序号；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开）。竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。见 `docs/REP-SEMANTICS.md`。**连续组/硬拉只有合成/单元测试与开发集回放，没有真机 validation；默认下 12-15b 5 rep / 32.0 mm 基线不变。**
 - 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」
-  「注意疲劳」等无依据建议；速度分区只对竖直完成组均速显示；水平标 Beta。见
+  「注意疲劳」等无依据建议；速度分区只对竖直完成次均速显示；水平标 Beta。见
   `docs/PRODUCT-STATUS.md`、`docs/OPEN-DECISIONS.md`、`docs/DISTRIBUTION.md`。
 - 统计/口径：`docs/METRIC-CONTRACT.md`、`docs/STATISTICS.md`、`docs/SCHEMA-V3.md`、
   `docs/DEVICE-REGISTERS.md`；`Tools/metric_stats.py`（bias/MAE/Deming/Bland–Altman/bootstrap，
   `--gauge-rr` 做装夹 R&R）。10 个盲点的逐条状态见 `docs/AUDIT-2026-12-23.md`。
 - 没修的（需要物理实验或 owner 决定）：真机装夹 R&R、拉线编码器 L2 参考、滚动快门、
-  EB00 寄存器、TestFlight/法务、VL/power。见 `docs/AUDIT-2026-12-23.md` 与 `docs/OPEN-DECISIONS.md`。
+  EB00 寄存器、TestFlight/法务、power；VL 已有组级提示但薄验证/语音开放待做。
+  见 `docs/AUDIT-2026-12-23.md` 与 `docs/OPEN-DECISIONS.md`。
 
 - App 0.3.0 起：记录页读 `Documents/sessions/` 的全部存档。
   记录页现在列出每场训练（含只有 `_capture.json` 的无动作采集），右上「导出数据」导出合并 CSV
@@ -190,7 +211,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   本轮先只拍设备线，光学线按需再补。
 - 设备线数据拿到后：按敲杆尖峰对齐 → 残差 / RMS / 相位差 / scale，再谈验收。
 - **动作方向入口（2026-12-22）**：训练页顶部「竖直 / 水平」分段，持久化在
-  `@AppStorage("mfx.motionMode")`，默认竖直；录制中不切轴，选择排队到下一组；
+  `@AppStorage("mfx.motionMode")`，默认竖直；本组进行中不切轴，选择排队到本组结束；
   切方向会新开一场（旧组先按旧模式归档）。
   记录页对 JSON 里 `motionMode=horizontal` 的会话加「水平」标签，旧会话按竖直（不显示）。
   **水平模式 v1 = 雪橇推单向**：引擎侧 `MFXMotionMode.horizontal` + 水平轴学习已落地，

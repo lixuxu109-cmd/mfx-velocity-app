@@ -20,6 +20,8 @@ import MFXCore
 //   --settle-quiet N            settleQuietTime in seconds
 //   --arming-quiet N            armingQuietTime in seconds
 //   --quiet-threshold N         quietThreshold in LSB
+//   --recorded-config           replay using provenance.measurementConfig
+//                               (fails on archives that do not carry it)
 //   --json                      print one machine-readable JSON object
 //   --debug                     engine debug events to stderr
 //   --discards                  print discard events (human output)
@@ -64,6 +66,9 @@ struct ReplayOptions {
     var settleQuiet: Double?
     var armingQuiet: Double?
     var quietThreshold: Double?
+    var travelScaleSpecified = false
+    var motionModeSpecified = false
+    var recordedConfig = false
 }
 
 // Parse options and positionals in one pass so option order never shifts the
@@ -110,12 +115,16 @@ func parseReplayOptions(_ argv: [String]) -> ReplayOptions {
                 optionError("--travel-scale requires a positive number\n")
             }
             options.travelScale = value
+            options.travelScaleSpecified = true
         case "--mode":
             let raw = nextValue(for: arg, "requires horizontal or vertical")
             guard let mode = MFXMotionMode(rawValue: raw.lowercased()) else {
                 optionError("--mode requires horizontal or vertical\n")
             }
             options.motionMode = mode
+            options.motionModeSpecified = true
+        case "--recorded-config":
+            options.recordedConfig = true
         case "--continuous", "--concentric-first":
             let raw = nextValue(for: arg, "requires 0 or 1")
             guard raw == "0" || raw == "1" else {
@@ -167,8 +176,6 @@ func parseReplayOptions(_ argv: [String]) -> ReplayOptions {
 }
 
 let options = parseReplayOptions(Array(CommandLine.arguments.dropFirst()))
-let motionMode = options.motionMode
-let travelScale = options.travelScale
 let jsonMode = options.json
 let usage = """
 usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [options]
@@ -181,6 +188,7 @@ options (any order, before/after/interleaved with the positionals):
   --settle-quiet N            settleQuietTime in seconds (default 1.2)
   --arming-quiet N            armingQuietTime in seconds (default 0.6)
   --quiet-threshold N         quietThreshold in LSB (default 800)
+  --recorded-config           replay using provenance.measurementConfig; fails on old archives
   --json                      print one machine-readable JSON object
   --debug                     engine debug events to stderr
   --discards                  print discard events (human output only)
@@ -193,42 +201,98 @@ if options.wantsHelp || options.positional.isEmpty {
     exit(options.wantsHelp ? 0 : 2)
 }
 let positionals = options.positional
-guard let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: positionals[0]))) as? [String: Any],
+guard let inputData = try? Data(contentsOf: URL(fileURLWithPath: positionals[0])),
+      let root = try? JSONSerialization.jsonObject(with: inputData) as? [String: Any],
       let raw = root["raw"] as? [[String: Any]] else {
     FileHandle.standardError.write(Data(usage.utf8))
     exit(2)
 }
-let scale = positionals.count > 1 ? (Double(positionals[1]) ?? 0.0305) : 0.0305
-let gyroEnabled = positionals.count > 2 ? (positionals[2] != "0") : true
-let signs: [Double] = {
-    guard positionals.count > 4 else { return [1, 1, 1] }
-    let parts = positionals[4].split(separator: ",").compactMap { Double($0) }
-    return parts.count == 3 ? parts : [1, 1, 1]
-}()
-
-let gyroOrderShift = positionals.count > 5 ? (Double(positionals[5]) ?? 0) : 0
 
 let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
-recorder.engine.gyroscopeScale = scale
-recorder.engine.gyroscopeEnabled = gyroEnabled
-recorder.engine.gyroscopeAxisSigns = signs
-recorder.engine.scale = travelScale
-recorder.engine.motionMode = motionMode
 
-// Optional engine switches that a validation manifest can override. When the
-// flag is absent the engine's own default applies (continuousRepsEnabled is
-// off by default after the 2026-12-15b regression).
-if let continuous = options.continuous {
-    recorder.engine.continuousRepsEnabled = continuous
+// `--recorded-config` is an exact-replay path: it refuses to guess a config
+// for old archives, and it refuses to mix the recorded config with overrides.
+// That keeps "same raw + same recorded config" reproducible without silently
+// changing one field while reporting another.
+var recordedConfiguration: MFXMeasurementConfiguration?
+if options.recordedConfig {
+    guard positionals.count == 1 else {
+        optionError("--recorded-config takes only the session path as a positional\n")
+    }
+    let conflicts: [String] = [
+        options.travelScaleSpecified ? "--travel-scale" : nil,
+        options.motionModeSpecified ? "--mode" : nil,
+        options.continuous != nil ? "--continuous" : nil,
+        options.concentricFirst != nil ? "--concentric-first" : nil,
+        options.accelGains != nil ? "--accel-gains" : nil,
+        options.settleQuiet != nil ? "--settle-quiet" : nil,
+        options.armingQuiet != nil ? "--arming-quiet" : nil,
+        options.quietThreshold != nil ? "--quiet-threshold" : nil
+    ].compactMap { $0 }
+    guard conflicts.isEmpty else {
+        optionError("--recorded-config cannot be combined with: \(conflicts.joined(separator: ", "))\n")
+    }
+    guard let provenance = root["provenance"] as? [String: Any],
+          let object = provenance["measurementConfig"] as? [String: Any] else {
+        optionError("--recorded-config: session has no provenance.measurementConfig (old archive; configuration unknown)\n")
+    }
+    do {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        recordedConfiguration = try JSONDecoder().decode(
+            MFXMeasurementConfiguration.self,
+            from: data
+        )
+    } catch {
+        optionError("--recorded-config: cannot decode provenance.measurementConfig: \(error)\n")
+    }
 }
-if let concentricFirst = options.concentricFirst {
-    recorder.engine.concentricFirstAllowed = concentricFirst
+
+let gyroOrderShift: Double
+if let recordedConfiguration {
+    do {
+        try recorder.engine.apply(recordedConfiguration)
+    } catch {
+        optionError("--recorded-config: \(error.localizedDescription)\n")
+    }
+    gyroOrderShift = 0
+} else {
+    let inputScale = positionals.count > 1 ? (Double(positionals[1]) ?? 0.0305) : 0.0305
+    let inputGyroEnabled = positionals.count > 2 ? (positionals[2] != "0") : true
+    let inputSigns: [Double] = {
+        guard positionals.count > 4 else { return [1, 1, 1] }
+        let parts = positionals[4].split(separator: ",").compactMap { Double($0) }
+        return parts.count == 3 ? parts : [1, 1, 1]
+    }()
+    gyroOrderShift = positionals.count > 5 ? (Double(positionals[5]) ?? 0) : 0
+
+    recorder.engine.gyroscopeScale = inputScale
+    recorder.engine.gyroscopeEnabled = inputGyroEnabled
+    recorder.engine.gyroscopeAxisSigns = inputSigns
+    recorder.engine.scale = options.travelScale
+    recorder.engine.motionMode = options.motionMode
+
+    // Optional engine switches that a validation manifest can override. When
+    // the flag is absent the engine's own default applies.
+    if let continuous = options.continuous {
+        recorder.engine.continuousRepsEnabled = continuous
+    }
+    if let concentricFirst = options.concentricFirst {
+        recorder.engine.concentricFirstAllowed = concentricFirst
+    }
+    if let settle = options.settleQuiet { recorder.engine.settleQuietTime = settle }
+    if let arm = options.armingQuiet { recorder.engine.armingQuietTime = arm }
+    if let quiet = options.quietThreshold { recorder.engine.quietThreshold = quiet }
+    if let gains = options.accelGains { recorder.engine.accelerometerAxisGains = gains }
 }
-// Tuning experiments: override the quiet gates (defaults: settle 1.2 s, arm 0.6 s).
-if let settle = options.settleQuiet { recorder.engine.settleQuietTime = settle }
-if let arm = options.armingQuiet { recorder.engine.armingQuietTime = arm }
-if let quiet = options.quietThreshold { recorder.engine.quietThreshold = quiet }
-if let gains = options.accelGains { recorder.engine.accelerometerAxisGains = gains }
+
+// Everything below reports the values actually active in the engine.
+let scale = recorder.engine.gyroscopeScale
+let gyroEnabled = recorder.engine.gyroscopeEnabled
+let signs = recorder.engine.gyroscopeAxisSigns
+let travelScale = recorder.engine.scale
+let motionMode = recorder.engine.motionMode
+let activeConfiguration = recordedConfiguration
+    ?? MFXMeasurementConfiguration(engine: recorder.engine)
 if options.debug {
     recorder.engine.debugEvent = { message in
         FileHandle.standardError.write(Data(("DEBUG " + message + "\n").utf8))
@@ -308,6 +372,9 @@ if jsonMode {
         "motionMode": motionMode.rawValue,
         "horizontalAxis": recorder.engine.horizontalAxis ?? NSNull(),
         "config": [
+            "configSource": recordedConfiguration == nil ? "flags" : "provenance",
+            "measurementProfileID": activeConfiguration.measurementProfileID,
+            "measurementConfigID": activeConfiguration.configID,
             "gyroScale": scale,
             "gyroEnabled": gyroEnabled,
             "gyroAxisSigns": signs,
@@ -315,7 +382,11 @@ if jsonMode {
             "travelScale": travelScale,
             "motionMode": motionMode.rawValue,
             "continuousRepsEnabled": recorder.engine.continuousRepsEnabled,
-            "concentricFirstAllowed": recorder.engine.concentricFirstAllowed
+            "concentricFirstAllowed": recorder.engine.concentricFirstAllowed,
+            "accelerometerAxisGains": recorder.engine.accelerometerAxisGains,
+            "rolloverMinimumDistance": recorder.engine.rolloverMinimumDistance,
+            "rolloverQuietTopTime": recorder.engine.rolloverQuietTopTime,
+            "rolloverQuietTopVelocityFraction": recorder.engine.rolloverQuietTopVelocityFraction
         ],
         "reps": repObjects,
         "discardReason": recorder.lastDiscardMessage ?? NSNull(),

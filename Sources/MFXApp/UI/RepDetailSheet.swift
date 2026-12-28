@@ -86,7 +86,7 @@ struct RepDetailSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(String(format: "第 %02d 组", rep.index))
+                Text(String(format: "第 %02d 次", rep.index))
                     .font(Typeface.paperChinese(22, weight: .bold))
                     .tracking(2)
                     .foregroundStyle(Paper.ink)
@@ -186,7 +186,7 @@ struct RepDetailSheet: View {
             }
 
             if rep.waveform.count < 2 {
-                Text("这一组没有保存波形（旧版本记录）。")
+                Text("这一次没有保存波形（旧版本记录）。")
                     .font(Typeface.paperChinese(11))
                     .foregroundStyle(Paper.dim)
                     .padding(.vertical, 24)
@@ -232,12 +232,12 @@ struct RepDetailSheet: View {
 
     private var completeCycleHeadline: String {
         isHorizontal
-            ? "静置分隔的 \(rep.descentDriveCycles) 段推进，记为 1 组"
+            ? "静置分隔的 \(rep.descentDriveCycles) 段推进，记为 1 次"
             : "下降 → 上升循环 \(rep.descentDriveCycles) 次，是一次完整动作"
     }
 
     private var concentricFirstHeadline: String {
-        "向心优先：测量窗从起杠上升开始，记为 1 组"
+        "向心优先：测量窗从起杠上升开始，记为 1 次"
     }
 
     private var mergedCycleHeadline: String {
@@ -259,7 +259,7 @@ struct RepDetailSheet: View {
     private var mergedCycleFootnote: String {
         isHorizontal
             ? "两次推进之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度按合计值显示，不代表单次成绩。"
-            : "两组之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度都按两次动作合计，不代表单次成绩。"
+            : "两次之间静置不足 0.8 s 时会被并成一条，本条的速度/幅度都按两次动作合计，不代表单次成绩。"
     }
 
     private var footnote: some View {

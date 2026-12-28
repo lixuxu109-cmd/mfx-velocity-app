@@ -23,7 +23,8 @@
   新指标 **不进 CSV**，只在 JSON。
 - 可见精度（v0.4 UI）：速度类（实时瞬时、峰值、MCV、MPV）2 位小数；幅度/位移
   3 位小数；时长 2 位；标定系数 4 位小数。**显示位数不是准确度，也不是不确定度**。
-  VL 不在 UI 显示（未实现）。
+  1B 起训练页的组面板显示 VL（1 位小数）；VL 语音提示受运行质量门与薄验证
+  证据门双重约束，见 §2.3。
 - 任何结论都要带设备、装夹、负荷、动作、算法/标定版本；同一场里的
   “最好一组”不是测量真值。
 
@@ -66,26 +67,57 @@
 
 | 指标 | 定义 | 本版状态 |
 |---|---|---|
-| **VL（velocity loss）** | 同一组/同一动作内的速度损失，候选定义 `VL_n = (V_best_so_far − V_n) / V_best_so_far × 100%`，`V` 是选定的向心速度（建议明确写用 MCV 还是 MPV；一般用 MCV，先声明再算）。分母不得为 0；第 1 组没有 VL。 | **未实现**。本版不计算、不存档 VL。需要组内多 rep 和稳定的 baseline，不能由单个 rep 推断。 |
+| **VL（velocity loss）** | `VL_n = (V_best_previous_valid − MCV_n) / V_best_previous_valid × 100%`，基线是本组**此前最好**的通过质量门的 MCV（不是含当前 rep 的 best-so-far，也不是第 1 次）；首个有效 rep 无 VL，负值表示新高。 | **1B 已实现**并写入 `training.sets[].reps[]`；质量门失败后基线冻结、该组不再播报 VL。默认阈值 20%，见 §2.3。 |
 | **power** | 机械功率近似 `P ≈ m · g · v̄`（W），`v̄` 是所选平均速度（建议明确 MCV；若用 MPV 要标注）；`m` 来自 `metadata.loadKg`，不是仪器测的力。 | **未实现**。需要 load；`loadKg` 缺失时不计算。**不是功率计**：忽略加速度项、制动、离心功和身体质量，不能对外宣称“功率测量”。 |
 | **相对负荷** | 可选的 `loadKg / 体重` 或 %1RM | 未实现（本版无体重 / 1RM 字段） |
 | **平均速度区间** | VelocityZone 是 UI 分区（见 `VelocityZone.swift`），不是统计量 | 现有，另议 |
 
-### 2.3 数据 provenance（归档自描述）
+### 2.3 组级训练状态、VL 门与语音（1B）
+
+- **模型**：`workout → sets[] → reps[]` 存在会话 JSON 的可选 `training` 块
+  （[SCHEMA-V3.md](SCHEMA-V3.md) §1.2）。组编号由显式「开始本组」自动生成，
+  「结束本组」才写 `endedAt`；达到目标次数或 VL 阈值**不自动结束组**。
+- **VL 基线**：仅通过运行质量门的 rep 可更新本组最好 MCV；首个有效 rep 不计算
+  VL。门失败后本组 VL 语音暂停、基线冻结，后续 rep 记录
+  `setAdviceSuspended`，直到显式开下一组。
+- **运行质量门**（fail-closed）：缺少有效陀螺/三轴增益标定或姿态基准、未知配置、
+  非标准深蹲/非竖直模式/未验证配置、无效 MCV、组内断流、组内姿态变化超限、
+  组内测量配置变化都会拒绝 VL 播报；原因逐 rep 写入 `qualityReasons`，组级
+  原因写入 `gateReasons`。这是明确的运行条件门，**不是通用置信度分数，也不是
+  精度证明**。
+- **阈值**：默认 20%（可配 1–100）；`nearThresholdMarginPercent` 默认 5 个百分点
+  （阈值下沿 5pp 内算“接近”）；姿态变化门限默认 10°（临时值，待薄验证冻结）。
+  `nearThresholdAnnounced` / `endSetSuggested` 每组各自最多触发一次。
+- **语音**：只在 rep 完成或组状态变化时产生 `本次完成` / `接近阈值` /
+  `建议结束本组` / `本组结束`；不读实时瞬时速度，可静音。VL 语音（中间两个）
+  按既定顺序要等薄验证判定后才正式开放；默认关闭，验证期间可用
+  `-mfx-enable-vl-voice` 内部试用。`本次完成`/`本组结束` 不受这个证据门影响。
+
+### 2.4 数据 provenance（归档自描述）
 
 每个由 App 写出的 JSON（有 rep 的 `mfx_<ts>.json` 和只有 raw 的
 `mfx_<ts>_capture.json`）在 schema 3 带 `provenance`：
 `appVersion`、`appBuild`、`appCommit`（可为空）、`deviceModel`、`deviceFirmware`、
 `deviceSerial`、`travelScale`、`motionMode`、`gyroscopeEnabled`、`gyroscopeScale`、
 `gyroscopeAxisSigns`、`settleQuietTime`、`armingQuietTime`、
-`continuousRepsEnabled`、`concentricFirstAllowed`、`recordedAt`（ISO 8601）。
+`continuousRepsEnabled`、`concentricFirstAllowed`、`recordedAt`（ISO 8601），以及
+1A 起的完整 `measurementConfig` 快照（含 `configID`、`measurementProfileID`、
+`accelerometerAxisGains`、标定描述、rollover 与其他全部生效引擎参数；字段见
+[SCHEMA-V3.md](SCHEMA-V3.md) §1.1）。`configID` 改变等价于任一生效测量语义/
+参数/标定改变；只改 app 版本或界面不改变它。
 设备身份来自标准 BLE Device Information 0x180A（Model 2A24 / Serial 2A25 /
 Firmware 2A26 / Manufacturer 2A29）；字段可缺，缺了就是 `null`/省略，不能
 从设备名反推固件。
 
+旧档没有 `measurementConfig` 时，配置是**未知**，不能由 app 版本、旧平铺字段
+或默认值补算 `configID`；这类历史不能进入“同配置”趋势或逐参数回放。
+
 `metadata` 是训练上下文（`athlete`、`exercise`、`loadKg`、`setIndex`、
 `repsTarget`、`notes`），与 provenance（测量系统状态）分开存。旧 schema 1/2
 文件没有这两个块，读取时按“垂直模式、无 metadata/provenance、MPV = MCV”兼容。
+1B 起的 `training`（workout/sets/reps、VL 与门限原因）是另一个顶层可选块，
+不混入 provenance 或 metadata；旧档缺失为 `nil`。字段和语义见
+[SCHEMA-V3.md](SCHEMA-V3.md) §1.2。
 
 > **回退语义**：`MFXRepRecord` / `RepSummary` 的 `meanPropulsiveVelocity`
 > 初始化参数默认是 `nil`，内部存为 `meanVelocity`；`propulsiveTime` 默认 0、
