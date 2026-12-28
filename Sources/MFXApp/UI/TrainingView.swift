@@ -141,7 +141,7 @@ struct TrainingView: View {
             activate(pending)
         }
         // The recorder owns reset / session switching; mirror whichever
-        // exercise context it ends up with into the engine's deadlift flag.
+        // exercise context it ends up with into the engine's deadlift opt-ins.
         .onChange(of: session.metadata) { _, metadata in
             applyExerciseFlag(for: metadata)
         }
@@ -701,11 +701,15 @@ struct TrainingView: View {
 
     // MARK: - Motion direction plumbing
 
-    /// Deadlift-style lifts start with an ascent (no prior descent). The
-    /// engine only emits those reps when `concentricFirstAllowed` is set; the
-    /// exercise picker in「本场信息」is the single place that turns it on.
+    /// Deadlift-style lifts start with an ascent (no prior descent) and
+    /// touch-and-go sets have no 1.2 s quiet gap between reps. The engine
+    /// needs both `concentricFirstAllowed` and `continuousRepsEnabled`; the
+    /// exercise picker in「本场信息」is the single place that turns them on.
     private func applyExerciseFlag(for metadata: MFXSessionMetadata) {
-        session.engine.concentricFirstAllowed = SessionExercisePresentation.isDeadlift(metadata.exercise)
+        SessionExercisePresentation.applyEngineFlags(
+            exercise: metadata.exercise,
+            to: session.engine
+        )
     }
 
     /// Adopt the persisted direction without starting a new session: the view
@@ -752,7 +756,7 @@ struct TrainingView: View {
 ///
 /// It only edits `session.metadata` through the recorder. The recorder owns
 /// reset/switch lifecycle, so this view never clears or copies context on its
-/// own. Choosing 硬拉 mirrors `concentricFirstAllowed` onto the engine.
+/// own. Choosing 硬拉 mirrors the exercise's engine opt-ins onto the engine.
 struct SessionInfoSheet: View {
     @EnvironmentObject private var session: MFXSessionRecorder
     @Environment(\.dismiss) private var dismiss
@@ -789,7 +793,7 @@ struct SessionInfoSheet: View {
                     }
 
                     if SessionExercisePresentation.isDeadlift(exerciseKey) {
-                        Text("硬拉 → 向心优先：测量窗可从起杠上升开始，没有离心下降段。")
+                        Text("硬拉 → 向心优先 + 连续组（试验）：测量窗可从起杠上升开始，连续组按顶部切分为多个 rep。尚未做真机精度验证，不承诺精度。")
                             .font(.caption)
                             .foregroundStyle(Instrument.dim)
                     }
@@ -916,8 +920,7 @@ struct SessionInfoSheet: View {
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes
         )
         session.setMetadata(metadata)
-        session.engine.concentricFirstAllowed =
-            SessionExercisePresentation.isDeadlift(metadata.exercise)
+        SessionExercisePresentation.applyEngineFlags(exercise: metadata.exercise, to: session.engine)
         dismiss()
     }
 }
@@ -979,6 +982,17 @@ enum SessionExercisePresentation {
         key == "deadlift" || key == "硬拉"
     }
 
+    /// Single source of truth for the exercise-driven engine opt-ins. 硬拉
+    /// needs concentric-first promotion (a floor lift starts with an ascent)
+    /// and continuous-set segmentation (touch-and-go reps have no quiet pause).
+    /// Both stay off for every other exercise; neither is precision-validated
+    /// yet. Setting the flags does not reset the engine or clear reps.
+    static func applyEngineFlags(exercise key: String?, to engine: MFXMotionEngine) {
+        let deadlift = isDeadlift(key)
+        engine.concentricFirstAllowed = deadlift
+        engine.continuousRepsEnabled = deadlift
+    }
+
     static func isSledPush(_ key: String?) -> Bool {
         key == "sledPush" || key == "雪橇推"
     }
@@ -994,7 +1008,7 @@ enum SessionExercisePresentation {
         var parts: [String] = []
         if let key = metadata.exercise, !key.isEmpty {
             let name = label(for: key) ?? key
-            parts.append(isDeadlift(key) ? "\(name)（向心优先）" : name)
+            parts.append(isDeadlift(key) ? "\(name)（向心优先 + 连续组·试验）" : name)
         }
         if let load = metadata.loadKg {
             let text = weightText(load)

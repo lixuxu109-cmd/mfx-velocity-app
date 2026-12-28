@@ -31,7 +31,8 @@
 2026-12-15b 真会话回放（`bench/accuracy_bench.py`）从 5 个 rep 变成 **12 个**（多抓 7、
 5 组全部配对错位、幅度 MAE 32 mm → 572 mm）；17–20 s 的准备晃动被切成多个小 rep，
 真实 reps 也被从中劈开。合成半正弦剖面通过不代表真波形通过。因此**默认改回 `false`**，
-等连续组算法/协议在真数据上验证后再作为显式 opt-in 打开。开关打开时：
+2026-12-28 又修掉了这 7 个准备晃动片段（见下面第 7 步和新门限）；真机 validation 仍未完成，
+所以全局默认仍为 `false`，只有 App 选「硬拉」时按动作打开。开关打开时：
 
 1. 捕获中（`repPhase == 2`）一旦见过**真正的向心上升** ——
    `integratedVelocity ≥ velocityTrigger`（0.08 m/s）或（`integratedVelocity > 0` 且
@@ -53,17 +54,25 @@
    才进入捕获（不 trim，保留完整下降段）。若到顶后只是停住、没有上升（单次深蹲的积分平滑
    残余常留下 −0.10 m/s 左右的负速度），候选会在 `candidateQuietTimeout = 0.3 s` 静置后
    静默丢弃，**不产生假 rep / 假 discard**。
-7. 最后一段仍走原来的静置结算（1.2 s）。被丢弃的段（`tooLong` / `tooFewSamples` /
+7. **rollover 小片段门限**：rollover 切出的段，以及从 rollover 顶部打开、后来走静置结算的
+   候选段，都必须通过 `rolloverMinimumDistance`（默认 **0.25 m**）。12-15b 的开杠准备
+   晃动被切成 7 个 0.139–0.230 m 的片段，旧 `minimumDistance = 0.08 m` 放过了它们；
+   0.25 m 落在准备晃动（≤0.23 m）与真连续段（0.62–0.96 m）之间，真段保留。不通过时
+   按 `.tooSmall` 丢弃。非 rollover 段（idle 起步与 `continuousRepsEnabled=false` 整条
+   旧路径）仍只用 0.08 m，因此默认基线不变。
+8. 最后一段仍走原来的静置结算（1.2 s）。被丢弃的段（`tooLong` / `tooFewSamples` /
    `tooSmall` / `mergedCycles`）也照常 `onDiscard`；状态机已经切到下一段候选，不会卡死。
 
 `continuousRepsEnabled = false` 完整恢复旧路径：整段一个窗口、1.2 s 静置、≥2 循环
 `mergedCycles` 丢弃。
 
-**行为变更**：默认 `true` 后，连续做的一组（中间没有 1.2 s 静置）会变成 N 个 rep，而不是
+**行为变更（连续组打开时）**：连续做的一组（中间没有 1.2 s 静置）会变成 N 个 rep，而不是
 0 rep + mergedCycles 丢弃；单次深蹲在顶部若平滑积分残余越过 −0.08 m/s 会在顶部提前结算
 （指标与静置结算基本一致）。因此**必须在 L1 validation 上重新验证**；旧验收数字（两次
 rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousRepsEnabled=false` 可用于
-回退对照。
+回退对照。2026-12-28 起 12-15b 用 `--continuous 1` 回放固定为 **5 个真 rep**（7 个准备
+晃动片段被 `.tooSmall` 拒绝）；12-25 + gyro/gains 为 10（5 正常 + 5 连续），12-28 153301
+为 5。App 选「硬拉」时同时打开连续组和向心优先，其他动作仍默认关闭。
 
 ## 3. 向心优先：`concentricFirstAllowed`（默认 `false`）
 
@@ -71,6 +80,10 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 - `true` 时，候选在上行也可以直接升级：`integratedVelocity ≥ velocityTrigger` 或
   `linear ≥ triggerThreshold`。窗口起点仍是**最后一个静置样本**（最低点），所以整段
   bottom → top 上升就是向心段；`MFXRepRecord.concentricFirst = true`。
+- **App 接线（2026-12-28）**：选「硬拉」时同时把 `concentricFirstAllowed` 与
+  `continuousRepsEnabled` 设为 `true`；选其他动作时两者恢复 `false`。连续硬拉组第一下
+  `concentricFirst=true`；同一组后续每下在窗口内含下降→上升，`concentricFirst=false`。
+  `testContinuousDeadliftSetKeepsConcentricFirstOnlyForTheFirstRep` 固定了 3 下合成行为。
 - 这类窗口的两端是"底 → 顶"，不是深蹲的"顶 → 底 → 顶"：若仍用两端点连线去趋势，正好会把
   要测的上升清零。因此 **concentric-first 窗口不去趋势，直接用位置积分曲线**（其余窗口
   照旧去趋势）。
@@ -110,8 +123,9 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `continuousRepsEnabled` | `false`（12-24 起） | **opt-in**：打开后连续组按顶部切成 N rep（行为变更，需重验）；默认 = 旧的 5 rep 基线（2026-12-15b 回放已复核）。打开前必须读 §2 的 12-24 回归说明 |
+| `continuousRepsEnabled` | `false`；App 选「硬拉」时自动 `true` | **opt-in**：打开后连续组按顶部切成 N rep（行为变更，需重验）；2026-12-15b 回放已复核默认 5 rep / 32.0 mm 基线不变，打开后 2026-12-28 起为 5 个真 rep（12-24 的 5→12 回归见 §2）。真机 validation 仍未完成 |
 | `rolloverConfirmTime` | `0.10 s` | 新增；掉头条件需持续这么久才切；不是动作门限 |
+| `rolloverMinimumDistance` | `0.25 m` | 仅 rollover 切出/从顶部续上的段使用；拒绝 12-15b 的 0.139–0.230 m 准备晃动片段。老的 `minimumDistance = 0.08 m` 对 idle 起步与连续组关闭路径不变 |
 | `concentricFirstAllowed` | `false` | 旧深蹲验证集不受影响；硬拉类按动作启用后再验 |
 | `velocityTrigger` / `triggerThreshold` | `0.08 m/s` / `3000 LSB` | 沿用；rollover 的见顶/掉头与确认只借用这两个门限，没有新门限 |
 | `settleQuietTime` / `maximumRepDuration` / 最小样本·距离·峰值 | `1.2 s` / `6 s` / 10 / 0.08 m / 0.12 m/s | 未改 |
@@ -121,10 +135,11 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
 
 ## 6. 不支持 / 已知限制
 
-- **连续甩动 / 搬动 / 走动也可能被切成多个 rep**：当前信号上与真实连续组无法区分（测试里
+- **连续甩动 / 搬动 / 走动也可能被切成多个 rep**（幅度 > `rolloverMinimumDistance` 时）：
+  当前信号上与真实连续组无法区分（测试里
   8 s、±8000 LSB 的摇晃在开关打开时切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`；默认
   `continuousRepsEnabled=false` 时回到 `tooLong`）。2026-12-15b 真会话也证实了这种误切。
-  引擎没有"开始组/结束组"边界或质量
+  0.139–0.230 m 的准备晃动已由 0.25 m 门限抑制，但大摆动仍可能误切。引擎没有"开始组/结束组"边界或质量
   模型；需要用户分组 / 后续质量模型来约束。已在现有 `testLongMovement...` 中锁定两种行为。
 - **水平模式不做连续切分**：仍是静置分隔的单窗口；`reversalSplit` 保持 `false`，划船机
   往返（出发再回来）不拆分；滚杆 / 传感器自转不在动作内补偿。见 HORIZONTAL-MODE.md。
@@ -143,3 +158,20 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   （区分甩动）；顶后停顿、回弹的显式状态；`reversalSplit`（水平往返）；用真实杆数据验证
   MPV 的制动点与 a_lin 噪声；`docs/METRIC-CONTRACT.md`（`MFXRepRecord` 注释里的引用）若
   由 contract 任务补上，以本文 §4 的字段定义为准。
+
+## 7. 长时间断流后的恢复（2026-12-28）
+
+- 传感器停流几分钟后恢复时，包计数器可能只前进 2–3 个计数（设备时间只过 ~0.06 s），
+  但墙钟 `arrival` 已经过去 537 s。录制层现在发现**任一输入包之间的墙钟间隔 > 2.0 s**
+  就调用 `engine.resumeAfterStreamGap()`：保存 `repCount`、清掉 gravity / calibration /
+  capture / candidate / settle / gyro timing 状态，再恢复 `repCount`；所有配置（连续组、
+  向心优先、陀螺/加速度计标定、模式、门限）不变。随后约 1.2 s 静止重新学习重力方向。
+- **实例**：2026-12-28 15:33 场在 0.4.5 的深蹲之后再录 5 个硬拉（同一场、9 分钟后），
+  原始包在 arrival 45.22→582.40 s 有 537 s 断流，设备时间只 45.18→45.24 s。旧引擎沿用
+  深蹲时冻结的重力方向，硬拉窗口速度一路积到 −345 m/s，`ascentSeen` 永不成立 → App
+  存的是旧的 5 个深蹲，5 个硬拉漏记。把断流后的 36 s 单独回放可得 5 个硬拉；修复后
+  整场回放 = **10 个**（5 深蹲 + 5 硬拉，硬拉起点 56.65/61.00/65.62/69.67/74.09 s）。
+- 注意原始包 `t` 仍按设备包时钟压缩（不会凭空插入 537 s）；`arrival` 保留墙钟差，离线分析
+  必须用 `arrival` 识别这类断流。选择不同动作时 App/Recorder 会先归档旧场再新开一场
+  （实现见 `MFXSessionRecorder.setMetadata`），因此正常换动作不会再把两场混在一个
+  archive 里。此修复属于数据完整性与检测门，不是精度验证。

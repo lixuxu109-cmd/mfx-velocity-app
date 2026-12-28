@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-24。
+> 最后核对：2026-12-28。
 
 ## 1. 这是什么
 
@@ -135,22 +135,31 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-23）
+## 9. 当前状态（2026-12-28 最新）
 
 **v0.4（2026-12-23，10 个盲点修复）**
+
+- **2026-12-28 最新（0.4.6 / build 9）**：
+  标准 5 次深蹲（顶部停 2–3 s）在 0.4.5/8 真机达成 5/5（12-28 15:33 场，无视频真值）。
+  同一场随后改选「硬拉」录 5 下时，0.4.5 漏记 0 个硬拉：原始包有 537 s 墙钟断流
+  （arrival 45.22→582.40 s，设备时间只 45.18→45.24 s），引擎仍用深蹲时冻结的重力方向。
+  **0.4.6 修复**：录层任一包墙钟间隔 >2 s 调 `engine.resumeAfterStreamGap()` 重新校准重力
+  并保留 rep 序号/配置；整场回放由 5 个深蹲恢复为 5 深蹲 + 5 硬拉 = 10 个（硬拉 56.65–
+  74.09 s，幅度 0.519–0.613 m）。同时 `rolloverMinimumDistance = 0.25 m` 拒绝连续组
+  把 12-15b 开杠准备晃动切成 7 个假 rep（continuous on 12→5 个真 rep；12-25 仍 10、
+  12-28 仍 5）；连续组全局默认仍 false，App 选「硬拉」时同时打开向心优先 + 连续组（试验）。
+  切换已填写的动作会归档旧场并新开一场，避免旧深蹲 rep 被改标成硬拉。详见
+  `docs/REP-SEMANTICS.md` §2/§7、`docs/ANALYSIS-2026-12-28-continuous-gap-deadlift.md`。
+  **没有真机 validation / 视频真值，硬拉与连续组的精度仍不能宣称。**
 
 - **12-24 追加**：`docs/MASTER-PLAN.md`（全动作采集的全局规划：16 类动作 × 六个能力层 × 阶段）、
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.4.2 / build 5**（12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.4.6 / build 9**（12-28 连续组/断流修复；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/组序号/目标次数/备注）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
-- 引擎：`continuousRepsEnabled=false`（opt-in；2026-12-24 用 2026-12-15b 真数据回归发现默认开
-  会把 5 rep 切成 12 个，已改回默认关）；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开，
-  允许向心优先 rep）；竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。
-  见 `docs/REP-SEMANTICS.md`。**只有合成/单元测试，没有真机 validation；默认下已复核 5 rep /
-  32.0 mm 基线不变。**
+- 引擎：`continuousRepsEnabled=false`（全局 opt-in；选「硬拉」时 App 自动打开）；`rolloverMinimumDistance=0.25 m` 修 12-15b 准备晃动误切；墙钟断流 >2 s 时重新校准重力并保留 rep 序号；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开）。竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。见 `docs/REP-SEMANTICS.md`。**连续组/硬拉只有合成/单元测试与开发集回放，没有真机 validation；默认下 12-15b 5 rep / 32.0 mm 基线不变。**
 - 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」
   「注意疲劳」等无依据建议；速度分区只对竖直完成组均速显示；水平标 Beta。见
   `docs/PRODUCT-STATUS.md`、`docs/OPEN-DECISIONS.md`、`docs/DISTRIBUTION.md`。

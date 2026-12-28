@@ -306,6 +306,16 @@ public final class MFXMotionEngine {
     public var minimumRepSamples = 10
     /// Smallest travel (metres) that counts as a rep.
     public var minimumDistance: Double = 0.08
+    /// Smallest travel (metres) for a continuous-set rollover segment. Applied
+    /// to segments cut and emitted at a rollover top and to a continuation
+    /// candidate opened there (even when it later closes through the quiet
+    /// settle path). Reps that start from idle quiet keep `minimumDistance`,
+    /// so the default-off path is untouched. Real 12-15b setup/unracking
+    /// wobble was sliced by rollover into 0.139–0.230 m segments that still
+    /// passed 0.08 m; those are handling fragments, not reps. Genuine
+    /// continuous reps in the real sessions are 0.62–0.96 m, far above this
+    /// floor.
+    public var rolloverMinimumDistance: Double = 0.25
     /// Smallest peak concentric velocity (m/s) that counts as a rep.
     public var minimumPeakVelocity: Double = 0.12
     /// Resting |g| range that makes a unit calibration plausible, in LSB.
@@ -438,6 +448,11 @@ public final class MFXMotionEngine {
     /// velocity after a paused rep must not start a phantom rep; a real next
     /// rep has a descent *and* an ascent.
     private var rolloverCandidate = false
+    /// True while the current candidate/capture window was opened at a
+    /// continuous-set rollover top. Such a window is a continuation inside a
+    /// continuous set; if it ends through the quiet settle path it still
+    /// belongs to the rollover segment family and uses the rollover floor.
+    private var rolloverOpenedSegment = false
 
 
     public init() {}
@@ -687,6 +702,7 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = false
+        rolloverOpenedSegment = false
         repConcentricFirst = false
         integratedVelocity = 0.5 * (previousLinear + linear) * dt * sensitivity
         integratedPosition = 0.5 * integratedVelocity * dt
@@ -829,6 +845,7 @@ public final class MFXMotionEngine {
                     rolloverPending = false
                     rolloverPendingSeconds = 0
                     rolloverCandidate = false
+                    rolloverOpenedSegment = false
                     repConcentricFirst = false
                     return
                 }
@@ -848,6 +865,7 @@ public final class MFXMotionEngine {
                     isCapturingRep = true
                     candidateQuietSeconds = 0
                     rolloverCandidate = false
+                    rolloverOpenedSegment = true
                     repConcentricFirst = false
                     ascentSeen = true
                     rolloverPending = false
@@ -966,12 +984,14 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = true
+        rolloverOpenedSegment = true
         repConcentricFirst = false
 
         emitVerticalRep(
             from: segment,
             endIndex: segment.count - 1,
-            concentricFirst: wasConcentricFirst
+            concentricFirst: wasConcentricFirst,
+            rollover: true
         )
 
         // Do not promote from the descent here: the candidate waits for the
@@ -986,12 +1006,14 @@ public final class MFXMotionEngine {
         let endIndex = min(motionEndIndex, buffer.count - 1)
         let quietUsed = repQuietSeconds
         let wasConcentricFirst = repConcentricFirst
+        let wasRolloverOpened = rolloverOpenedSegment
         // Carry the quiet tail into the idle arming counter.
         resetAfterSettlement(quietUsed: quietUsed)
         emitVerticalRep(
             from: buffer,
             endIndex: endIndex,
-            concentricFirst: wasConcentricFirst
+            concentricFirst: wasConcentricFirst,
+            rollover: wasRolloverOpened
         )
     }
 
@@ -1012,6 +1034,7 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = false
+        rolloverOpenedSegment = false
         repConcentricFirst = false
         quietSeconds = quietUsed
         if quietSeconds >= armingQuietTime { isArmed = true }
@@ -1024,7 +1047,8 @@ public final class MFXMotionEngine {
     private func emitVerticalRep(
         from buffer: [(t: TimeInterval, a: Double, v: Double)],
         endIndex: Int,
-        concentricFirst: Bool
+        concentricFirst: Bool,
+        rollover: Bool
     ) {
         guard endIndex >= 1 else {
             onDiscard?(.tooFewSamples(buffer.count))
@@ -1186,7 +1210,16 @@ public final class MFXMotionEngine {
             )
         }
 
-        guard distance >= minimumDistance, peak >= minimumPeakVelocity else {
+        // Rollover cuts happen at every turnaround inside continuous-set
+        // motion, so handling wobble can be sliced into tiny segments that
+        // still pass the legacy 0.08 m floor. A `rollover` segment is either
+        // emitted by a rollover cut or started at a rollover top; require a
+        // full repetition's travel for those. Reps that start from idle quiet
+        // (and the whole default-off path) keep the legacy gate.
+        let requiredDistance = rollover
+            ? max(minimumDistance, rolloverMinimumDistance)
+            : minimumDistance
+        guard distance >= requiredDistance, peak >= minimumPeakVelocity else {
             onDiscard?(.tooSmall(distance: distance, peak: peak))
             return
         }
@@ -1629,6 +1662,7 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = false
+        rolloverOpenedSegment = false
         repConcentricFirst = false
         horizontalSmoothed = 0
         // Carry the quiet tail into the idle arming counter.
@@ -1752,6 +1786,7 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = false
+        rolloverOpenedSegment = false
         repConcentricFirst = false
         horizontalAxis = nil
         horizontalBias = [0, 0, 0]
@@ -1792,6 +1827,7 @@ public final class MFXMotionEngine {
         rolloverPending = false
         rolloverPendingSeconds = 0
         rolloverCandidate = false
+        rolloverOpenedSegment = false
         repConcentricFirst = false
         isCapturingRep = false
         isCalibrated = false
@@ -1804,6 +1840,26 @@ public final class MFXMotionEngine {
         horizontalAxisSum = [0, 0, 0]
         horizontalAxisSumTime = 0
         horizontalSmoothed = 0
+    }
+
+    /// Resume the stream after a wall-clock gap while keeping this session's
+    /// rep numbering and configuration. The device packet clock can keep
+    /// running across a phone-side gap (the 2026-12-28 deadlift capture had a
+    /// 537 s gap with only 0.06 s of device time), so the engine does not know
+    /// the stream was interrupted and keeps projecting against the stale bar
+    /// orientation from before the gap: velocity ran to −345 m/s and the
+    /// deadlift set produced no reps. (A gap in the packet clock itself would
+    /// also arrive as a huge `dt`.) This forgets gravity, calibration,
+    /// capture/candidate/settling state, gyro timing/bias and arming (exactly
+    /// like `reset()`), then restores `repCount` so the next packets re-learn
+    /// gravity in the new orientation and later reps continue the existing
+    /// indices. Every configuration property (continuous reps, concentric-
+    /// first, gyro scale/signs, accel gains, mode, gates, ...) is left
+    /// untouched.
+    public func resumeAfterStreamGap() {
+        let preservedRepCount = repCount
+        reset()
+        repCount = preservedRepCount
     }
 
     /// Rodrigues rotation of a vector by a small rotation vector.

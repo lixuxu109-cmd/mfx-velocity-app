@@ -100,6 +100,14 @@ public final class MFXSessionRecorder: ObservableObject {
     private static let captureArchiveInterval: TimeInterval = 5
     /// Flushes the outgoing session's tail when the link goes down.
     private var connectionStateCancellable: AnyCancellable?
+    /// Wall-clock arrival of the last packet from either stream. The packet
+    /// counter can resume as if no time passed after a long silent break (the
+    /// 2026-12-28 deadlift take paused 537 s while the device clock advanced
+    /// only 0.06 s), so this is the only reliable way to notice that the bar
+    /// was re-racked/re-aimed and the frozen gravity reference is stale.
+    private var lastPacketWallTime: TimeInterval?
+    /// Silence longer than this means a new live segment, not a dropped packet.
+    private static let streamGapThreshold: TimeInterval = 2.0
 
     /// Time source for incoming frames. Defaults to the wall clock; replay
     /// tools and tests substitute a deterministic clock so a capture can be
@@ -189,6 +197,7 @@ public final class MFXSessionRecorder: ObservableObject {
             let samples = MFXProtocol.decodeAccelerometerSamples(data)
             guard let packet = samples.first else { return }
             let now = clock()
+            resumeEngineIfStreamPaused(at: now)
             if timeOrigin == nil {
                 timeOrigin = now
                 originDate = Date()
@@ -237,6 +246,7 @@ public final class MFXSessionRecorder: ObservableObject {
         guard let packet = samples.first else { return }
 
         let now = clock()
+        resumeEngineIfStreamPaused(at: now)
         if gyroCalibrator.isCapturing, !samples.isEmpty {
             var averaged = [0.0, 0.0, 0.0]
             for sample in samples {
@@ -280,6 +290,16 @@ public final class MFXSessionRecorder: ObservableObject {
         if engine.velocity > peakVelocity {
             peakVelocity = engine.velocity
         }
+    }
+
+    /// Long wall-clock silence: let the engine forget its frozen reference and
+    /// re-learn gravity from the resumed packets, while keeping the session
+    /// alive (rep numbering, metadata and engine configuration survive).
+    private func resumeEngineIfStreamPaused(at now: TimeInterval) {
+        if let last = lastPacketWallTime, now - last > Self.streamGapThreshold {
+            engine.resumeAfterStreamGap()
+        }
+        lastPacketWallTime = now
     }
 
     private func appendRaw(
@@ -385,18 +405,34 @@ public final class MFXSessionRecorder: ObservableObject {
 
     // MARK: - Session metadata
 
-    /// Replace the whole training context. When the current session already
-    /// has a rep (or at least one raw packet) it is rewritten immediately so
-    /// the CSV/JSON pair carries the edit without waiting for the next rep.
+    /// Apply training context. A *different* non-empty exercise means the
+    /// athlete has moved on to another lift; archive the finished session under
+    /// its old metadata and start a fresh one. Without this, choosing 硬拉 after
+    /// a squat set rewrote the squat archive as a deadlift session, mixed both
+    /// exercises' reps under one label, and let the engine keep a stale gravity
+    /// reference across the break. Setting the first exercise (nil → squat) or
+    /// editing load/notes still updates the current session in place.
     public func setMetadata(_ newValue: MFXSessionMetadata) {
+        let oldExercise = metadata.exercise?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let newExercise = newValue.exercise?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let changesExercise = !oldExercise.isEmpty && oldExercise != newExercise
+        let hasSessionData = !reps.isEmpty || !rawPackets.isEmpty
+        if changesExercise, hasSessionData {
+            // reset() flushes the outgoing session first (with the old
+            // metadata), then clears reps/packets/raw history for the new set.
+            reset()
+        }
         metadata = newValue
         archiveAfterMetadataChange()
     }
 
     /// In-place convenience, e.g. `updateMetadata { $0.loadKg = 100 }`.
     public func updateMetadata(_ transform: (inout MFXSessionMetadata) -> Void) {
-        transform(&metadata)
-        archiveAfterMetadataChange()
+        var newValue = metadata
+        transform(&newValue)
+        setMetadata(newValue)
     }
 
     private func archiveAfterMetadataChange() {
@@ -666,6 +702,7 @@ public final class MFXSessionRecorder: ObservableObject {
         packetClock.reset()
         gyroscopeClock.reset()
         gyroscopeTimeOffset = nil
+        lastPacketWallTime = nil
         rawPackets.removeAll()
         lastCaptureArchive = 0
         lastArchiveURL = nil

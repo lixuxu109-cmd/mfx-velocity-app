@@ -3,13 +3,32 @@ import MFXCore
 
 // Replay an App session JSON (raw EA03/EA04 packets) through the full
 // recorder → engine pipeline, for checking a fix against a recorded session.
-// Usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex]
-//                  [gyroAxisSigns x,y,z] [gyroOrderShift]
-//                  [--travel-scale 1.0] [--mode horizontal|vertical] [--json]
-// `--json` prints one machine-readable JSON object instead of the human text;
-// the accuracy bench uses it so engine results never have to be scraped.
-// `--mode` picks the engine's integration axis (default vertical, i.e. the
-// squat behaviour of every earlier build); horizontal is the sled-push mode.
+//
+// Positional usage (unchanged; options may appear before, after, or between
+// these positionals without shifting them):
+//   MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex]
+//            [gyroAxisSigns x,y,z] [gyroOrderShift]
+//
+// Options:
+//   --travel-scale N            integrated travel scale (default 1.0)
+//   --mode horizontal|vertical  engine axis (default vertical, i.e. the squat
+//                               behaviour of every earlier build; horizontal
+//                               is the sled-push mode)
+//   --continuous 0|1            override continuousRepsEnabled
+//   --concentric-first 0|1      override concentricFirstAllowed
+//   --accel-gains x,y,z         per-axis accelerometer gains
+//   --settle-quiet N            settleQuietTime in seconds
+//   --arming-quiet N            armingQuietTime in seconds
+//   --quiet-threshold N         quietThreshold in LSB
+//   --json                      print one machine-readable JSON object
+//   --debug                     engine debug events to stderr
+//   --discards                  print discard events (human output)
+//   --help, -h                  print this usage
+//   --                          end option parsing; the rest is positional
+//
+// `--json` is what the accuracy bench uses so engine results never have to be
+// scraped. When a switch is not passed the engine's own default applies
+// (continuousRepsEnabled is off by default after the 2026-12-15b regression).
 
 extension Data {
     init?(hexString: String) {
@@ -26,54 +45,168 @@ extension Data {
     }
 }
 
-var rawArgs = Array(CommandLine.arguments.dropFirst())
-var travelScale = 1.0
-if let flagIndex = rawArgs.firstIndex(of: "--travel-scale") {
-    guard flagIndex + 1 < rawArgs.count,
-          let value = Double(rawArgs[flagIndex + 1]),
-          value > 0 else {
-        FileHandle.standardError.write(Data("--travel-scale requires a positive number\n".utf8))
-        exit(2)
-    }
-    travelScale = value
-    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+func optionError(_ message: String) -> Never {
+    FileHandle.standardError.write(Data(message.utf8))
+    exit(2)
 }
-// `--mode horizontal|vertical`: which axis the engine integrates along. Set on
-// the engine before the first packet, so the whole file is replayed in it.
-var motionMode = MFXMotionMode.vertical
-if let flagIndex = rawArgs.firstIndex(of: "--mode") {
-    guard flagIndex + 1 < rawArgs.count,
-          let mode = MFXMotionMode(rawValue: rawArgs[flagIndex + 1].lowercased()) else {
-        FileHandle.standardError.write(
-            Data("--mode requires horizontal or vertical\n".utf8)
-        )
-        exit(2)
-    }
-    motionMode = mode
-    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
+
+struct ReplayOptions {
+    var positional: [String] = []
+    var travelScale = 1.0
+    var motionMode = MFXMotionMode.vertical
+    var json = false
+    var debug = false
+    var wantsHelp = false
+    var showDiscards = false
+    var continuous: Bool?
+    var concentricFirst: Bool?
+    var accelGains: [Double]?
+    var settleQuiet: Double?
+    var armingQuiet: Double?
+    var quietThreshold: Double?
 }
-let jsonMode = rawArgs.contains("--json")
-let wantsHelp = rawArgs.contains("--help") || rawArgs.contains("-h")
-let args = rawArgs.filter { $0 != "--json" && $0 != "--help" && $0 != "-h" }
-let usage = "usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [--travel-scale 1.0] [--mode horizontal|vertical] [--continuous 0|1] [--concentric-first 0|1] [--json]\n"
-if wantsHelp || args.isEmpty {
+
+// Parse options and positionals in one pass so option order never shifts the
+// positional slots. Every value-taking option consumes exactly the next
+// token (which must be a valid value for that option); anything else starting
+// with `--` is an unknown option rather than a surprise positional.
+func parseReplayOptions(_ argv: [String]) -> ReplayOptions {
+    var options = ReplayOptions()
+    var index = 0
+
+    func nextValue(for flag: String, _ requirement: String) -> String {
+        guard index + 1 < argv.count else {
+            optionError("\(flag) \(requirement)\n")
+        }
+        index += 1
+        return argv[index]
+    }
+
+    func finiteNumber(for flag: String, _ value: String) -> Double {
+        guard let number = Double(value), number.isFinite else {
+            optionError("\(flag) requires a number\n")
+        }
+        return number
+    }
+
+    while index < argv.count {
+        let arg = argv[index]
+        switch arg {
+        case "--":
+            options.positional.append(contentsOf: argv[(index + 1)...])
+            index = argv.count
+            continue
+        case "--json":
+            options.json = true
+        case "--debug":
+            options.debug = true
+        case "--help", "-h":
+            options.wantsHelp = true
+        case "--discards":
+            options.showDiscards = true
+        case "--travel-scale":
+            let raw = nextValue(for: arg, "requires a positive number")
+            guard let value = Double(raw), value.isFinite, value > 0 else {
+                optionError("--travel-scale requires a positive number\n")
+            }
+            options.travelScale = value
+        case "--mode":
+            let raw = nextValue(for: arg, "requires horizontal or vertical")
+            guard let mode = MFXMotionMode(rawValue: raw.lowercased()) else {
+                optionError("--mode requires horizontal or vertical\n")
+            }
+            options.motionMode = mode
+        case "--continuous", "--concentric-first":
+            let raw = nextValue(for: arg, "requires 0 or 1")
+            guard raw == "0" || raw == "1" else {
+                optionError("\(arg) requires 0 or 1\n")
+            }
+            if arg == "--continuous" {
+                options.continuous = (raw == "1")
+            } else {
+                options.concentricFirst = (raw == "1")
+            }
+        case "--accel-gains":
+            let raw = nextValue(for: arg, "requires x,y,z")
+            let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+            var gains: [Double] = []
+            if parts.count == 3 {
+                for part in parts {
+                    guard let value = Double(String(part)), value.isFinite else {
+                        gains = []
+                        break
+                    }
+                    gains.append(value)
+                }
+            }
+            guard gains.count == 3 else {
+                optionError("--accel-gains requires x,y,z\n")
+            }
+            options.accelGains = gains
+        case "--settle-quiet":
+            options.settleQuiet = finiteNumber(
+                for: arg, nextValue(for: arg, "requires a number")
+            )
+        case "--arming-quiet":
+            options.armingQuiet = finiteNumber(
+                for: arg, nextValue(for: arg, "requires a number")
+            )
+        case "--quiet-threshold":
+            options.quietThreshold = finiteNumber(
+                for: arg, nextValue(for: arg, "requires a number")
+            )
+        default:
+            if arg.hasPrefix("--") {
+                optionError("unknown option \(arg)\n")
+            }
+            options.positional.append(arg)
+        }
+        index += 1
+    }
+    return options
+}
+
+let options = parseReplayOptions(Array(CommandLine.arguments.dropFirst()))
+let motionMode = options.motionMode
+let travelScale = options.travelScale
+let jsonMode = options.json
+let usage = """
+usage: MFXReplay <session.json> [gyroScale] [gyroEnabled 0/1] [dumpIndex] [gyroAxisSigns x,y,z] [gyroOrderShift] [options]
+options (any order, before/after/interleaved with the positionals):
+  --travel-scale N            integrated travel scale (default 1.0)
+  --mode horizontal|vertical  engine axis (default vertical)
+  --continuous 0|1            override continuousRepsEnabled
+  --concentric-first 0|1      override concentricFirstAllowed
+  --accel-gains x,y,z         per-axis accelerometer gains
+  --settle-quiet N            settleQuietTime in seconds (default 1.2)
+  --arming-quiet N            armingQuietTime in seconds (default 0.6)
+  --quiet-threshold N         quietThreshold in LSB (default 800)
+  --json                      print one machine-readable JSON object
+  --debug                     engine debug events to stderr
+  --discards                  print discard events (human output only)
+  --help, -h                  print this usage
+  --                          end option parsing; the rest is positional
+
+"""
+if options.wantsHelp || options.positional.isEmpty {
     FileHandle.standardOutput.write(Data(usage.utf8))
-    exit(wantsHelp ? 0 : 2)
+    exit(options.wantsHelp ? 0 : 2)
 }
-guard let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[0]))) as? [String: Any],
+let positionals = options.positional
+guard let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: positionals[0]))) as? [String: Any],
       let raw = root["raw"] as? [[String: Any]] else {
     FileHandle.standardError.write(Data(usage.utf8))
     exit(2)
 }
-let scale = args.count > 1 ? (Double(args[1]) ?? 0.0305) : 0.0305
-let gyroEnabled = args.count > 2 ? (args[2] != "0") : true
+let scale = positionals.count > 1 ? (Double(positionals[1]) ?? 0.0305) : 0.0305
+let gyroEnabled = positionals.count > 2 ? (positionals[2] != "0") : true
 let signs: [Double] = {
-    guard args.count > 4 else { return [1, 1, 1] }
-    let parts = args[4].split(separator: ",").compactMap { Double($0) }
+    guard positionals.count > 4 else { return [1, 1, 1] }
+    let parts = positionals[4].split(separator: ",").compactMap { Double($0) }
     return parts.count == 3 ? parts : [1, 1, 1]
 }()
 
-let gyroOrderShift = args.count > 5 ? (Double(args[5]) ?? 0) : 0
+let gyroOrderShift = positionals.count > 5 ? (Double(positionals[5]) ?? 0) : 0
 
 let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
 recorder.engine.gyroscopeScale = scale
@@ -85,56 +218,21 @@ recorder.engine.motionMode = motionMode
 // Optional engine switches that a validation manifest can override. When the
 // flag is absent the engine's own default applies (continuousRepsEnabled is
 // off by default after the 2026-12-15b regression).
-var continuousOverride: Bool?
-var concentricFirstOverride: Bool?
-func boolFlag(_ name: String) -> Bool? {
-    guard let flagIndex = rawArgs.firstIndex(of: name) else { return nil }
-    guard flagIndex + 1 < rawArgs.count else {
-        FileHandle.standardError.write(Data("\(name) requires 0 or 1\n".utf8))
-        exit(2)
-    }
-    let value = rawArgs[flagIndex + 1]
-    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
-    return value == "1"
+if let continuous = options.continuous {
+    recorder.engine.continuousRepsEnabled = continuous
 }
-continuousOverride = boolFlag("--continuous")
-concentricFirstOverride = boolFlag("--concentric-first")
-if let continuousOverride {
-    recorder.engine.continuousRepsEnabled = continuousOverride
-}
-if let concentricFirstOverride {
-    recorder.engine.concentricFirstAllowed = concentricFirstOverride
+if let concentricFirst = options.concentricFirst {
+    recorder.engine.concentricFirstAllowed = concentricFirst
 }
 // Tuning experiments: override the quiet gates (defaults: settle 1.2 s, arm 0.6 s).
-func numberFlag(_ name: String) -> Double? {
-    guard let flagIndex = rawArgs.firstIndex(of: name) else { return nil }
-    guard flagIndex + 1 < rawArgs.count, let value = Double(rawArgs[flagIndex + 1]) else {
-        FileHandle.standardError.write(Data("\(name) requires a number\n".utf8))
-        exit(2)
-    }
-    rawArgs.removeSubrange(flagIndex...flagIndex + 1)
-    return value
-}
-if let settle = numberFlag("--settle-quiet") { recorder.engine.settleQuietTime = settle }
-if let arm = numberFlag("--arming-quiet") { recorder.engine.armingQuietTime = arm }
-if let quiet = numberFlag("--quiet-threshold") { recorder.engine.quietThreshold = quiet }
-if rawArgs.contains("--debug") {
+if let settle = options.settleQuiet { recorder.engine.settleQuietTime = settle }
+if let arm = options.armingQuiet { recorder.engine.armingQuietTime = arm }
+if let quiet = options.quietThreshold { recorder.engine.quietThreshold = quiet }
+if let gains = options.accelGains { recorder.engine.accelerometerAxisGains = gains }
+if options.debug {
     recorder.engine.debugEvent = { message in
         FileHandle.standardError.write(Data(("DEBUG " + message + "\n").utf8))
     }
-}
-if let gainsIndex = rawArgs.firstIndex(of: "--accel-gains") {
-    guard gainsIndex + 1 < rawArgs.count else {
-        FileHandle.standardError.write(Data("--accel-gains requires x,y,z\n".utf8))
-        exit(2)
-    }
-    let parts = rawArgs[gainsIndex + 1].split(separator: ",").compactMap { Double($0) }
-    guard parts.count == 3 else {
-        FileHandle.standardError.write(Data("--accel-gains requires x,y,z\n".utf8))
-        exit(2)
-    }
-    recorder.engine.accelerometerAxisGains = parts
-    rawArgs.removeSubrange(gainsIndex...gainsIndex + 1)
 }
 let archive = FileManager.default.temporaryDirectory
     .appendingPathComponent("mfx-replay-\(UUID().uuidString)", isDirectory: true)
@@ -186,7 +284,7 @@ for event in events {
     }
 }
 
-let dumpIndex = args.count > 3 ? (Int(args[3]) ?? 0) : 0
+let dumpIndex = positionals.count > 3 ? (Int(positionals[3]) ?? 0) : 0
 
 if jsonMode {
     let repObjects: [[String: Any]] = recorder.reps.map { rep in
@@ -259,7 +357,7 @@ if jsonMode {
             }
         }
     }
-    if rawArgs.contains("--discards") {
+    if options.showDiscards {
         for event in discardEvents {
             let t = event["tS"] as? Double ?? 0
             print(String(format: "  discard t=%.2f %@", t, event["message"] as? String ?? ""))

@@ -127,6 +127,29 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertTrue(recorder.reps.isEmpty)
     }
 
+    /// The sensor can pause for minutes while its 16-bit packet clock advances
+    /// only a few counts. On resume the old bar orientation is stale; the
+    /// recorder must re-learn gravity yet keep the session's rep numbering.
+    func testLongWallGapRecalibratesAndPreservesRepNumbering() {
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(recorder.reps.count, 1)
+        XCTAssertTrue(recorder.isCalibrated)
+        XCTAssertEqual(recorder.engine.repCount, 1)
+
+        fakeTime += 537.0
+        feedQuiet(packets: 1)
+        XCTAssertFalse(recorder.isCalibrated, "a long silence must invalidate the frozen gravity")
+        XCTAssertFalse(recorder.engine.isArmed)
+        XCTAssertEqual(recorder.engine.repCount, 1, "session numbering must survive the gap")
+        XCTAssertEqual(recorder.reps.count, 1)
+
+        // 1.2 s of quiet packets is enough to re-learn gravity from the new pose.
+        feedQuiet(packets: 40)
+        XCTAssertTrue(recorder.isCalibrated)
+        XCTAssertEqual(recorder.engine.repCount, 1)
+        XCTAssertEqual(recorder.reps.count, 1)
+    }
+
     // MARK: - Session management
 
     func testResetClearsEverything() {
@@ -345,6 +368,38 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertFalse((prov["appVersion"] as? String ?? "").isEmpty)
         XCTAssertEqual(prov["travelScale"] as? Double, recorder.engine.scale)
         XCTAssertEqual(payload["packetCount"] as? Int, 10)
+    }
+
+    /// Switching from one named exercise to another must not rewrite the
+    /// finished lift's archive as the next lift or carry its reps over.
+    func testChangingExerciseArchivesSessionAndStartsFresh() throws {
+        recorder.setMetadata(MFXSessionMetadata(
+            athlete: "A-01", exercise: "squat", loadKg: 20, setIndex: 1
+        ))
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(recorder.reps.count, 1)
+        XCTAssertEqual(recorder.reps.first?.index, 1)
+
+        recorder.setMetadata(MFXSessionMetadata(
+            athlete: "A-01", exercise: "deadlift", loadKg: 60, setIndex: 1
+        ))
+        XCTAssertTrue(recorder.reps.isEmpty, "new exercise starts a fresh session")
+        XCTAssertEqual(recorder.rawPacketCount, 0)
+        XCTAssertEqual(recorder.frameCount, 0)
+        XCTAssertEqual(recorder.engine.repCount, 0)
+        XCTAssertFalse(recorder.isCalibrated)
+        XCTAssertEqual(recorder.metadata.exercise, "deadlift")
+        XCTAssertEqual(recorder.metadata.loadKg, 60)
+
+        fakeTime = 0
+        feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
+        XCTAssertEqual(recorder.reps.count, 1)
+        XCTAssertEqual(recorder.reps.first?.index, 1, "indices restart with the new session")
+        let url = try XCTUnwrap(recorder.lastArchiveURL)
+        let payload = try jsonSidecar(for: url)
+        let stored = try XCTUnwrap(payload["metadata"] as? [String: Any])
+        XCTAssertEqual(stored["exercise"] as? String, "deadlift")
+        XCTAssertEqual(stored["loadKg"] as? Double, 60)
     }
 
     func testResetCarriesAthleteAndExerciseButClearsPerSetFields() {

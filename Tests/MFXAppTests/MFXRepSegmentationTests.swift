@@ -68,6 +68,42 @@ final class MFXRepSegmentationTests: XCTestCase {
         }
     }
 
+    /// Down-up cycles with per-cycle shape, for mixed streams (e.g. tiny
+    /// handling wobble followed by real reps).
+    private func feedCycles(
+        into engine: MFXMotionEngine,
+        sequence: [(depth: Double, descent: Double, ascent: Double, pause: Double)],
+        lead: Double = 2.5,
+        tail: Double = 1.6,
+        rate: Double = 33
+    ) {
+        var starts: [(t: Double, depth: Double, descent: Double, ascent: Double)] = []
+        var cursor = lead
+        for item in sequence {
+            starts.append((cursor, item.depth, item.descent, item.ascent))
+            cursor += item.descent + item.ascent + item.pause
+        }
+        let total = cursor + tail
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < total {
+            var acceleration = 0.0
+            for cycle in starts {
+                if time >= cycle.t, time < cycle.t + cycle.descent {
+                    let u = time - cycle.t
+                    let vd = cycle.depth * Double.pi / (2 * cycle.descent)
+                    acceleration = -vd * Double.pi / cycle.descent * cos(Double.pi * u / cycle.descent)
+                } else if time >= cycle.t + cycle.descent, time < cycle.t + cycle.descent + cycle.ascent {
+                    let u = time - cycle.t - cycle.descent
+                    let va = cycle.depth * Double.pi / (2 * cycle.ascent)
+                    acceleration = va * Double.pi / cycle.ascent * cos(Double.pi * u / cycle.ascent)
+                }
+            }
+            feed(engine, vertical: acceleration, at: time)
+            time += dt
+        }
+    }
+
     /// A concentric-first movement: an ascent from rest (bottom → top) followed
     /// by a descent back down, then quiet. No descent before the drive.
     private func feedAscentFirst(
@@ -94,6 +130,75 @@ final class MFXRepSegmentationTests: XCTestCase {
                 acceleration = -vd * Double.pi / descent * cos(Double.pi * u / descent)
             }
             feed(engine, vertical: acceleration, at: time)
+            time += dt
+        }
+    }
+
+    /// A continuous deadlift-style set: `reps` ascent/descent pairs starting
+    /// with the concentric ascent (no descent before the first drive).
+    private func feedAscentFirstCycles(
+        into engine: MFXMotionEngine,
+        reps: Int,
+        depth: Double,
+        ascent: Double = 0.5,
+        descent: Double = 0.5,
+        lead: Double = 2.5,
+        tail: Double = 1.6,
+        rate: Double = 33
+    ) {
+        let va = depth * Double.pi / (2 * ascent)
+        let vd = depth * Double.pi / (2 * descent)
+        let cycle = ascent + descent
+        let total = lead + Double(reps) * cycle + tail
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < total {
+            var acceleration = 0.0
+            for rep in 0..<reps {
+                let start = lead + Double(rep) * cycle
+                if time >= start, time < start + ascent {
+                    let u = time - start
+                    acceleration = va * Double.pi / ascent * cos(Double.pi * u / ascent)
+                } else if time >= start + ascent, time < start + cycle {
+                    let u = time - start - ascent
+                    acceleration = -vd * Double.pi / descent * cos(Double.pi * u / descent)
+                }
+            }
+            feed(engine, vertical: acceleration, at: time)
+            time += dt
+        }
+    }
+
+    /// One down-up squat with the sensor rotated 90° (gravity and movement
+    /// along x instead of z), starting at `startTime` on the device clock.
+    private func feedRotatedCycle(
+        into engine: MFXMotionEngine,
+        startTime: Double,
+        depth: Double,
+        descent: Double = 0.5,
+        ascent: Double = 0.5,
+        lead: Double = 2.5,
+        tail: Double = 1.6,
+        rate: Double = 33
+    ) {
+        let vd = depth * Double.pi / (2 * descent)
+        let va = depth * Double.pi / (2 * ascent)
+        let total = lead + descent + ascent + tail
+        let dt = 1.0 / rate
+        var time = 0.0
+        while time < total {
+            var acceleration = 0.0
+            if time >= lead, time < lead + descent {
+                let u = time - lead
+                acceleration = -vd * Double.pi / descent * cos(Double.pi * u / descent)
+            } else if time >= lead + descent, time < lead + descent + ascent {
+                let u = time - lead - descent
+                acceleration = va * Double.pi / ascent * cos(Double.pi * u / ascent)
+            }
+            engine.ingest(
+                axes: [gravityLSB + acceleration / sensitivity, 0, 0],
+                at: startTime + time
+            )
             time += dt
         }
     }
@@ -178,6 +283,7 @@ final class MFXRepSegmentationTests: XCTestCase {
         XCTAssertFalse(engine.continuousRepsEnabled, "continuous sets are opt-in after the 12-15b regression")
         XCTAssertFalse(engine.concentricFirstAllowed, "upward-only reps stay opt-in")
         XCTAssertEqual(engine.rolloverConfirmTime, 0.10, accuracy: 1e-9)
+        XCTAssertEqual(engine.rolloverMinimumDistance, 0.25, accuracy: 1e-9)
         XCTAssertEqual(engine.motionMode, .vertical)
     }
 
@@ -217,6 +323,46 @@ final class MFXRepSegmentationTests: XCTestCase {
             XCTAssertFalse(record.concentricFirst, "a squat window starts with a descent")
             // a_peak = depth·π²/(2·T²) = 8.9 m/s² < g: no braking, so MPV == MCV.
             XCTAssertEqual(record.meanPropulsiveVelocity, record.meanVelocity, accuracy: 1e-9)
+        }
+    }
+
+    /// 12-15b regression: continuous rollover sliced setup/unracking wobble
+    /// (0.139–0.230 m in the real file) into false reps because it passed the
+    /// legacy 0.08 m floor. Rollover-emitted tiny fragments must be rejected
+    /// as `.tooSmall` while the real reps that follow are still produced.
+    func testContinuousRolloverRejectsTinySetupWobbleAndKeepsLaterReps() {
+        let engine = makeEngine()
+        let wobble = 0.15
+        let depth = 0.45
+        var sequence: [(depth: Double, descent: Double, ascent: Double, pause: Double)] =
+            Array(repeating: (depth: wobble, descent: 0.25, ascent: 0.25, pause: 0),
+                  count: 3)
+        // Leaving a pause after the last wobble closes that segment through the
+        // settle path (still rollover-opened); the real reps that follow start
+        // cleanly from the newly armed idle state.
+        sequence[2].pause = 1.5
+        sequence.append((depth: depth, descent: 0.5, ascent: 0.5, pause: 0))
+        sequence.append((depth: depth, descent: 0.5, ascent: 0.5, pause: 0))
+
+        let result = run(engine) { engine in
+            feedCycles(into: engine, sequence: sequence)
+        }
+
+        XCTAssertEqual(result.records.count, 2, "discards: \(result.discards)")
+        XCTAssertEqual(result.records.map(\.index), [1, 2])
+        for record in result.records {
+            XCTAssertEqual(record.distance, depth, accuracy: depth * 0.02)
+            XCTAssertFalse(record.concentricFirst)
+            XCTAssertEqual(record.descentDriveCycles, 1)
+            XCTAssertLessThan(record.duration, 1.5)
+        }
+        XCTAssertEqual(result.discards.count, 3, "discards: \(result.discards)")
+        for reason in result.discards {
+            guard case .tooSmall(let distance, _) = reason else {
+                XCTFail("unexpected discard for a setup fragment: \(reason)")
+                continue
+            }
+            XCTAssertLessThan(distance, engine.rolloverMinimumDistance)
         }
     }
 
@@ -305,6 +451,78 @@ final class MFXRepSegmentationTests: XCTestCase {
         XCTAssertEqual(result.records.count, 1, "discards: \(result.discards)")
         XCTAssertEqual(result.records.first?.concentricFirst, false,
                        "a squat has a descent inside its window, so it is not concentric-first")
+    }
+
+    /// A continuous deadlift set: the first rep is the floor-to-top ascent
+    /// (concentric-first), then each further rep is the descent/ascent pair
+    /// opened at the previous top. All reps measure the same amplitude.
+    func testContinuousDeadliftSetKeepsConcentricFirstOnlyForTheFirstRep() {
+        let engine = makeEngine(continuous: true, concentricFirst: true)
+        let depth = 0.45
+        let result = run(engine) { engine in
+            feedAscentFirstCycles(into: engine, reps: 3, depth: depth, ascent: 0.5, descent: 0.5)
+        }
+
+        XCTAssertEqual(result.records.count, 3, "discards: \(result.discards)")
+        XCTAssertEqual(result.records.map(\.index), [1, 2, 3])
+        XCTAssertEqual(result.records.map(\.concentricFirst), [true, false, false])
+        XCTAssertEqual(result.records.map(\.descentDriveCycles), [0, 1, 1])
+        for record in result.records {
+            XCTAssertEqual(record.distance, depth, accuracy: depth * 0.02)
+        }
+        let amplitudes = result.records.map(\.distance)
+        if let minimum = amplitudes.min(), let maximum = amplitudes.max() {
+            XCTAssertLessThan(maximum - minimum, depth * 0.05,
+                              "amplitudes should be consistent: \(amplitudes)")
+        }
+    }
+
+    // MARK: - Stream resume after a wall-clock gap
+
+    /// 2026-12-28 deadlift capture: the phone archive resumed after a 537 s
+    /// wall-clock gap while the device packet clock had advanced only ~0.06 s
+    /// and the sensor had been re-oriented. `resumeAfterStreamGap()` must
+    /// forget the stale gravity/calibration/capture state so the new
+    /// orientation is learnt fresh, while preserving rep numbering and config.
+    func testResumeAfterStreamGapRelearnsGravityAndContinuesRepIndices() {
+        // Control: without resume, the stale z-up gravity cannot detect an
+        // x-axis rep after the phone-side gap (this is the real failure).
+        let stale = makeEngine(continuous: false, concentricFirst: true)
+        var staleRecords: [MFXRepRecord] = []
+        stale.onRep = { staleRecords.append($0) }
+        feedCycles(into: stale, reps: 1, depth: 0.45, descent: 0.5, ascent: 0.5)
+        XCTAssertEqual(staleRecords.count, 1)
+        feedRotatedCycle(into: stale, startTime: 600, depth: 0.45)
+        XCTAssertEqual(staleRecords.count, 1,
+                       "without resume the stale z-up gravity cannot see the x-axis rep")
+
+        let engine = makeEngine(continuous: false, concentricFirst: true)
+        var records: [MFXRepRecord] = []
+        engine.onRep = { records.append($0) }
+        // Old orientation: sensor z-up, one ordinary squat (index 1).
+        feedCycles(into: engine, reps: 1, depth: 0.45, descent: 0.5, ascent: 0.5)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.index, 1)
+        XCTAssertTrue(engine.isCalibrated)
+
+        engine.resumeAfterStreamGap()
+        XCTAssertFalse(engine.isCalibrated, "gravity/calibration must be re-learnt")
+        XCTAssertFalse(engine.isArmed)
+        XCTAssertEqual(engine.repCount, 1, "rep numbering must survive the gap")
+        XCTAssertFalse(engine.continuousRepsEnabled)
+        XCTAssertTrue(engine.concentricFirstAllowed)
+        XCTAssertEqual(engine.rolloverMinimumDistance, 0.25, accuracy: 1e-9)
+
+        // Nine minutes later on the wall clock, with the sensor rotated 90°
+        // (gravity and movement now along x); the packet timestamp is far
+        // ahead of the previous sample as well.
+        feedRotatedCycle(into: engine, startTime: 600, depth: 0.45)
+        XCTAssertEqual(records.count, 2, "a rep in the new orientation should be detected")
+        guard records.count == 2 else { return }
+        XCTAssertEqual(records[1].index, 2, "rep indices continue across the resumed stream")
+        XCTAssertEqual(records[1].distance, 0.45, accuracy: 0.45 * 0.02)
+        XCTAssertTrue(engine.isCalibrated)
+        XCTAssertEqual(engine.repCount, 2)
     }
 
     // MARK: - MPV
