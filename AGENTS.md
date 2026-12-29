@@ -159,7 +159,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
-- **2026-12-29 自动动作识别 → 事后标注流程（已实现，待真机验收）**：App 只负责
+- **2026-12-29 自动动作识别 → 事后标注流程（0.5.0 / build 11，已实现，待真机验收）**：App 只负责
   录数据；默认不再训练中选动作/不打断。每个自动组首个 rep 仍按方向/位移生成
   深蹲族/硬拉族/水平族**建议**（影子水平引擎 + 竖直活动互斥），只写
   `exerciseRecognition`（pending/待标注）与 metadata/provenance 建议；
@@ -226,7 +226,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.4.7 / build 10**（12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.5.0 / build 11**（版本号对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（负荷/运动员/目标次数/备注；
   动作选择降为高级设置默认不显示，由首个 rep 自动识别；
   1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），
