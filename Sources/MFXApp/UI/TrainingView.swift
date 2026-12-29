@@ -92,6 +92,20 @@ struct TrainingView: View {
                         .padding(.horizontal, 22)
                         .padding(.top, 14)
 
+                    if session.automaticExerciseRecognitionEnabled,
+                       (session.isSimulating || bleClient.state.isLive || session.rawPacketCount > 0),
+                       session.armingState == .calibrating || session.armingState == .unarmed {
+                        armingNotice
+                            .padding(.horizontal, 22)
+                            .padding(.top, 8)
+                    }
+
+                    if let warning = session.installationWarning {
+                        qualityNotice(warning)
+                            .padding(.horizontal, 22)
+                            .padding(.top, 8)
+                    }
+
                     setPanel
                         .padding(.horizontal, 22)
                         .padding(.top, 10)
@@ -315,6 +329,51 @@ struct TrainingView: View {
     }
 
     // MARK: - Connection row
+
+    /// Explicit arming/calibration status: a user must never think reps are
+    /// being recorded while the engine is still calibrating or unarmed.
+    private var armingNotice: some View {
+        let isCalibrating = session.armingState == .calibrating
+        let title = isCalibrating
+            ? "标定中 · 尚未开始记录动作"
+            : "未武装 · 静置后自动重标定并开始记录"
+        let detail = isCalibrating
+            ? "请保持传感器静止片刻；期间原始包仍保留，可回放恢复。"
+            : "已自动重标定 \(session.calibrationRetryCount) 次；此前原始包保留可回放。"
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text(detail)
+                .font(.system(size: 9.5))
+                .foregroundStyle(Instrument.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)。\(detail)")
+    }
+
+    private func qualityNotice(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 9.5))
+                .foregroundStyle(Instrument.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Instrument.surface2, in: RoundedRectangle(cornerRadius: 12))
+    }
 
     private var connectionRow: some View {
         HStack(spacing: 10) {
