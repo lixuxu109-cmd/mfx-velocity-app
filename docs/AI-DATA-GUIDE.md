@@ -67,7 +67,13 @@ index/sync.log           同步日志（每次一行）
 质量门 `voiceEligible` 与 `qualityReasons` 等；12-29 起另有 `boundaryMode`
 （缺省按 `manual` 读）、`autoSetGapSeconds`、`autoWorkoutEndGapSeconds`、set 的
 `boundarySource/closedAt/closeReason`，以及人工修正审计 `boundaryRevisions[]`；
-自动模式下标准深蹲的 VL 门是 `unsupportedConfiguration`，VL 值不可用）、
+自动模式下竖直组的 VL 门仍是 `unsupportedConfiguration`、水平组是
+`unsupportedMode`，VL 值不可用；2026-12-29 起每个 set 还有 `exercise` 与
+`exerciseRecognition`（`confidence/status/needsConfirmation/basis/
+initialDirection/source`），顶层 `metadata.exerciseRecognition` /
+`provenance.exerciseRecognition` 跟随最新组；`boundaryRevisions[]` 的新
+`kind=exerciseChange/exerciseConfirm` 带旧/新动作、识别与 configID；
+历史改类型会用 raw 按新族配置重算/重分段该组并重排 rep 编号；raw 不变）、
 `raw_packets`、`raw_by_kind`、
 `session_key`、`versions`、`source_file`、`sha256`。`reps.csv` 仍是旧的平铺
 rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后续再扁平化。
@@ -91,6 +97,12 @@ rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后
      **v0.4 有短片时段默认 true**，若看到 `continuousRepsEnabled: true` 的旧记录，
      要当心它的 rep 可能被错误切分（2026-12-15b 回放 5→12）。
 4. **`exercise` 为空 = 不知道是什么动作**；不要把同一 session 的 reps 当成统一动作分析。
+   12-29 起动作识别是**族级最可能值**，自动结果一律 `pendingConfirmation`；
+   `exercise=squat` 不代表已区分卧推/推举，`deadlift` 也不代表已区分高翻/高拉/
+   划船/引体；做跨动作统计前先看组级 `exercise`/`exerciseRecognition` 与
+   `confirmed`，混合 workout 不要用顶层单一 `metadata.exercise` 覆盖所有组。
+   配置按组级 `measurementConfiguration`/`measurementConfigID` 分组，自动识别
+   会随动作族改变 `configID`（双方向识别→深蹲/硬拉/水平族配置）。
 5. **`concentricFirst`/`mpv` 只看有值的行**；旧文件这些列是空的，不要当 0。
 6. **不要重编号/删组**；漏抓多抓按 index 报（见 L1 验收）。
 7. **统计**：n=5 的 CV 抽样误差 ~35%；用 `Tools/metric_stats.py` 做 bias/MAE/Deming/Bland–Altman/

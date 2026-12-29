@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-28。
+> 最后核对：2026-12-29。
 
 ## 1. 这是什么
 
@@ -92,6 +92,14 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   自动切组（默认）另写 `boundaryMode=automatic`、`autoSetGapSeconds=20`、
   `autoWorkoutEndGapSeconds=900`、set 的 `boundarySource/closedAt/closeReason/autoCloseGapSeconds`，
   以及人工修正的 `boundaryRevisions[].kind/beforeSets`；旧档缺字段按手动/未知读
+  + **2026-12-29 自动动作识别**：每个 set 写 `exercise` + `exerciseRecognition`
+  （confidence/status/needsConfirmation/basis/initialDirection/source）；顶层
+  `metadata.exerciseRecognition` 与 `provenance.exerciseRecognition` 跟随最新组。
+  自动结果一律 `pendingConfirmation`；历史改类型按 raw 重放重算/重分段，
+  `boundaryRevisions` 追加 `kind=exerciseChange/exerciseConfirm` 及
+  `previousExercise/newExercise/previousRecognition/newRecognition/
+  previousMeasurementConfigID/newMeasurementConfigID`。详见
+  `docs/AUTO-EXERCISE-RECOGNITION.md`
   + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
 - `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
   `motionMode`/`metadata`/`provenance`/`training`（没有 reps；1B 的进行中组也会随原始包落盘）
@@ -147,6 +155,21 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
+- **2026-12-29 自动动作识别（已实现，待真机验收）**：默认不再选动作；每个
+  自动组的首个 rep 按方向/位移识别为深蹲族（先下后上）、硬拉族（先上后下）或
+  水平族（影子水平引擎 + 竖直活动互斥）；识别结果、置信度/待确认写
+  set/`metadata`/`provenance`。同 workout 组间可换动作，组级记 `exercise`；
+  组关闭后回双方向识别。高级设置保留手动动作/方向覆盖；训练页默认不显示动作
+  选择/方向条。历史「组修正 / 动作」可确认或改类型：改类型用 raw 按新类型重放
+  重算/重分段该组，旧组树入 `boundaryRevisions`，raw 不变；重放不出 rep 则
+  取消且文件不动。自动每组开始前是 vertical+continuous+concentricFirst 双方向
+  识别配置，首 rep 后按族切换（深蹲族 concentricFirst=false、硬拉族 true、
+  水平族 horizontal+continuous=false），`configID` 随组合变化；VL 门/语音仍默认
+  关、组内零语音、20 s/15 min 自动边界不变。测量内核源码未改。无法只靠单 IMU
+  区分的动作（卧推/推举/CMJ/MJ/其他 vs 深蹲；高拉/高翻/高抓/划船/引体 vs
+  硬拉；折返/6m 折返 vs 水平直推）只按最近族记录并标待确认，不硬猜。
+  详见 `docs/AUTO-EXERCISE-RECOGNITION.md`。
+
 - **2026-12-29 自动组录制（已实现，待真机验收）**：App 打开且设备连接后无需开始/结束；
   首个有效动作自动开 workout+set；**20 秒无新 rep** 自动关组并保存后播报一次
   “第 N 组，已记录 X 次”；**15 分钟**无动作、设备断开、App 进后台/终止自动收尾归档 workout，
@@ -194,7 +217,8 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
 - App：**0.4.7 / build 10**（12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
-  `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/目标次数/备注；
+  `concentricFirst`）；记录/训练页「本场信息」sheet（负荷/运动员/目标次数/备注；
+  动作选择降为高级设置默认不显示，由首个 rep 自动识别；
   1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），
   手动组序号入口移除，旧档字段仍可读）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
@@ -226,7 +250,8 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 - 设备线数据拿到后：按敲杆尖峰对齐 → 残差 / RMS / 相位差 / scale，再谈验收。
 - **动作方向入口（2026-12-22）**：训练页顶部「竖直 / 水平」分段，持久化在
   `@AppStorage("mfx.motionMode")`，默认竖直；本组进行中不切轴，选择排队到本组结束；
-  切方向会新开一场（旧组先按旧模式归档）。
+  切方向会新开一场（旧组先按旧模式归档）。**2026-12-29 起自动识别默认运行，训练页
+  方向条隐藏**；高级设置/历史修正可手动指定动作，水平由影子引擎自动识别。
   记录页对 JSON 里 `motionMode=horizontal` 的会话加「水平」标签，旧会话按竖直（不显示）。
   **水平模式 v1 = 雪橇推单向**：引擎侧 `MFXMotionMode.horizontal` + 水平轴学习已落地，
   App 侧已接线，**尚未跑水平 validation**（旧 12-15b 是竖直集，不能判定）。
@@ -238,8 +263,8 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 - **慢放导出 ≠ 原片**：5.85× 或 8× 的 30 fps 文件，速度会被算错 5–8 倍；音频也被拉慢。
 - **竖直模式下横向动作测不到**：竖直模式只投影重力方向，水平位移/速度在数学上恒为 0——
-  换速度、换门限、开陀螺都没用。水平动作要开**水平模式**（单向推）；不开设备只拍横向片时，
-  也只验视频。
+  换速度、换门限、开陀螺都没用。2026-12-29 起 App 自动识别会用影子水平引擎切换；
+  手动/离线重放仍要显式选**水平模式**（单向推）；不开设备只拍横向片时，也只验视频。
 - **划船机往返不能用水平 v1**：一次来回净位移 ≈0，v1 只认「静置分隔的一段运动 + 净位移」，
   往返会被抵成 0（`tooSmall`）或被并成一段；v1 不做折返点切分（`reversalSplit` 是 v1.1 的钩子）。
   滚杆 / 自转同理：传感器在转，动作内固定的行程轴失效。划船等往返版本；拍水平片要把传感器

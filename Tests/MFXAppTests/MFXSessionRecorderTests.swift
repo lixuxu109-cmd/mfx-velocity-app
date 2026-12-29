@@ -1246,3 +1246,484 @@ final class MFXSessionRecorderTests: XCTestCase {
         }
     }
 }
+
+
+// MARK: - Automatic exercise recognition tests (kept in this Xcode target file)
+
+final class MFXExerciseRecognitionTests: XCTestCase {
+    private var bleClient: MFXBLEClient!
+    private var recorder: MFXSessionRecorder!
+    private var fakeTime: TimeInterval = 0
+    private var packetCounter: UInt16 = 0
+    private var archiveBase: URL!
+
+    override func setUp() {
+        super.setUp()
+        bleClient = MFXBLEClient()
+        recorder = MFXSessionRecorder(bleClient: bleClient)
+        fakeTime = 0
+        recorder.clock = { [weak self] in self?.fakeTime ?? 0 }
+        recorder.autoSetGapSeconds = 0.5
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        archiveBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-recognition-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: archiveBase, withIntermediateDirectories: true)
+        recorder.archiveBaseDirectory = archiveBase
+    }
+
+    override func tearDown() {
+        recorder.stopSimulation()
+        if let archiveBase { try? FileManager.default.removeItem(at: archiveBase) }
+        recorder = nil
+        bleClient = nil
+        archiveBase = nil
+        super.tearDown()
+    }
+
+    // MARK: - Feed helpers
+
+    private func feed(_ x: Double, _ y: Double, _ z: Double, at time: TimeInterval) {
+        fakeTime = time
+        packetCounter &+= 1
+        recorder.simulate(MFXProtocol.encodeAccelerometer(
+            counter: packetCounter, x: x, y: y, z: z
+        ))
+    }
+
+    /// Vertical squat demo stream starting at the current clock.
+    private func feedSquat(seconds: Double) {
+        let start = fakeTime
+        var t = 0.0
+        while t < seconds {
+            let sample = MFXDemoPlayback.sample(at: t)
+            feed(sample.x, sample.y, sample.z, at: start + t)
+            t += 0.04
+        }
+        fakeTime = start + seconds
+    }
+
+    private static let gravity = MFXDemoPlayback.restingGravity
+
+    private static var gravityUnit: [Double] {
+        let length = (gravity[0] * gravity[0] + gravity[1] * gravity[1]
+            + gravity[2] * gravity[2]).squareRoot()
+        return gravity.map { $0 / length }
+    }
+
+    /// A horizontal unit vector orthogonal to gravity (gravity × +x).
+    private static var horizontalUnit: [Double] {
+        let cross = [
+            gravity[1] * 0 - gravity[2] * 0,
+            gravity[2] * 1 - gravity[0] * 0,
+            gravity[0] * 0 - gravity[1] * 1
+        ]
+        let length = (cross[0] * cross[0] + cross[1] * cross[1]
+            + cross[2] * cross[2]).squareRoot()
+        return cross.map { $0 / length }
+    }
+
+    private func pulse(_ u: Double, start: Double, duration: Double, amplitude: Double) -> Double {
+        guard u >= start, u < start + duration else { return 0 }
+        return amplitude * sin((u - start) / duration * Double.pi)
+    }
+
+    /// Vertical ascent-first (deadlift-like) then lowering, with quiet lead.
+    private func feedDeadlift() {
+        let start = fakeTime
+        let unit = Self.gravityUnit
+        let lead = 2.2
+        let total = lead + 2.4 + 1.8
+        var t = 0.0
+        while t < total {
+            let u = t - lead
+            var vertical = 30 * sin(t * 27)
+            if u >= 0, u < 2.4 {
+                vertical += pulse(u, start: 0.0, duration: 0.27, amplitude: 15000)
+                    + pulse(u, start: 0.60, duration: 0.32, amplitude: -14000)
+                    + pulse(u, start: 1.45, duration: 0.27, amplitude: -12000)
+                    + pulse(u, start: 1.85, duration: 0.30, amplitude: 12000)
+            }
+            feed(
+                Self.gravity[0] + vertical * unit[0],
+                Self.gravity[1] + vertical * unit[1],
+                Self.gravity[2] + vertical * unit[2],
+                at: start + t
+            )
+            t += 0.04
+        }
+        fakeTime = start + total
+    }
+
+    /// Pure horizontal push with quiet lead (acceleration along a horizontal
+    /// unit vector orthogonal to gravity).
+    private func feedHorizontalPush() {
+        let start = fakeTime
+        let unit = Self.horizontalUnit
+        let lead = 2.4
+        let total = lead + 1.3 + 2.0
+        var t = 0.0
+        while t < total {
+            let u = t - lead
+            var horizontal = 0.0
+            if u >= 0, u < 1.3 {
+                horizontal += pulse(u, start: 0.0, duration: 0.30, amplitude: 12000)
+                    + pulse(u, start: 0.72, duration: 0.34, amplitude: -12000)
+            }
+            feed(
+                Self.gravity[0] + horizontal * unit[0],
+                Self.gravity[1] + horizontal * unit[1],
+                Self.gravity[2] + horizontal * unit[2],
+                at: start + t
+            )
+            t += 0.04
+        }
+        fakeTime = start + total
+    }
+
+    private func feedQuiet(seconds: Double) {
+        let start = fakeTime
+        var t = 0.0
+        while t < seconds {
+            feed(Self.gravity[0], Self.gravity[1], Self.gravity[2], at: start + t)
+            t += 0.04
+        }
+        fakeTime = start + seconds
+    }
+
+    private func closeActiveSet() {
+        guard let workout = recorder.trainingWorkout,
+              let last = workout.lastRepDate else {
+            XCTFail("no active set to close")
+            return
+        }
+        recorder.evaluateAutoBoundaries(at: last.addingTimeInterval(1.0))
+    }
+
+    // MARK: - Rule tests
+
+    private func record(from velocities: [Double], concentricFirst: Bool) -> MFXRepRecord {
+        let waveform = velocities.enumerated().map { index, velocity in
+            MFXRepSample(
+                id: index,
+                timeOffset: Double(index) * 0.02,
+                velocity: velocity,
+                acceleration: 0
+            )
+        }
+        return MFXRepRecord(
+            index: 1,
+            startTime: 0,
+            endTime: waveform.last?.timeOffset ?? 0,
+            meanVelocity: 0.6,
+            distance: 0.5,
+            peakVelocity: velocities.map(abs).max() ?? 0,
+            sampleCount: velocities.count,
+            waveform: waveform,
+            concentricFirst: concentricFirst
+        )
+    }
+
+    func testClassifierSquatFromDescentFirstWaveform() {
+        let rep = record(
+            from: Array(repeating: -0.3, count: 15) + Array(repeating: 0.5, count: 15),
+            concentricFirst: false
+        )
+        let result = MFXExerciseRecognitionRule.classify(record: rep, motionMode: .vertical)
+        XCTAssertEqual(result.exercise, "squat")
+        XCTAssertEqual(result.initialDirection, "down")
+        XCTAssertEqual(result.status, .pendingConfirmation)
+        XCTAssertTrue(result.needsConfirmation)
+        XCTAssertEqual(result.confidence, .medium)
+    }
+
+    func testClassifierDeadliftFromAscentFirstWaveform() {
+        let rep = record(
+            from: Array(repeating: 0.4, count: 15) + Array(repeating: -0.2, count: 15),
+            concentricFirst: true
+        )
+        let result = MFXExerciseRecognitionRule.classify(record: rep, motionMode: .vertical)
+        XCTAssertEqual(result.exercise, "deadlift")
+        XCTAssertEqual(result.initialDirection, "up")
+        XCTAssertEqual(result.confidence, .medium)
+        XCTAssertTrue(result.needsConfirmation)
+    }
+
+    func testClassifierMarksWeakOrConflictingPatternLowConfidence() {
+        let weak = record(from: [0.01, -0.01, 0.01], concentricFirst: true)
+        let result = MFXExerciseRecognitionRule.classify(record: weak, motionMode: .vertical)
+        XCTAssertEqual(result.confidence, .low)
+        XCTAssertTrue(result.needsConfirmation)
+    }
+
+    func testClassifierHorizontalReturnsSledPushPending() {
+        let rep = record(from: Array(repeating: 0.4, count: 20), concentricFirst: false)
+        let result = MFXExerciseRecognitionRule.classify(
+            record: rep,
+            motionMode: .horizontal,
+            horizontalDominance: 0.95
+        )
+        XCTAssertEqual(result.exercise, "sledPush")
+        XCTAssertEqual(result.initialDirection, "horizontal")
+        XCTAssertEqual(result.confidence, .medium)
+        XCTAssertTrue(result.needsConfirmation)
+    }
+
+    func testProfileMappingAndConfigIDsDiffer() {
+        XCTAssertEqual(MFXExerciseProfile.motionMode(for: "squat"), .vertical)
+        XCTAssertEqual(MFXExerciseProfile.motionMode(for: "deadlift"), .vertical)
+        XCTAssertEqual(MFXExerciseProfile.motionMode(for: "sledPush"), .horizontal)
+        XCTAssertTrue(MFXExerciseProfile.continuousRepsEnabled(
+            for: "bench", boundaryMode: .automatic
+        ))
+        XCTAssertTrue(MFXExerciseProfile.concentricFirstAllowed(for: "highClean"))
+        XCTAssertFalse(MFXExerciseProfile.concentricFirstAllowed(for: "bench"))
+
+        let a = MFXMotionEngine()
+        a.continuousRepsEnabled = true
+        a.concentricFirstAllowed = true
+        let b = MFXMotionEngine()
+        b.continuousRepsEnabled = true
+        b.concentricFirstAllowed = false
+        XCTAssertNotEqual(
+            MFXMeasurementConfiguration(engine: a).configID,
+            MFXMeasurementConfiguration(engine: b).configID
+        )
+    }
+
+    // MARK: - Live recognition
+
+    func testAutomaticSquatRecognitionRecordsPendingSetAndProvenance() throws {
+        feedSquat(seconds: 6.4)
+        XCTAssertEqual(recorder.reps.count, 1, "squat demo should produce one rep")
+        XCTAssertEqual(recorder.exerciseRecognition?.exercise, "squat")
+        XCTAssertEqual(recorder.exerciseRecognition?.confidence, .medium)
+        XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
+        XCTAssertEqual(recorder.metadata.exercise, "squat")
+        XCTAssertEqual(recorder.metadata.exerciseRecognition?.exercise, "squat")
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        XCTAssertEqual(set.exercise, "squat")
+        XCTAssertEqual(set.exerciseRecognition?.source, .automatic)
+        XCTAssertEqual(set.exerciseRecognition?.needsConfirmation, true)
+        XCTAssertEqual(set.measurementConfiguration?.motionMode, "vertical")
+        XCTAssertEqual(set.measurementConfiguration?.concentricFirstAllowed, false)
+        XCTAssertEqual(recorder.engine.continuousRepsEnabled, true)
+        XCTAssertEqual(recorder.engine.concentricFirstAllowed, false)
+
+        let jsonURL = try XCTUnwrap(archiveBase.map {
+            MFXSessionArchive.directory(in: $0)
+        }.flatMap { dir in
+            try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: nil
+            ).first { $0.pathExtension == "json" }
+        })
+        let root = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: jsonURL)
+        ) as? [String: Any]
+        let provenance = root?["provenance"] as? [String: Any]
+        let recognition = provenance?["exerciseRecognition"] as? [String: Any]
+        XCTAssertEqual(recognition?["exercise"] as? String, "squat")
+        XCTAssertEqual(recognition?["needsConfirmation"] as? Bool, true)
+        let metadata = root?["metadata"] as? [String: Any]
+        XCTAssertEqual((metadata?["exerciseRecognition"] as? [String: Any])?["exercise"] as? String, "squat")
+    }
+
+    func testAutomaticDeadliftRecognition() throws {
+        feedDeadlift()
+        XCTAssertEqual(recorder.reps.count, 1, "deadlift stream should produce one rep")
+        XCTAssertEqual(recorder.exerciseRecognition?.exercise, "deadlift")
+        XCTAssertEqual(recorder.exerciseRecognition?.initialDirection, "up")
+        XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        XCTAssertEqual(set.exercise, "deadlift")
+        XCTAssertEqual(set.exerciseRecognition?.source, .automatic)
+        XCTAssertEqual(set.measurementConfiguration?.concentricFirstAllowed, true)
+        XCTAssertEqual(recorder.engine.concentricFirstAllowed, true)
+        XCTAssertEqual(recorder.engine.continuousRepsEnabled, true)
+    }
+
+    func testAutomaticHorizontalRecognitionViaShadowEngine() throws {
+        feedHorizontalPush()
+        XCTAssertEqual(recorder.reps.count, 1, "horizontal push should be recognized without choosing an axis")
+        XCTAssertEqual(recorder.exerciseRecognition?.exercise, "sledPush")
+        XCTAssertEqual(recorder.exerciseRecognition?.source, .automatic)
+        XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        XCTAssertEqual(set.exercise, "sledPush")
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "sledPush")
+        XCTAssertEqual(set.measurementConfiguration?.motionMode, "horizontal")
+        XCTAssertEqual(recorder.engine.motionMode, .horizontal)
+        XCTAssertEqual(recorder.metadata.exercise, "sledPush")
+        let summary = try XCTUnwrap(recorder.reps.first)
+        XCTAssertGreaterThan(summary.distance, 0.08)
+        XCTAssertGreaterThan(summary.peakVelocity, 0.12)
+    }
+
+    func testShadowEngineDoesNotMislabelSquatAsHorizontal() {
+        feedSquat(seconds: 12.6)
+        XCTAssertEqual(recorder.reps.count, 2)
+        XCTAssertEqual(recorder.exerciseRecognition?.exercise, "squat")
+        XCTAssertEqual(recorder.engine.motionMode, .vertical)
+        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "squat")
+    }
+
+    // MARK: - Re-identification between sets in one workout
+
+    func testSameWorkoutReidentifiesBetweenSets() throws {
+        feedSquat(seconds: 6.4)
+        XCTAssertEqual(recorder.reps.count, 1)
+        let workoutID = try XCTUnwrap(recorder.trainingWorkout?.id)
+        closeActiveSet()
+        XCTAssertNil(recorder.activeTrainingSet)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+        XCTAssertEqual(recorder.engine.concentricFirstAllowed, true, "back to dual-direction identification")
+
+        feedDeadlift()
+        XCTAssertEqual(recorder.reps.count, 2, "second set should be captured")
+        XCTAssertEqual(recorder.trainingWorkout?.id, workoutID)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 2)
+        XCTAssertEqual(recorder.trainingWorkout?.sets[0].exercise, "squat")
+        XCTAssertEqual(recorder.trainingWorkout?.sets[1].exercise, "deadlift")
+        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "deadlift")
+        XCTAssertEqual(recorder.exerciseRecognition?.exercise, "deadlift")
+        XCTAssertEqual(recorder.trainingWorkout?.sets[1].exerciseRecognition?.source, .automatic)
+        closeActiveSet()
+        XCTAssertEqual(recorder.trainingWorkout?.sets[1].endedAt != nil, true)
+        XCTAssertEqual(recorder.engine.motionMode, .vertical)
+    }
+
+    // MARK: - Manual override
+
+    func testManualOverrideAppliesToNextSetWithoutResettingWorkout() throws {
+        feedSquat(seconds: 6.4)
+        let workoutID = try XCTUnwrap(recorder.trainingWorkout?.id)
+        closeActiveSet()
+        recorder.setManualExerciseOverride("press")
+        XCTAssertEqual(recorder.metadata.exercise, "press")
+        XCTAssertEqual(recorder.metadata.exerciseRecognition?.source, .manualOverride)
+        XCTAssertEqual(recorder.metadata.exerciseRecognition?.needsConfirmation, false)
+        XCTAssertEqual(recorder.engine.motionMode, .vertical)
+        feedSquat(seconds: 6.4)
+        XCTAssertEqual(recorder.reps.count, 2)
+        XCTAssertEqual(recorder.trainingWorkout?.id, workoutID)
+        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "press")
+        XCTAssertEqual(recorder.activeTrainingSet?.exerciseRecognition?.source, .manualOverride)
+        recorder.setManualExerciseOverride(nil)
+        XCTAssertNil(recorder.manualExerciseOverride)
+    }
+
+    // MARK: - Post-hoc correction replays raw and keeps audit
+
+    func testPostHocExerciseChangeReplaysRawKeepsRawAndAudit() throws {
+        feedSquat(seconds: 6.4)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        let rawBefore = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])?["raw"]
+                as? [[String: Any]]
+        )
+        XCTAssertEqual(recorder.trainingWorkout?.sets.first?.exercise, "squat")
+        _ = try MFXSessionArchive.reanalyzeSetExercise(
+            in: jsonURL,
+            setID: set.id,
+            to: "deadlift"
+        )
+        let data = try Data(contentsOf: jsonURL)
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        let rawAfter = try XCTUnwrap(root["raw"] as? [[String: Any]])
+        XCTAssertEqual(
+            rawBefore.map { $0["hex"] as? String ?? "" },
+            rawAfter.map { $0["hex"] as? String ?? "" },
+            "raw packets must be byte-for-byte unchanged"
+        )
+        let training = try XCTUnwrap(root["training"] as? [String: Any])
+        let sets = try XCTUnwrap(training["sets"] as? [[String: Any]])
+        XCTAssertEqual(sets.first?["exercise"] as? String, "deadlift")
+        let recognition = sets.first?["exerciseRecognition"] as? [String: Any]
+        XCTAssertEqual(recognition?["exercise"] as? String, "deadlift")
+        XCTAssertEqual(recognition?["needsConfirmation"] as? Bool, false)
+        XCTAssertEqual(recognition?["source"] as? String, "postHocCorrection")
+        let revisions = try XCTUnwrap(training["boundaryRevisions"] as? [[String: Any]])
+        let last = try XCTUnwrap(revisions.last)
+        XCTAssertEqual(last["kind"] as? String, "exerciseChange")
+        XCTAssertEqual(last["previousExercise"] as? String, "squat")
+        XCTAssertEqual(last["newExercise"] as? String, "deadlift")
+        XCTAssertEqual((last["beforeSets"] as? [[String: Any]])?.first?["exercise"] as? String, "squat")
+        let metadata = try XCTUnwrap(root["metadata"] as? [String: Any])
+        XCTAssertEqual(metadata["exercise"] as? String, "deadlift")
+        XCTAssertEqual(
+            (metadata["exerciseRecognition"] as? [String: Any])?["exercise"] as? String,
+            "deadlift"
+        )
+        let provenance = try XCTUnwrap(root["provenance"] as? [String: Any])
+        XCTAssertEqual(
+            (provenance["exerciseRecognition"] as? [String: Any])?["exercise"] as? String,
+            "deadlift"
+        )
+        let config = try XCTUnwrap(provenance["measurementConfig"] as? [String: Any])
+        XCTAssertEqual(config["concentricFirstAllowed"] as? Bool, true)
+        let reps = try XCTUnwrap(root["reps"] as? [[String: Any]])
+        XCTAssertFalse(reps.isEmpty)
+        XCTAssertEqual(
+            try MFXSessionArchive.trainingWorkout(in: jsonURL)?.sets.first?.exercise,
+            "deadlift"
+        )
+    }
+
+    func testPostHocChangeToTypeWithNoRepsFailsClosedAndLeavesFileUntouched() throws {
+        feedSquat(seconds: 6.4)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        let before = try Data(contentsOf: jsonURL)
+        XCTAssertThrowsError(
+            try MFXSessionArchive.reanalyzeSetExercise(
+                in: jsonURL, setID: set.id, to: "sledPush"
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? MFXSessionArchiveError,
+                .noRepsForExercise
+            )
+        }
+        XCTAssertEqual(try Data(contentsOf: jsonURL), before)
+    }
+
+    func testConfirmExerciseAddsAuditWithoutReplaying() throws {
+        feedSquat(seconds: 6.4)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        let before = try Data(contentsOf: jsonURL)
+        let beforeRoot = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: before) as? [String: Any]
+        )
+        _ = try MFXSessionArchive.confirmSetExercise(in: jsonURL, setID: set.id)
+        let afterRoot = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        XCTAssertEqual(
+            (beforeRoot["reps"] as? [[String: Any]])?.count,
+            (afterRoot["reps"] as? [[String: Any]])?.count
+        )
+        let training = try XCTUnwrap(afterRoot["training"] as? [String: Any])
+        let sets = try XCTUnwrap(training["sets"] as? [[String: Any]])
+        let recognition = sets.first?["exerciseRecognition"] as? [String: Any]
+        XCTAssertEqual(recognition?["needsConfirmation"] as? Bool, false)
+        XCTAssertEqual(recognition?["confidence"] as? String, "high")
+        let revisions = try XCTUnwrap(training["boundaryRevisions"] as? [[String: Any]])
+        XCTAssertEqual(revisions.last?["kind"] as? String, "exerciseConfirm")
+    }
+
+    // MARK: - Helpers
+
+    private func findSessionJSON() -> URL? {
+        let dir = MFXSessionArchive.directory(in: archiveBase)
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil
+        )) ?? []
+        return files.first { $0.pathExtension == "json" }
+    }
+}

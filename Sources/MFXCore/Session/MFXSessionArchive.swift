@@ -4,6 +4,9 @@ public enum MFXSessionArchiveError: Error, LocalizedError, Equatable {
     case trainingMissing
     case emptyTraining
     case unknownTrainingRep
+    case configurationUnknown
+    case setNotFound
+    case noRepsForExercise
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +16,12 @@ public enum MFXSessionArchiveError: Error, LocalizedError, Equatable {
             return "至少要保留一次动作"
         case .unknownTrainingRep:
             return "组数据引用了不存在的原始动作"
+        case .configurationUnknown:
+            return "这场记录缺少可用的测量配置，无法按新动作类型重算"
+        case .setNotFound:
+            return "找不到要修正的这一组"
+        case .noRepsForExercise:
+            return "按新动作类型重放未识别到动作，已取消修改；raw 仍保留"
         }
     }
 }
@@ -712,6 +721,480 @@ public enum MFXSessionArchive {
         let csvURL = jsonURL.deletingPathExtension().appendingPathExtension("csv")
         try Data((csvText(for: keptReps) + "\n").utf8).write(to: csvURL, options: .atomic)
         return csvURL
+    }
+
+    // MARK: - Post-hoc exercise correction (replay raw)
+
+    /// Change one set's exercise type and recompute/re-segment that set from
+    /// the archived raw packets with the new type's existing engine switches.
+    ///
+    /// * raw packets are never modified;
+    /// * the old complete set tree is appended to `boundaryRevisions` with
+    ///   kind `exerciseChange` (old/new type, recognition and config IDs);
+    /// * the edited set is replaced by rep(s) produced by replaying the raw
+    ///   window through `MFXSessionRecorder`/`MFXMotionEngine` with the new
+    ///   type config; unchanged sets keep their existing reps;
+    /// * the flat reps/CSV are rebuilt and all rep indices renumbered.
+    ///
+    /// Fails closed (file untouched) when the archive has no measurement
+    /// config, no training tree, or the replay produces no rep in the set's
+    /// time window.
+    @discardableResult
+    public static func reanalyzeSetExercise(
+        in jsonURL: URL,
+        setID: UUID,
+        to newExercise: String,
+        at date: Date = Date()
+    ) throws -> URL {
+        let input = try Data(contentsOf: jsonURL)
+        let file = try JSONDecoder().decode(SessionFile.self, from: input)
+        guard let oldWorkout = file.training,
+              let oldSetIndex = oldWorkout.sets.firstIndex(where: { $0.id == setID })
+        else {
+            throw MFXSessionArchiveError.setNotFound
+        }
+        let oldSets = oldWorkout.sets
+        let oldSet = oldSets[oldSetIndex]
+        guard oldSet.isEnded else { throw MFXTrainingCorrectionError.setStillOpen }
+
+        let startedAtDate = isoDate(file.startedAt) ?? Date()
+        let oldRepByIndex = Dictionary(uniqueKeysWithValues: file.reps.map { ($0.index, $0) })
+        var oldWindowStart = Double.infinity
+        var oldWindowEnd = -Double.infinity
+        for trainingRep in oldSet.reps {
+            guard let rep = oldRepByIndex[trainingRep.repIndex],
+                  let start = isoDate(rep.start),
+                  let end = isoDate(rep.end) else { continue }
+            oldWindowStart = min(oldWindowStart, start.timeIntervalSince(startedAtDate))
+            oldWindowEnd = max(oldWindowEnd, end.timeIntervalSince(startedAtDate))
+        }
+        guard oldWindowStart.isFinite, oldWindowEnd.isFinite else {
+            throw MFXSessionArchiveError.unknownTrainingRep
+        }
+
+        let replay = try replayForExercise(
+            file: file,
+            exercise: newExercise,
+            boundaryMode: oldWorkout.effectiveBoundaryMode
+        )
+        let paddedStart = oldWindowStart - 1.0
+        let paddedEnd = oldWindowEnd + 1.0
+        let selected = replay.reps.filter { rep in
+            let start = rep.startTime.timeIntervalSince(startedAtDate)
+            let end = rep.endTime.timeIntervalSince(startedAtDate)
+            return start <= paddedEnd && end >= paddedStart
+        }
+        guard !selected.isEmpty else {
+            throw MFXSessionArchiveError.noRepsForExercise
+        }
+
+        let confirmed = MFXExerciseRecognitionRule.manual(
+            exercise: newExercise,
+            source: .postHocCorrection,
+            basis: "历史中改为 \(newExercise)；按新类型重放原始包重算/重分段",
+            previous: oldSet.exerciseRecognition,
+            at: date
+        )
+
+        // Build the replacement set with the same VL policy/target and the
+        // replayed reps, through the same tracker used by live recording.
+        let tracker = MFXTrainingWorkoutTracker()
+        let autoSetGap = oldWorkout.autoSetGapSeconds
+            ?? MFXSessionRecorder.defaultAutoSetGapSeconds
+        _ = tracker.beginSet(
+            at: selected[0].endTime,
+            exercise: newExercise,
+            recognition: confirmed,
+            targetReps: oldSet.targetReps,
+            configuration: replay.configuration,
+            attitudeBaseline: oldSet.attitudeBaseline,
+            streamGapCount: oldSet.streamGapCountAtStart,
+            policy: oldSet.policy,
+            boundaryMode: .automatic,
+            autoSetGapSeconds: autoSetGap,
+            autoWorkoutEndGapSeconds: oldWorkout.autoWorkoutEndGapSeconds
+        )
+        for rep in selected {
+            _ = tracker.recordRep(MFXTrainingRepReading(
+                repIndex: rep.index,
+                completedAt: rep.endTime,
+                mcv: replay.configuration.motionMode == MFXMotionMode.vertical.rawValue
+                    ? rep.meanVelocity
+                    : nil,
+                configuration: replay.configuration,
+                attitudeDirection: oldSet.attitudeBaseline,
+                streamGapCount: oldSet.streamGapCountAtStart
+            ))
+        }
+        guard let produced = tracker.workout?.sets.first else {
+            throw MFXSessionArchiveError.noRepsForExercise
+        }
+        let lastCompleted = selected[selected.count - 1].endTime
+        _ = tracker.endSet(
+            at: lastCompleted,
+            detectedAt: lastCompleted.addingTimeInterval(autoSetGap),
+            reason: .inactivity
+        )
+        var replacement = tracker.workout?.sets.first ?? produced
+        replacement.id = oldSet.id
+        replacement.workoutID = oldWorkout.id
+        replacement.setIndex = oldSet.setIndex
+        replacement.boundarySource = .corrected
+        replacement.closeReason = .corrected
+        replacement.autoCloseGapSeconds = oldSet.autoCloseGapSeconds
+        replacement.exercise = newExercise
+        replacement.exerciseRecognition = confirmed
+
+        for index in replacement.reps.indices {
+            // The tracker recorded the replay's rep.index; after the final
+            // renumbering below we map flat reps by the same order instead.
+            replacement.reps[index].repIndex = index + 1
+        }
+        // Map replacement training reps to replay summaries in order.
+        let selectedInOrder = selected.sorted { $0.index < $1.index }
+
+        var sets = oldSets
+        sets[oldSetIndex] = replacement
+
+        // Renumber all rep indices globally in set/rep order.
+        var counter = 0
+        for setIndex in sets.indices {
+            for repIndex in sets[setIndex].reps.indices {
+                counter += 1
+                sets[setIndex].reps[repIndex].repIndex = counter
+            }
+        }
+
+        // Rebuild flat reps: unchanged sets reuse the old summaries; the
+        // edited set uses the replayed summaries in order.
+        var flatReps: [RepSummary] = []
+        var changedCursor = 0
+        for set in sets {
+            let isReplacement = set.id == oldSet.id
+            for trainingRep in set.reps {
+                let source: RepSummary
+                if isReplacement {
+                    guard changedCursor < selectedInOrder.count else {
+                        throw MFXSessionArchiveError.unknownTrainingRep
+                    }
+                    source = selectedInOrder[changedCursor]
+                    changedCursor += 1
+                } else {
+                    guard let old = oldRepByIndex[trainingRep.repIndex] else {
+                        throw MFXSessionArchiveError.unknownTrainingRep
+                    }
+                    source = repSummary(from: old, fallbackDate: startedAtDate)
+                }
+                flatReps.append(RepSummary(
+                    index: trainingRep.repIndex,
+                    startTime: source.startTime,
+                    endTime: source.endTime,
+                    peakVelocity: source.peakVelocity,
+                    meanVelocity: source.meanVelocity,
+                    distance: source.distance,
+                    duration: source.duration,
+                    waveform: source.waveform,
+                    descentDriveCycles: source.descentDriveCycles,
+                    meanPropulsiveVelocity: source.meanPropulsiveVelocity,
+                    propulsiveTime: source.propulsiveTime,
+                    concentricFirst: source.concentricFirst
+                ))
+            }
+        }
+        guard !flatReps.isEmpty else { throw MFXSessionArchiveError.emptyTraining }
+
+        var workout = oldWorkout
+        workout.sets = sets
+        let sequence = (oldWorkout.boundaryRevisions?.last?.sequence ?? 0) + 1
+        let revision = MFXTrainingBoundaryRevision(
+            sequence: sequence,
+            at: rawTimestamp(date),
+            kind: .exerciseChange,
+            note: "动作 \(oldSet.exercise ?? "未知") → \(newExercise)；按新类型重放 raw 重算并重分段",
+            beforeSets: oldSets,
+            previousExercise: oldSet.exercise,
+            newExercise: newExercise,
+            previousRecognition: oldSet.exerciseRecognition,
+            newRecognition: confirmed,
+            previousMeasurementConfigID: oldSet.measurementConfigID,
+            newMeasurementConfigID: replay.configuration.configID
+        )
+        workout.boundaryRevisions = (oldWorkout.boundaryRevisions ?? []) + [revision]
+
+        let lastSet = sets.last
+        var newMetadata = file.metadata
+        newMetadata?.exercise = lastSet?.exercise
+        newMetadata?.exerciseRecognition = lastSet?.exerciseRecognition
+        let newProvenance = updatedProvenance(
+            file.provenance,
+            lastSet: lastSet
+        )
+        let mode = MFXMotionMode(rawValue: newProvenance?.motionMode ?? "")
+            ?? MFXMotionMode(rawValue: lastSet?.measurementConfiguration?.motionMode ?? "")
+            ?? .vertical
+        let output = try jsonData(
+            reps: flatReps,
+            startedAt: startedAtDate,
+            deviceName: file.device,
+            raw: file.raw,
+            motionMode: mode,
+            metadata: newMetadata,
+            provenance: newProvenance,
+            training: workout
+        )
+        try output.write(to: jsonURL, options: .atomic)
+        let csvURL = jsonURL.deletingPathExtension().appendingPathExtension("csv")
+        try Data((csvText(for: flatReps) + "\n").utf8).write(to: csvURL, options: .atomic)
+        return csvURL
+    }
+
+    /// Confirm a set's exercise label without replaying. Appends an
+    /// `exerciseConfirm` audit revision; reps and raw are untouched.
+    @discardableResult
+    public static func confirmSetExercise(
+        in jsonURL: URL,
+        setID: UUID,
+        at date: Date = Date()
+    ) throws -> URL {
+        let input = try Data(contentsOf: jsonURL)
+        let file = try JSONDecoder().decode(SessionFile.self, from: input)
+        guard var workout = file.training,
+              let setIndex = workout.sets.firstIndex(where: { $0.id == setID }) else {
+            throw MFXSessionArchiveError.setNotFound
+        }
+        let oldSets = workout.sets
+        let oldSet = oldSets[setIndex]
+        guard let exercise = oldSet.exercise else {
+            throw MFXSessionArchiveError.setNotFound
+        }
+        let confirmed = MFXExerciseRecognitionRule.manual(
+            exercise: exercise,
+            source: .postHocCorrection,
+            basis: "历史中确认动作类型",
+            previous: oldSet.exerciseRecognition,
+            at: date
+        )
+        var newSet = oldSet
+        newSet.exerciseRecognition = confirmed
+        workout.sets[setIndex] = newSet
+        let sequence = (workout.boundaryRevisions?.last?.sequence ?? 0) + 1
+        let revision = MFXTrainingBoundaryRevision(
+            sequence: sequence,
+            at: rawTimestamp(date),
+            kind: .exerciseConfirm,
+            note: "确认动作类型 \(exercise)",
+            beforeSets: oldSets,
+            previousExercise: oldSet.exercise,
+            newExercise: exercise,
+            previousRecognition: oldSet.exerciseRecognition,
+            newRecognition: confirmed,
+            previousMeasurementConfigID: oldSet.measurementConfigID,
+            newMeasurementConfigID: oldSet.measurementConfigID
+        )
+        workout.boundaryRevisions = (workout.boundaryRevisions ?? []) + [revision]
+        let lastSet = workout.sets.last
+        var newMetadata = file.metadata
+        newMetadata?.exercise = lastSet?.exercise
+        newMetadata?.exerciseRecognition = lastSet?.exerciseRecognition
+        let newProvenance = updatedProvenance(
+            file.provenance,
+            lastSet: lastSet
+        )
+        let startedAtDate = isoDate(file.startedAt) ?? Date()
+        let keptReps: [RepSummary] = file.reps.map { rep in
+            repSummary(from: rep, fallbackDate: startedAtDate)
+        }
+        let mode = MFXMotionMode(rawValue: newProvenance?.motionMode ?? "")
+            ?? MFXMotionMode(rawValue: lastSet?.measurementConfiguration?.motionMode ?? "")
+            ?? .vertical
+        let output = try jsonData(
+            reps: keptReps,
+            startedAt: startedAtDate,
+            deviceName: file.device,
+            raw: file.raw,
+            motionMode: mode,
+            metadata: newMetadata,
+            provenance: newProvenance,
+            training: workout
+        )
+        try output.write(to: jsonURL, options: .atomic)
+        return jsonURL
+    }
+
+    private struct ReplayResult {
+        let reps: [RepSummary]
+        let configuration: MFXMeasurementConfiguration
+    }
+
+    private static func replayForExercise(
+        file: SessionFile,
+        exercise: String,
+        boundaryMode: MFXTrainingBoundaryMode
+    ) throws -> ReplayResult {
+        guard let recorded = file.provenance?.measurementConfig else {
+            throw MFXSessionArchiveError.configurationUnknown
+        }
+        let startedAtDate = isoDate(file.startedAt) ?? Date()
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        recorder.archiveWritesSuppressed = true
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-reanalyze-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        recorder.archiveBaseDirectory = scratch
+        try recorder.engine.apply(recorded)
+        recorder.engine.motionMode = MFXExerciseProfile.motionMode(for: exercise)
+        recorder.engine.continuousRepsEnabled = MFXExerciseProfile.continuousRepsEnabled(
+            for: exercise,
+            boundaryMode: boundaryMode
+        )
+        recorder.engine.concentricFirstAllowed = MFXExerciseProfile.concentricFirstAllowed(
+            for: exercise
+        )
+        var fakeTime: TimeInterval = 0
+        recorder.clock = { fakeTime }
+
+        struct Event {
+            let arrival: Double
+            let kind: String
+            let hex: String
+            let sequence: Int
+        }
+        var events: [Event] = []
+        for (sequence, entry) in file.raw.enumerated() {
+            events.append(Event(
+                arrival: entry.arrival,
+                kind: entry.kind,
+                hex: entry.hex,
+                sequence: sequence
+            ))
+        }
+        events.sort {
+            if $0.arrival != $1.arrival { return $0.arrival < $1.arrival }
+            return $0.sequence < $1.sequence
+        }
+        for event in events {
+            guard let data = decodeHex(event.hex) else { continue }
+            fakeTime = event.arrival
+            if event.kind == "a" {
+                recorder.simulate(data)
+            } else if event.kind == "g" {
+                recorder.simulateGyroscope(data)
+            }
+        }
+        let calibration = reconstructedCalibration(from: recorded)
+        let configuration = MFXMeasurementConfiguration(
+            engine: recorder.engine,
+            calibration: calibration
+        )
+        let delta = startedAtDate.timeIntervalSince(recorder.sessionStartDate)
+        let reps = recorder.reps.map { rep in
+            RepSummary(
+                index: rep.index,
+                startTime: rep.startTime.addingTimeInterval(delta),
+                endTime: rep.endTime.addingTimeInterval(delta),
+                peakVelocity: rep.peakVelocity,
+                meanVelocity: rep.meanVelocity,
+                distance: rep.distance,
+                duration: rep.duration,
+                waveform: rep.waveform,
+                descentDriveCycles: rep.descentDriveCycles,
+                meanPropulsiveVelocity: rep.meanPropulsiveVelocity,
+                propulsiveTime: rep.propulsiveTime,
+                concentricFirst: rep.concentricFirst
+            )
+        }
+        return ReplayResult(reps: reps, configuration: configuration)
+    }
+
+    private static func reconstructedCalibration(
+        from configuration: MFXMeasurementConfiguration
+    ) -> MFXGyroCalibrationResult? {
+        guard let source = configuration.gyroscopeCalibrationSource,
+              let residual = configuration.gyroscopeCalibrationResidualDegrees,
+              let angle = configuration.gyroscopeCalibrationAngleDegrees,
+              let dateText = configuration.gyroscopeCalibratedAt,
+              let calibratedAt = isoDate(dateText),
+              let sampleCount = configuration.gyroscopeCalibrationSampleCount else {
+            return nil
+        }
+        return MFXGyroCalibrationResult(
+            scale: configuration.gyroscopeScale,
+            residualDegrees: residual,
+            angleDegrees: angle,
+            calibratedAt: calibratedAt,
+            sampleCount: sampleCount,
+            axisSigns: configuration.gyroscopeAxisSigns,
+            biasLSB: configuration.gyroscopeBiasLSB,
+            accelerometerAxisGains: configuration.accelerometerAxisGains,
+            source: source
+        )
+    }
+
+    private static func updatedProvenance(
+        _ old: MFXSessionProvenance?,
+        lastSet: MFXTrainingSet?
+    ) -> MFXSessionProvenance? {
+        guard var provenance = old else { return nil }
+        if let configuration = lastSet?.measurementConfiguration {
+            provenance.motionMode = configuration.motionMode
+            provenance.travelScale = configuration.travelScale
+            provenance.gyroscopeEnabled = configuration.gyroscopeEnabled
+            provenance.gyroscopeScale = configuration.gyroscopeScale
+            provenance.gyroscopeAxisSigns = configuration.gyroscopeAxisSigns
+            provenance.settleQuietTime = configuration.settleQuietTime
+            provenance.armingQuietTime = configuration.armingQuietTime
+            provenance.continuousRepsEnabled = configuration.continuousRepsEnabled
+            provenance.concentricFirstAllowed = configuration.concentricFirstAllowed
+            provenance.measurementConfig = configuration
+        }
+        provenance.exerciseRecognition = lastSet?.exerciseRecognition
+            ?? provenance.exerciseRecognition
+        return provenance
+    }
+
+    private static func repSummary(
+        from rep: SessionFile.Rep,
+        fallbackDate: Date
+    ) -> RepSummary {
+        let start = isoDate(rep.start) ?? fallbackDate
+        let end = isoDate(rep.end) ?? start.addingTimeInterval(rep.duration)
+        return RepSummary(
+            index: rep.index,
+            startTime: start,
+            endTime: end,
+            peakVelocity: rep.peakVelocity,
+            meanVelocity: rep.meanVelocity,
+            distance: rep.distance,
+            duration: rep.duration,
+            waveform: rep.samples.map {
+                MFXRepSample(id: 0, timeOffset: $0.t, velocity: $0.v, acceleration: $0.a)
+            },
+            descentDriveCycles: rep.descentDriveCycles,
+            meanPropulsiveVelocity: rep.meanPropulsiveVelocity,
+            propulsiveTime: rep.propulsiveTime ?? 0,
+            concentricFirst: rep.concentricFirst ?? false
+        )
+    }
+
+    private static func decodeHex(_ hex: String) -> Data? {
+        guard hex.count % 2 == 0 else { return nil }
+        var data = Data()
+        data.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
+    private static func rawTimestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
     }
 
     // MARK: - Export

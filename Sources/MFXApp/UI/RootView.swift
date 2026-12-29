@@ -41,6 +41,9 @@ struct RootView: View {
             // starting it in App.init would feed frames while SwiftUI is still
             // building the scene.
             Self.lifecycleLog.notice("first-frame")
+            // Default product behaviour: no exercise picker; recognize from
+            // the first completed rep and keep per-set results in the archive.
+            session.setAutomaticExerciseRecognitionEnabled(true)
             if ProcessInfo.processInfo.arguments.contains("-mfx-demo") {
                 // The synthetic stream is a vertical squat: force the vertical
                 // axis so a leftover horizontal preference cannot silently

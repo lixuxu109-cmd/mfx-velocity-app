@@ -156,6 +156,20 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
     "closedAt": "2026-12-28T09:01:30.000Z",
     "autoCloseGapSeconds": 20,
     "exercise": "squat",
+    "exerciseRecognition": {
+      "exercise": "squat",
+      "confidence": "medium",
+      "status": "pendingConfirmation",
+      "needsConfirmation": true,
+      "basis": "首个竖直 rep 起始运动方向 向下（先下后上）；起始位移 0.790 m",
+      "initialDirection": "down",
+      "initialDisplacementM": -0.790,
+      "repDistanceM": 0.708,
+      "peakVelocityMps": 0.93,
+      "source": "automatic",
+      "recognizedAt": "2026-12-28T09:00:20.000Z",
+      "ruleVersion": 1
+    },
     "targetReps": 5,
     "policy": {
       "thresholdPercent": 20,
@@ -195,6 +209,13 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   或 VL 阈值不结束组；时间阈值才会结束。单次组允许。热身/误触发只能事后修正。
 - **高级手动模式**：`boundaryMode=manual` 时才用显式开始/结束；
   UI 默认不显示开始/结束按钮，高级设置里可切换，只影响之后新的 workout。
+- **自动动作识别（2026-12-29）**：每个自动组的首个 rep 按方向/位移识别后写入
+  `exercise` + `exerciseRecognition`；`confidence=high` 只出现在人工确认/改类型后
+  （组级 `status=confirmed`、`needsConfirmation=false`）。自动结果
+  `pendingConfirmation/needsConfirmation=true`。顶层 `metadata.exercise`、
+  `metadata.exerciseRecognition` 与 `provenance.exerciseRecognition` 跟随最新组；
+  混合动作 workout 以组级字段为准。规则、族映射与 configID 影响见
+  [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
 - **VL**：`velocityLossPercent = (baselineMCV − mcv) / baselineMCV × 100`，
   基线是本组**此前**最好的通过门限的 MCV；首个有效 rep 为 `null`。负值是新高
   （显示为“较此前最好 +x%”），不触发阈值。门限默认 20%，可在「本场信息」配
@@ -214,11 +235,15 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   保存失败不播报；新的 rep 已经出现或后台恢复不补报。不读实时瞬时速度。静音只影响
   App 播声音量，不改变这些状态。
 - **人工修正与审计**：历史详情可对自动 workout 合并相邻组、在 rep 边界拆分、
-  删除整组或剔除单个 rep。修正只改训练层；top-level `reps`/CSV 按当前可见组重建
+  删除整组、剔除单个 rep，或确认/修改某组动作类型。改动作类型用保存的 raw 按
+  新类型配置重放并重算/重分段该组（其余组保持原测量，rep 编号重排）；raw 不删。
+  修正只改训练层；top-level `reps`/CSV 按当前可见组重建
   （用于显示/导出），raw 包不删。每次修正把修正前的完整组树追加到
-  `boundaryRevisions[].beforeSets`，含 `sequence/at/kind/note`；`boundarySource`
-  标 `corrected`。删除整组/剔除单 rep 不删原始包。当前实现不允许清空整个训练
-  或组内最后一条 rep；单次组保留。
+  `boundaryRevisions[].beforeSets`，含 `sequence/at/kind/note`；动作修正另写
+  `previousExercise/newExercise/previousRecognition/newRecognition/
+  previousMeasurementConfigID/newMeasurementConfigID`，`kind=exerciseChange`
+  或 `exerciseConfirm`；`boundarySource` 标 `corrected`。重放不出 rep 时取消并
+  不改文件。当前实现不允许清空整个训练或组内最后一条 rep；单次组保留。
 - `mcv` 在水平等不产生 MCV 的路径可为 `null`；当前运行质量门只给**标准深蹲
   竖直模式**通过，其余动作仍记录/显示事实，但不开放 VL 语音建议。
 - **验证门**：按既定顺序，`接近阈值`/`建议结束本组` 的 VL 语音仍要等薄验证

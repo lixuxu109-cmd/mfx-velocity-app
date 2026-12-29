@@ -1090,7 +1090,7 @@ struct ArchivedSessionDetailView: View {
                 }
                 if let trainingWorkout,
                    trainingWorkout.effectiveBoundaryMode == .automatic {
-                    Button("组修正") {
+                    Button("组修正 / 动作") {
                         showTrainingEditor = true
                     }
                     .font(Typeface.paperChinese(10, weight: .bold))
@@ -1108,6 +1108,19 @@ struct ArchivedSessionDetailView: View {
             Text(Self.dateFormatter.string(from: entry.startedAt))
                 .font(Typeface.paperChinese(11))
                 .foregroundStyle(Paper.dim)
+
+            if let exerciseSummary {
+                Text(exerciseSummary)
+                    .font(Typeface.paperChinese(10, weight: .semibold))
+                    .foregroundStyle(Paper.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let recognition = latestRecognition {
+                Text("识别依据：\(recognition.basis)")
+                    .font(Typeface.paperChinese(9.5))
+                    .foregroundStyle(Paper.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if isHorizontal {
                 Text("水平 Beta · 单向推，幅度按净位移计。已接线，尚未 validation，不承诺精度；不支持往返/滚杆。")
@@ -1224,6 +1237,29 @@ struct ArchivedSessionDetailView: View {
         }
         capture = entry.hasReps ? nil : MFXSessionArchive.captureSummary(for: entry)
     }
+
+    private var exerciseSummary: String? {
+        guard let workout = trainingWorkout, !workout.sets.isEmpty else { return nil }
+        var labels: [String] = []
+        var pending = false
+        for set in workout.sets {
+            guard let exercise = set.exercise else { continue }
+            let label = SessionExercisePresentation.label(for: exercise) ?? exercise
+            if !labels.contains(label) { labels.append(label) }
+            if set.exerciseRecognition?.needsConfirmation == true {
+                pending = true
+            } else if set.exerciseRecognition == nil {
+                pending = true
+            }
+        }
+        guard !labels.isEmpty else { return nil }
+        let prefix = labels.count > 1 ? "动作（混合）" : "动作"
+        return "\(prefix)：\(labels.joined(separator: " / "))\(pending ? " · 待确认" : " · 已确认")"
+    }
+
+    private var latestRecognition: MFXExerciseRecognition? {
+        trainingWorkout?.sets.last?.exerciseRecognition
+    }
 }
 
 // MARK: - Training boundary corrections
@@ -1240,10 +1276,17 @@ struct TrainingSetEditorView: View {
     @State private var workout: MFXTrainingWorkout?
     @State private var errorMessage: String?
     @State private var pendingRemoval: PendingRemoval?
+    @State private var pendingExerciseChange: PendingExerciseChange?
 
     private enum PendingRemoval {
         case set(UUID)
         case rep(UUID, Int)
+    }
+
+    private struct PendingExerciseChange {
+        let setID: UUID
+        let exerciseKey: String
+        let label: String
     }
 
     init(
@@ -1260,11 +1303,11 @@ struct TrainingSetEditorView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("只修正自动切分。原始 raw 与测量波形保留；每次修正前会把完整组树写入 boundaryRevisions，可审计。")
+                    Text("修正自动切分与动作类型。原始 raw 保留；每次修正前会把完整组树写入 boundaryRevisions 审计。改动作会用 raw 按新类型重算并重分段本组。")
                         .font(.footnote)
                         .foregroundStyle(Paper.dim)
                     if let workout {
-                        Text("当前 \(workout.sets.count) 组 · 已做 \(workout.boundaryRevisions?.count ?? 0) 次边界修正")
+                        Text("当前 \(workout.sets.count) 组 · 已做 \(workout.boundaryRevisions?.count ?? 0) 次修正")
                             .font(.footnote)
                             .foregroundStyle(Paper.ink2)
                     }
@@ -1273,6 +1316,8 @@ struct TrainingSetEditorView: View {
                 if let workout {
                     ForEach(Array(workout.sets.enumerated()), id: \.element.id) { setOffset, set in
                         Section {
+                            exerciseRow(for: set)
+
                             ForEach(Array(set.reps.enumerated()), id: \.element.repIndex) {
                                 repOffset, rep in
                                 HStack(spacing: 12) {
@@ -1350,14 +1395,14 @@ struct TrainingSetEditorView: View {
                 }
 
                 Section {
-                    Text("只移除当前的可见组/次，并在 CSV 和 JSON 中同步；要恢复到修正前，请使用审计记录或上一版导出备份。单次组允许；最后一组、组内最后一次不能移除，直接删除整组或保留。")
+                    Text("动作改类型会按新配置重放这一组时间窗内的 raw，重算/重分段本组的 rep，并把所有 rep 编号按顺序重排；其他组保持原测量。只移除当前的可见组/次，并在 CSV 和 JSON 中同步；要恢复到修正前，请使用审计记录或上一版导出备份。单次组允许；最后一组、组内最后一次不能移除，直接删除整组或保留。")
                         .font(.footnote)
                         .foregroundStyle(Paper.dim)
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Paper.bg.ignoresSafeArea())
-            .navigationTitle("修正自动分组")
+            .navigationTitle("组修正 / 动作修正")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1390,6 +1435,23 @@ struct TrainingSetEditorView: View {
             } message: {
                 Text("只改变分组和可见次数；raw 保留，修正前后写入 boundaryRevisions。")
             }
+            .confirmationDialog(
+                "按新动作类型重算并重分段？",
+                isPresented: Binding(
+                    get: { pendingExerciseChange != nil },
+                    set: { if !$0 { pendingExerciseChange = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("确认重算") {
+                    performPendingExerciseChange()
+                }
+                Button("取消", role: .cancel) {
+                    pendingExerciseChange = nil
+                }
+            } message: {
+                Text("动作改为 \(pendingExerciseChange?.label ?? "")：会用原始 raw 按新类型的配置重放并重算/重分段本组，原组树写入 boundaryRevisions；raw 不改，rep 编号可能重排。")
+            }
         }
         .preferredColorScheme(.light)
         .onAppear {
@@ -1400,7 +1462,116 @@ struct TrainingSetEditorView: View {
     }
 
     private func boundaryTag(_ set: MFXTrainingSet) -> String {
-        set.boundarySource == .corrected ? " · 已修正" : ""
+        var parts: [String] = []
+        if let exercise = set.exercise {
+            parts.append(SessionExercisePresentation.label(for: exercise) ?? exercise)
+        }
+        if set.exerciseRecognition?.needsConfirmation == true {
+            parts.append("待确认")
+        }
+        if set.boundarySource == .corrected {
+            parts.append("已修正")
+        }
+        return parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func exerciseRow(for set: MFXTrainingSet) -> some View {
+        let current = set.exercise ?? ""
+        let label = SessionExercisePresentation.label(for: current) ?? (current.isEmpty ? "未指定" : current)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("动作类型")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Paper.ink)
+                Spacer()
+                Menu(label + (set.exerciseRecognition?.needsConfirmation == true ? " · 待确认 ▾" : " ▾")) {
+                    ForEach(exerciseOptions(including: current), id: \.key) { choice in
+                        Button(choice.label) {
+                            pendingExerciseChange = PendingExerciseChange(
+                                setID: set.id,
+                                exerciseKey: choice.key,
+                                label: choice.label
+                            )
+                        }
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.red)
+            }
+            if let recognition = set.exerciseRecognition {
+                Text("\(confidenceLabel(recognition.confidence)) · \(recognition.needsConfirmation ? "待确认" : "已确认") · \(recognition.basis)")
+                    .font(.caption2)
+                    .foregroundStyle(Paper.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if recognition.needsConfirmation {
+                    Button("确认当前动作") {
+                        confirmExercise(setID: set.id)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Paper.ink)
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Text("旧记录没有自动识别结果；可直接选择新类型并按 raw 重算。")
+                    .font(.caption2)
+                    .foregroundStyle(Paper.dim)
+            }
+        }
+    }
+
+    private func exerciseOptions(including current: String) -> [(key: String, label: String)] {
+        var choices = SessionExercisePresentation.options
+        if !current.isEmpty, !choices.contains(where: { $0.key == current }) {
+            choices.append((
+                current,
+                SessionExercisePresentation.label(for: current) ?? current
+            ))
+        }
+        return choices
+    }
+
+    private func confidenceLabel(
+        _ confidence: MFXExerciseRecognitionConfidence
+    ) -> String {
+        switch confidence {
+        case .high: return "高置信"
+        case .medium: return "中置信"
+        case .low: return "低置信"
+        }
+    }
+
+    private func performPendingExerciseChange() {
+        guard let pending = pendingExerciseChange else { return }
+        pendingExerciseChange = nil
+        do {
+            _ = try MFXSessionArchive.reanalyzeSetExercise(
+                in: jsonURL,
+                setID: pending.setID,
+                to: pending.exerciseKey
+            )
+            workout = MFXSessionArchive.trainingWorkout(in: jsonURL)
+            errorMessage = nil
+            onChanged()
+            NotificationCenter.default.post(name: .mfxArchiveDidChange, object: nil)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func confirmExercise(setID: UUID) {
+        do {
+            _ = try MFXSessionArchive.confirmSetExercise(
+                in: jsonURL,
+                setID: setID
+            )
+            workout = MFXSessionArchive.trainingWorkout(in: jsonURL)
+            errorMessage = nil
+            onChanged()
+            NotificationCenter.default.post(name: .mfxArchiveDidChange, object: nil)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func apply(_ change: (inout MFXTrainingWorkout) throws -> Void) {
