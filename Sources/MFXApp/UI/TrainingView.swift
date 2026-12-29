@@ -451,7 +451,8 @@ struct TrainingView: View {
                         .foregroundStyle(Instrument.ink)
                         .lineLimit(1)
 
-                    if let set, let exercise = set.exercise {
+                    if let set,
+                       let exercise = set.exercise ?? set.exerciseRecognition?.exercise {
                         exerciseLine(for: set, exercise: exercise)
                     }
 
@@ -564,26 +565,25 @@ struct TrainingView: View {
     private func exerciseLine(for set: MFXTrainingSet, exercise: String) -> some View {
         let label = SessionExercisePresentation.label(for: exercise) ?? exercise
         let recognition = set.exerciseRecognition
-        let pending = recognition?.needsConfirmation == true
+        let isLabeled = set.isExerciseLabeled
         let stateText: String
-        if let recognition {
-            if pending {
-                stateText = "待确认 · " + confidenceText(recognition.confidence)
-            } else {
-                stateText = "已确认"
-            }
+        if isLabeled {
+            stateText = "已标注"
+        } else if let recognition {
+            stateText = "待标注 · " + confidenceText(recognition.confidence)
         } else {
             if session.automaticExerciseRecognitionEnabled {
-                stateText = "动作由自动识别写入"
+                stateText = "待标注"
             } else {
                 stateText = ""
             }
         }
+        let prefix = set.exercise == nil ? "建议 " : "动作 "
         let combined: String
         if stateText.isEmpty {
-            combined = "动作 " + label
+            combined = prefix + label
         } else {
-            combined = "动作 " + label + " · " + stateText
+            combined = prefix + label + " · " + stateText
         }
         return Text(combined)
             .font(.system(size: 10, weight: .semibold))
@@ -1096,7 +1096,7 @@ struct SessionInfoSheet: View {
     @State private var loaded = false
 
     private var exerciseChoices: [(key: String, label: String)] {
-        var choices: [(key: String, label: String)] = [("", "自动识别（默认）")]
+        var choices: [(key: String, label: String)] = [("", "自动建议（默认）")]
         choices.append(contentsOf: SessionExercisePresentation.options)
         if !exerciseOverrideKey.isEmpty,
            !choices.contains(where: { $0.key == exerciseOverrideKey }) {
@@ -1130,7 +1130,7 @@ struct SessionInfoSheet: View {
 
                 Section {
                     Toggle("手动组边界（默认关）", isOn: $manualBoundarySelection)
-                    Picker("动作（高级）", selection: $exerciseOverrideKey) {
+                    Picker("预填建议（高级）", selection: $exerciseOverrideKey) {
                         ForEach(exerciseChoices, id: \.key) { choice in
                             Text(choice.label).tag(choice.key)
                         }
@@ -1153,7 +1153,7 @@ struct SessionInfoSheet: View {
                 } header: {
                     Text("高级（默认不显示）")
                 } footer: {
-                    Text("默认：打开即记，首个 rep 自动识别动作；20 秒无新动作自动关组，15 分钟无动作自动结束训练。动作一栏默认「自动识别」，选定具体动作只在高级纠错时使用、对之后新开的组生效并关闭自动识别；改回「自动识别」恢复。已记录组的动作修正请到记录明细的「组修正」。手动组边界只影响之后新开的训练。")
+                    Text("默认：打开即记，首个 rep 的自动识别只作为建议预填，不最终定动作；20 秒无新动作自动关组，15 分钟无动作自动结束训练。训练结束后/下次打开会弹待标注卡片，也可在记录页随时按组标注；选定具体动作只作为之后新开组的预填建议并关闭自动识别，改回「自动建议」恢复。手动组边界只影响之后新开的训练。")
                 }
 
                 Section("备注") {

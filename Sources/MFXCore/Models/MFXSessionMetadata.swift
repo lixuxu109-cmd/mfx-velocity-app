@@ -14,7 +14,7 @@ public struct MFXSessionMetadata: Codable, Equatable, Sendable {
     /// Latest automatic/manual recognition result for this session. Old
     /// archives decode as nil; per-set results live in `training`.
     public var exerciseRecognition: MFXExerciseRecognition?
-    public var loadKg: Double?
+    public var loadKg: Double? = nil
     public var setIndex: Int?
     public var repsTarget: Int?
     public var notes: String?
@@ -509,6 +509,20 @@ public struct MFXTrainingSet: Codable, Equatable, Sendable {
     /// How `exercise` was obtained and how sure it is. Old archives decode
     /// as nil (and their exercise label, if any, was manual/unknown).
     public var exerciseRecognition: MFXExerciseRecognition?
+    /// Load chosen during post-hoc labeling, per set. Old archives decode nil;
+    /// top-level `metadata.loadKg` remains for single-load/legacy sessions.
+    public var loadKg: Double?
+
+    /// Final action label only counts after the user has labeled/confirmed it.
+    /// Automatic recognition is a suggestion; `exercise` stays nil on
+    /// unlabeled sets.
+    public var isExerciseLabeled: Bool {
+        guard exercise != nil else { return false }
+        if let recognition = exerciseRecognition {
+            return recognition.status == .confirmed && !recognition.needsConfirmation
+        }
+        return true
+    }
 
     public var isEnded: Bool { endedAt != nil }
     public var completedReps: Int { reps.count }
@@ -542,6 +556,12 @@ public enum MFXTrainingSetCloseReason: String, Codable, Equatable, Sendable {
     case manual
     case workoutBoundary
     case corrected
+}
+
+public enum MFXTrainingLabelingStatus: String, Codable, Equatable, Sendable {
+    case unlabeled
+    case partiallyLabeled
+    case labeled
 }
 
 public enum MFXTrainingBoundaryCorrectionKind: String, Codable, Equatable, Sendable {
@@ -640,6 +660,8 @@ public struct MFXTrainingWorkout: Codable, Equatable, Sendable {
     /// Append-only correction audit. Old 1B archives have no revisions.
     public var boundaryRevisions: [MFXTrainingBoundaryRevision]?
     public var sets: [MFXTrainingSet]
+    /// Set when every set has a user-confirmed action label.
+    public var exerciseLabeledAt: String? = nil
 
     public var activeSet: MFXTrainingSet? {
         sets.last(where: { $0.endedAt == nil })
@@ -661,6 +683,17 @@ public struct MFXTrainingWorkout: Codable, Equatable, Sendable {
     public var lastRepDate: Date? {
         sets.compactMap(\.lastRepDate).max()
     }
+    public var labeledSetCount: Int {
+        sets.filter(\.isExerciseLabeled).count
+    }
+    public var exerciseLabelingStatus: MFXTrainingLabelingStatus {
+        guard !sets.isEmpty else { return .unlabeled }
+        let labeled = labeledSetCount
+        if labeled == 0 { return .unlabeled }
+        if labeled == sets.count { return .labeled }
+        return .partiallyLabeled
+    }
+    public var isFullyLabeled: Bool { exerciseLabelingStatus == .labeled }
 }
 
 extension MFXTrainingWorkout {
@@ -1442,6 +1475,33 @@ public enum MFXExerciseRecognitionRule {
             confidence: .high,
             status: .confirmed,
             needsConfirmation: false,
+            basis: basis,
+            initialDirection: previous?.initialDirection,
+            initialDisplacementM: previous?.initialDisplacementM,
+            repDistanceM: previous?.repDistanceM,
+            peakVelocityMps: previous?.peakVelocityMps,
+            horizontalDominance: previous?.horizontalDominance,
+            source: source,
+            recognizedAt: timestamp(date)
+        )
+    }
+
+    /// Prefill suggestion that is not a final action label. Used for the
+    /// advanced manual override and for suggestion variants that should still
+    /// wait for the user's post-hoc labeling card.
+    public static func suggestion(
+        exercise: String,
+        source: MFXExerciseRecognitionSource,
+        basis: String,
+        confidence: MFXExerciseRecognitionConfidence = .high,
+        previous: MFXExerciseRecognition? = nil,
+        at date: Date = Date()
+    ) -> MFXExerciseRecognition {
+        MFXExerciseRecognition(
+            exercise: exercise,
+            confidence: confidence,
+            status: .pendingConfirmation,
+            needsConfirmation: true,
             basis: basis,
             initialDirection: previous?.initialDirection,
             initialDisplacementM: previous?.initialDisplacementM,

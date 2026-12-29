@@ -208,14 +208,16 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   UI 高级设置里默认关，只影响之后新开的 workout。
 - **人工修正与审计**：历史详情可合并/拆分/删除/剔除自动组；修正只改训练层，
   raw 与测量波形不删，修正前完整组树写入 `boundaryRevisions[].beforeSets`。
-- **自动动作识别（2026-12-29，在引擎之上）**：每个自动组的首个 rep 按起始方向/
-  位移识别深蹲族（向下先行）、硬拉族（向上先行）或水平族（影子水平引擎与竖直
-  活动互斥），写入组级 `exercise`/`exerciseRecognition` 与顶层
-  `metadata`/`provenance`。每组开始前用双方向识别配置，首个 rep 后切到对应族
-  既有开关组合（深蹲族关 `concentricFirstAllowed`、硬拉族开，水平族
+- **自动动作识别建议 + 事后标注（2026-12-29，在引擎之上）**：每个自动组的首个
+  rep 按起始方向/位移给出深蹲族（向下先行）、硬拉族（向上先行）或水平族
+  （影子水平引擎与竖直活动互斥）**建议**，只写入组级 `exerciseRecognition`
+  与顶层 `metadata`/`provenance` 建议；最终 `exercise` 在用户通过待标注卡片/
+  记录页标注前为空。每组开始前用双方向识别配置，首个 rep 后按建议族切到既有
+  开关组合（深蹲族关 `concentricFirstAllowed`、硬拉族开，水平族
   `motionMode=horizontal`），`configID` 随组合变化；组内不再切配置。组关闭后
-  回到识别状态，同一 workout 下一组可换动作。自动结果一律待确认；历史改类型
-  按 raw 重放重算/重分段该组并保留审计。测量内核的 rep 语义未改；详见
+  回到识别状态，同一 workout 下一组可换动作。标注后用 raw 按所选族配置重放
+  重算/重分段对应组并保留审计；重放失败保留原记录并提示；未标注场次不进动作
+  维度统计。测量内核的 rep 语义未改；详见
   [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
 - **编号**：引擎的 rep 序号仍全局递增，训练层用 `repIndex` 关联平铺 reps；
   自动组按可见顺序生成 `setIndex`。

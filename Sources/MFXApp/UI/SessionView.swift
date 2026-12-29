@@ -35,6 +35,10 @@ struct SessionView: View {
     @State private var history: [MFXSessionArchive.ArchivedSession] = []
     /// Sessions whose JSON sidecar records `motionMode: horizontal`.
     @State private var horizontalBaseNames: Set<String> = []
+    /// Post-hoc exercise-labeling state per archive base name.
+    @State private var labelingStates: [String: MFXTrainingLabelingStatus] = [:]
+    /// Exercise-labeling card target opened from a history row.
+    @State private var labelTarget: ArchiveLabelTarget?
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -172,6 +176,12 @@ struct SessionView: View {
                 entry: entry,
                 onArchiveChanged: { refreshHistory() }
             )
+        }
+        .sheet(item: $labelTarget) { target in
+            ExerciseLabelSheet(jsonURL: target.url, onDone: {
+                refreshHistory()
+            })
+            .preferredColorScheme(.light)
         }
         .sheet(isPresented: $showCalibration) {
             CalibrationSheet(session: session, isHorizontal: currentIsHorizontal)
@@ -671,6 +681,16 @@ struct SessionView: View {
                                     .padding(.vertical, 1)
                                     .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 0.5))
                             }
+                            if let state = labelingStates[entry.baseName],
+                               state != .labeled {
+                                Text(state == .partiallyLabeled ? "待标注 · 部分" : "待标注")
+                                    .font(Typeface.paperChinese(8, weight: .bold))
+                                    .tracking(1)
+                                    .foregroundStyle(Paper.red)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .overlay(Rectangle().stroke(Paper.red.opacity(0.5), lineWidth: 0.5))
+                            }
                         }
 
                         if entry.hasReps {
@@ -698,6 +718,20 @@ struct SessionView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if let jsonURL = entry.jsonURL,
+               entry.hasReps,
+               labelingStates[entry.baseName] != nil {
+                Button(labelingStates[entry.baseName] == .labeled ? "改标注" : "标注") {
+                    labelTarget = ArchiveLabelTarget(url: jsonURL)
+                }
+                .font(Typeface.paperChinese(10, weight: .bold))
+                .foregroundStyle(Paper.red)
+                .buttonStyle(.plain)
+                .accessibilityLabel(labelingStates[entry.baseName] == .labeled
+                                    ? "修改这一场的动作标注"
+                                    : "标注这一场的动作")
+            }
 
             Button {
                 share(entry.fileURLs, failure: "这场记录没有可导出的文件")
@@ -795,6 +829,14 @@ struct SessionView: View {
         horizontalBaseNames = Set(
             history.filter { SessionMotionModeProbe.isHorizontal($0) }.map(\.baseName)
         )
+        var states: [String: MFXTrainingLabelingStatus] = [:]
+        for entry in history {
+            guard let jsonURL = entry.jsonURL,
+                  let workout = MFXSessionArchive.trainingWorkout(in: jsonURL),
+                  !workout.sets.isEmpty else { continue }
+            states[entry.baseName] = workout.exerciseLabelingStatus
+        }
+        labelingStates = states
     }
 
     private func presentShare(_ items: [Any], failure: String? = nil) {
@@ -1241,20 +1283,19 @@ struct ArchivedSessionDetailView: View {
     private var exerciseSummary: String? {
         guard let workout = trainingWorkout, !workout.sets.isEmpty else { return nil }
         var labels: [String] = []
-        var pending = false
         for set in workout.sets {
-            guard let exercise = set.exercise else { continue }
+            guard let exercise = set.exercise ?? set.exerciseRecognition?.exercise else { continue }
             let label = SessionExercisePresentation.label(for: exercise) ?? exercise
             if !labels.contains(label) { labels.append(label) }
-            if set.exerciseRecognition?.needsConfirmation == true {
-                pending = true
-            } else if set.exerciseRecognition == nil {
-                pending = true
-            }
         }
-        guard !labels.isEmpty else { return nil }
-        let prefix = labels.count > 1 ? "动作（混合）" : "动作"
-        return "\(prefix)：\(labels.joined(separator: " / "))\(pending ? " · 待确认" : " · 已确认")"
+        let status = workout.exerciseLabelingStatus
+        if status == .labeled {
+            let prefix = labels.count > 1 ? "动作（混合）" : "动作"
+            return "\(prefix)：\(labels.joined(separator: " / ")) · 已标注"
+        }
+        guard !labels.isEmpty else { return "待标注" }
+        let progress = "\(workout.labeledSetCount)/\(workout.sets.count)"
+        return "待标注（\(progress) 组已确认）· 自动建议：\(labels.joined(separator: " / "))"
     }
 
     private var latestRecognition: MFXExerciseRecognition? {
@@ -1463,11 +1504,11 @@ struct TrainingSetEditorView: View {
 
     private func boundaryTag(_ set: MFXTrainingSet) -> String {
         var parts: [String] = []
-        if let exercise = set.exercise {
+        if let exercise = set.exercise ?? set.exerciseRecognition?.exercise {
             parts.append(SessionExercisePresentation.label(for: exercise) ?? exercise)
         }
-        if set.exerciseRecognition?.needsConfirmation == true {
-            parts.append("待确认")
+        if !set.isExerciseLabeled {
+            parts.append("待标注")
         }
         if set.boundarySource == .corrected {
             parts.append("已修正")
@@ -1477,15 +1518,18 @@ struct TrainingSetEditorView: View {
 
     @ViewBuilder
     private func exerciseRow(for set: MFXTrainingSet) -> some View {
-        let current = set.exercise ?? ""
+        let current = set.exercise ?? set.exerciseRecognition?.exercise ?? ""
         let label = SessionExercisePresentation.label(for: current) ?? (current.isEmpty ? "未指定" : current)
+        let menuLabel = set.exercise == nil && !current.isEmpty
+            ? "建议 " + label + " · 待标注"
+            : label
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("动作类型")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Paper.ink)
                 Spacer()
-                Menu(label + (set.exerciseRecognition?.needsConfirmation == true ? " · 待确认 ▾" : " ▾")) {
+                Menu(menuLabel + " ▾") {
                     ForEach(exerciseOptions(including: current), id: \.key) { choice in
                         Button(choice.label) {
                             pendingExerciseChange = PendingExerciseChange(
@@ -1500,11 +1544,11 @@ struct TrainingSetEditorView: View {
                 .foregroundStyle(Paper.red)
             }
             if let recognition = set.exerciseRecognition {
-                Text("\(confidenceLabel(recognition.confidence)) · \(recognition.needsConfirmation ? "待确认" : "已确认") · \(recognition.basis)")
+                Text("\(confidenceLabel(recognition.confidence)) · \(set.isExerciseLabeled ? "已标注" : "待标注") · \(recognition.basis)")
                     .font(.caption2)
                     .foregroundStyle(Paper.dim)
                     .fixedSize(horizontal: false, vertical: true)
-                if recognition.needsConfirmation {
+                if !set.isExerciseLabeled {
                     Button("确认当前动作") {
                         confirmExercise(setID: set.id)
                     }
@@ -1599,6 +1643,392 @@ struct TrainingSetEditorView: View {
             apply { workout in
                 try workout.excludeRep(repIndex: repIndex, inSetID: setID)
             }
+        }
+    }
+}
+
+// MARK: - Post-workout exercise labeling card
+
+struct ArchiveLabelTarget: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
+
+/// The card that appears after a workout ends (or when the record page's
+/// 标注 button is used). It lists every set with its automatic suggestion
+/// prefilled, supports range assignment (sets 1–3 = squat, load 100; sets
+/// 4–6 = deadlift, load 140) and one-tap “confirm all suggestions”.
+struct ExerciseLabelSheet: View {
+    let jsonURL: URL
+    var onDone: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var workout: MFXTrainingWorkout?
+    @State private var metadata: MFXSessionMetadata?
+    @State private var selections: [UUID: String] = [:]
+    @State private var loadTexts: [UUID: String] = [:]
+    @State private var rangeStart = 1
+    @State private var rangeEnd = 1
+    @State private var rangeExercise = "squat"
+    @State private var rangeLoadText = ""
+    @State private var errorMessages: [String] = []
+    @State private var validationMessage: String?
+    @State private var loaded = false
+
+    private var sets: [MFXTrainingSet] { workout?.sets ?? [] }
+
+    private var exerciseOptions: [(key: String, label: String)] {
+        var options = SessionExercisePresentation.options
+        for set in sets {
+            for key in [set.exercise, set.exerciseRecognition?.exercise].compactMap({ $0 }) {
+                if !key.isEmpty, !options.contains(where: { $0.key == key }) {
+                    options.append((
+                        key,
+                        SessionExercisePresentation.label(for: key) ?? key
+                    ))
+                }
+            }
+        }
+        return options
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let workout {
+                    Section {
+                        Text("\(workout.sets.count) 组 · \(workout.sets.reduce(0) { $0 + $1.completedReps }) 次")
+                            .font(.footnote.weight(.semibold))
+                        Text(labelingSummary(workout))
+                            .font(.caption)
+                            .foregroundStyle(Paper.dim)
+                        Text("训练中不会打断。现在按组确认动作与负荷：可逐组选，也可用上方范围一次性归类多组；自动识别仅作为建议预填，确认前不算最终动作。")
+                            .font(.caption2)
+                            .foregroundStyle(Paper.dim)
+                    } header: {
+                        Text("待标注训练")
+                    }
+
+                    Section("批量选范围归类") {
+                        Stepper("从第 \(rangeStart) 组", value: $rangeStart, in: 1...max(1, workout.sets.count))
+                        Picker("到第几组", selection: $rangeEnd) {
+                            ForEach(1...max(1, workout.sets.count), id: \.self) { index in
+                                Text("第 \(index) 组").tag(index)
+                            }
+                        }
+                        Picker("动作", selection: $rangeExercise) {
+                            ForEach(exerciseOptions, id: \.key) { choice in
+                                Text(choice.label).tag(choice.key)
+                            }
+                        }
+                        TextField("负荷 kg（可选，留空=无）", text: $rangeLoadText)
+                            .keyboardType(.decimalPad)
+                        Button("应用到第 \(rangeStart)–\(rangeEnd) 组") {
+                            applyRange(workout)
+                        }
+                        .fontWeight(.semibold)
+                    }
+
+                    Section("逐组确认（建议已预填）") {
+                        ForEach(workout.sets, id: \.id) { set in
+                            let heading = setHeading(set)
+                            let suggestion = suggestionText(for: set)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(heading)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Paper.ink)
+                                if let recognition = set.exerciseRecognition {
+                                    Text(suggestion)
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.dim)
+                                    Text(recognition.basis)
+                                        .font(.caption2)
+                                        .foregroundStyle(Paper.dim2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                } else if let exercise = set.exercise {
+                                    let label = SessionExercisePresentation.label(for: exercise) ?? exercise
+                                    Text("当前动作：" + label)
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.dim)
+                                } else {
+                                    Text("没有自动建议，请选择动作")
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.dim)
+                                }
+                                Picker("动作", selection: selectionBinding(for: set)) {
+                                    ForEach(exerciseOptions, id: \.key) { choice in
+                                        Text(choice.label).tag(choice.key)
+                                    }
+                                }
+                                TextField("负荷 kg（可选）", text: loadBinding(for: set))
+                                    .keyboardType(.decimalPad)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    Section {
+                        Button("一键确认全部建议并保存") {
+                            confirmAllSuggestionsAndSave(workout)
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(sets.isEmpty)
+                        Button("保存标注并按所选动作重算") {
+                            save(workout)
+                        }
+                        .fontWeight(.semibold)
+                    } footer: {
+                        Text("确认后会按每组所选动作的配置，从保存的 raw 重放重算/重分段该组；raw 不会改变。重放失败的组保留原记录并在此提示。已标注且未改动的组不会重复重算。")
+                    }
+                } else {
+                    Section {
+                        Text("正在读取训练记录…")
+                            .foregroundStyle(Paper.dim)
+                    }
+                }
+
+                if !errorMessages.isEmpty {
+                    Section("重算提示") {
+                        ForEach(errorMessages, id: \.self) { message in
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+                if let validationMessage {
+                    Section {
+                        Text(validationMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Paper.bg.ignoresSafeArea())
+            .tint(Paper.red)
+            .navigationTitle("标注动作")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(Paper.dim)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(Paper.red)
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+        .onAppear {
+            if !loaded { loadFromDisk() }
+        }
+    }
+
+    private func loadFromDisk() {
+        guard let fresh = MFXSessionArchive.trainingWorkout(in: jsonURL) else {
+            errorMessages = ["这场记录没有组结构，无法标注动作"]
+            return
+        }
+        let freshMetadata = MFXSessionArchive.metadata(in: jsonURL)
+        var newSelections: [UUID: String] = [:]
+        var newLoads: [UUID: String] = [:]
+        for set in fresh.sets {
+            newSelections[set.id] = set.exercise
+                ?? set.exerciseRecognition?.exercise
+                ?? "squat"
+            let load = set.loadKg ?? freshMetadata?.loadKg
+            newLoads[set.id] = load.map(SessionExercisePresentation.weightText) ?? ""
+        }
+        workout = fresh
+        metadata = freshMetadata
+        selections = newSelections
+        loadTexts = newLoads
+        rangeStart = 1
+        rangeEnd = max(1, fresh.sets.count)
+        if let first = fresh.sets.first,
+           let key = first.exercise ?? first.exerciseRecognition?.exercise {
+            rangeExercise = key
+        }
+        loaded = true
+    }
+
+    private func labelingSummary(_ workout: MFXTrainingWorkout) -> String {
+        let labeled = workout.labeledSetCount
+        switch workout.exerciseLabelingStatus {
+        case .unlabeled:
+            return "待标注 · 0/\(workout.sets.count) 组已确认"
+        case .partiallyLabeled:
+            return "待标注（部分）· \(labeled)/\(workout.sets.count) 组已确认"
+        case .labeled:
+            return "已标注 · \(labeled)/\(workout.sets.count) 组已确认，仍可修改后重新标注"
+        }
+    }
+
+    private func timeRange(_ set: MFXTrainingSet) -> String {
+        guard let started = set.startedAtDate else { return "—" }
+        let ended = set.endedAtDate ?? set.lastRepDate ?? started
+        return "\(Self.timeFormatter.string(from: started))–\(Self.timeFormatter.string(from: ended))"
+    }
+
+    private func setHeading(_ set: MFXTrainingSet) -> String {
+        "第 " + String(set.setIndex) + " 组 · "
+            + String(set.completedReps) + " 次 · " + timeRange(set)
+    }
+
+    private func suggestionText(for set: MFXTrainingSet) -> String {
+        guard let recognition = set.exerciseRecognition else { return "" }
+        let label = SessionExercisePresentation.label(for: recognition.exercise)
+            ?? recognition.exercise
+        let status = set.isExerciseLabeled ? "已标注" : "待标注"
+        return "自动建议：" + label + " · "
+            + confidenceText(recognition.confidence) + " · " + status
+    }
+
+    private func confidenceText(
+        _ confidence: MFXExerciseRecognitionConfidence
+    ) -> String {
+        switch confidence {
+        case .high: return "高置信"
+        case .medium: return "中置信"
+        case .low: return "低置信"
+        }
+    }
+
+    private func selectionBinding(for set: MFXTrainingSet) -> Binding<String> {
+        Binding(
+            get: { selections[set.id] ?? set.exercise ?? set.exerciseRecognition?.exercise ?? "squat" },
+            set: { selections[set.id] = $0 }
+        )
+    }
+
+    private func loadBinding(for set: MFXTrainingSet) -> Binding<String> {
+        Binding(
+            get: { loadTexts[set.id] ?? "" },
+            set: { loadTexts[set.id] = $0 }
+        )
+    }
+
+    private func applyRange(_ workout: MFXTrainingWorkout) {
+        validationMessage = nil
+        guard rangeStart <= rangeEnd,
+              rangeStart >= 1,
+              rangeEnd <= workout.sets.count else {
+            validationMessage = "范围需在 1–\(workout.sets.count) 组内，且起始不大于结束"
+            return
+        }
+        let loadText = rangeLoadText.trimmingCharacters(in: .whitespacesAndNewlines)
+        for position in (rangeStart - 1)...(rangeEnd - 1) {
+            let set = workout.sets[position]
+            selections[set.id] = rangeExercise
+            loadTexts[set.id] = loadText
+        }
+    }
+
+    private func confirmAllSuggestionsAndSave(_ workout: MFXTrainingWorkout) {
+        for set in workout.sets {
+            if let suggestion = set.exerciseRecognition?.exercise {
+                selections[set.id] = suggestion
+            } else if let existing = set.exercise {
+                selections[set.id] = existing
+            }
+        }
+        save(workout)
+    }
+
+    private func save(_ workout: MFXTrainingWorkout) {
+        validationMessage = nil
+        errorMessages = []
+        guard !workout.sets.isEmpty else {
+            validationMessage = "没有可标注的组"
+            return
+        }
+        var labels: [MFXSetExerciseLabel] = []
+        for set in workout.sets {
+            let key = selections[set.id]?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !key.isEmpty else {
+                validationMessage = "第 \(set.setIndex) 组还没有选择动作"
+                return
+            }
+            let rawLoad = (loadTexts[set.id] ?? "")
+                .replacingOccurrences(of: ",", with: ".")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let loadKg: Double?
+            if rawLoad.isEmpty {
+                loadKg = nil
+            } else if let value = Double(rawLoad), value.isFinite, value >= 0 {
+                loadKg = value
+            } else {
+                validationMessage = "第 \(set.setIndex) 组负荷需为非负数字（kg）"
+                return
+            }
+            let changed = !set.isExerciseLabeled
+                || set.exercise != key
+                || set.loadKg != loadKg
+            if changed {
+                labels.append(MFXSetExerciseLabel(
+                    setID: set.id,
+                    exercise: key,
+                    loadKg: loadKg
+                ))
+            }
+        }
+        guard !labels.isEmpty else {
+            validationMessage = "所有组都已标注且没有改动"
+            return
+        }
+        do {
+            let result = try MFXSessionArchive.applyExerciseLabels(
+                in: jsonURL,
+                labels: labels
+            )
+            errorMessages = result.failed.map {
+                "第 \($0.setIndex) 组重算失败：\($0.message)"
+            }
+            if let fresh = result.workout {
+                self.workout = fresh
+            } else {
+                self.workout = MFXSessionArchive.trainingWorkout(in: jsonURL)
+            }
+            metadata = MFXSessionArchive.metadata(in: jsonURL)
+            // Reload selections from the saved state so failed groups keep
+            // their original records and can be retried with another type.
+            var newSelections: [UUID: String] = [:]
+            var newLoads: [UUID: String] = [:]
+            if let fresh = self.workout {
+                for set in fresh.sets {
+                    newSelections[set.id] = set.exercise
+                        ?? set.exerciseRecognition?.exercise
+                        ?? selections[set.id]
+                        ?? "squat"
+                    let load = set.loadKg ?? metadata?.loadKg
+                    newLoads[set.id] = load.map(SessionExercisePresentation.weightText) ?? ""
+                }
+            }
+            selections = newSelections
+            loadTexts = newLoads
+            onDone?()
+            NotificationCenter.default.post(name: .mfxArchiveDidChange, object: nil)
+            if result.failed.isEmpty {
+                dismiss()
+            }
+        } catch {
+            errorMessages = ["标注失败：\(error.localizedDescription)；原记录未改变"]
         }
     }
 }

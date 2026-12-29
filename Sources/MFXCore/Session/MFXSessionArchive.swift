@@ -7,6 +7,7 @@ public enum MFXSessionArchiveError: Error, LocalizedError, Equatable {
     case configurationUnknown
     case setNotFound
     case noRepsForExercise
+    case labelingFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -22,7 +23,53 @@ public enum MFXSessionArchiveError: Error, LocalizedError, Equatable {
             return "找不到要修正的这一组"
         case .noRepsForExercise:
             return "按新动作类型重放未识别到动作，已取消修改；raw 仍保留"
+        case .labelingFailed(let message):
+            return message
         }
+    }
+}
+
+/// One set's post-hoc label chosen in the labeling card / history editor.
+public struct MFXSetExerciseLabel: Equatable, Sendable {
+    public let setID: UUID
+    public let exercise: String
+    public let loadKg: Double?
+
+    public init(setID: UUID, exercise: String, loadKg: Double? = nil) {
+        self.setID = setID
+        self.exercise = exercise
+        self.loadKg = loadKg
+    }
+}
+
+public struct MFXExerciseLabelingFailure: Equatable, Sendable {
+    public let setID: UUID
+    public let setIndex: Int
+    public let message: String
+
+    public init(setID: UUID, setIndex: Int, message: String) {
+        self.setID = setID
+        self.setIndex = setIndex
+        self.message = message
+    }
+}
+
+public struct MFXExerciseLabelingResult: Sendable {
+    public let labeledSetIDs: [UUID]
+    public let failed: [MFXExerciseLabelingFailure]
+    public let csvURL: URL?
+    public let workout: MFXTrainingWorkout?
+
+    public init(
+        labeledSetIDs: [UUID],
+        failed: [MFXExerciseLabelingFailure],
+        csvURL: URL?,
+        workout: MFXTrainingWorkout?
+    ) {
+        self.labeledSetIDs = labeledSetIDs
+        self.failed = failed
+        self.csvURL = csvURL
+        self.workout = workout
     }
 }
 
@@ -652,6 +699,11 @@ public enum MFXSessionArchive {
         return try? JSONDecoder().decode(ContextHeader.self, from: data).training
     }
 
+    public static func metadata(in jsonURL: URL) -> MFXSessionMetadata? {
+        guard let data = try? Data(contentsOf: jsonURL) else { return nil }
+        return try? JSONDecoder().decode(ContextHeader.self, from: data).metadata
+    }
+
     /// Persist corrected automatic boundaries without touching raw packets.
     ///
     /// The top-level flat rep list, CSV and JSON are rebuilt from the reps
@@ -724,6 +776,317 @@ public enum MFXSessionArchive {
     }
 
     // MARK: - Post-hoc exercise correction (replay raw)
+
+    /// Batch label all or some sets of a workout (the post-workout labeling
+    /// card). Each successful set is replayed from raw with its chosen
+    /// exercise profile, recomputed and re-segmented; a set whose replay yields
+    /// no rep is left exactly as it was and reported in `failed`.
+    ///
+    /// One JSON/CSV write happens at the end. The raw array is never modified.
+    /// Audit revisions are appended in label order, each carrying the complete
+    /// set tree just before that set changed.
+    @discardableResult
+    public static func applyExerciseLabels(
+        in jsonURL: URL,
+        labels: [MFXSetExerciseLabel],
+        at date: Date = Date()
+    ) throws -> MFXExerciseLabelingResult {
+        let input = try Data(contentsOf: jsonURL)
+        let file = try JSONDecoder().decode(SessionFile.self, from: input)
+        guard let oldWorkout = file.training, !oldWorkout.sets.isEmpty else {
+            throw MFXSessionArchiveError.trainingMissing
+        }
+        let oldSets = oldWorkout.sets
+        let oldRepByIndex = Dictionary(
+            uniqueKeysWithValues: file.reps.map { ($0.index, $0) }
+        )
+        let startedAtDate = isoDate(file.startedAt) ?? Date()
+        var labelsBySetID: [UUID: MFXSetExerciseLabel] = [:]
+        for label in labels {
+            guard oldSets.contains(where: { $0.id == label.setID }) else {
+                throw MFXSessionArchiveError.setNotFound
+            }
+            labelsBySetID[label.setID] = label
+        }
+
+        var sets = oldSets
+        var revisions = oldWorkout.boundaryRevisions ?? []
+        var replacementSources: [UUID: [RepSummary]] = [:]
+        var labeledIDs: [UUID] = []
+        var failures: [MFXExerciseLabelingFailure] = []
+        var replayCache: [String: ReplayResult] = [:]
+
+        for oldSet in oldSets {
+            guard let label = labelsBySetID[oldSet.id] else { continue }
+            let index = sets.firstIndex(where: { $0.id == oldSet.id }) ?? 0
+            var currentSet = sets[index]
+            // A session archived from a killed/backgrounded app can still have
+            // an open set in its JSON. Since it is no longer being recorded,
+            // close it at its last rep when the user labels it post-hoc.
+            if currentSet.endedAt == nil, let lastRep = currentSet.lastRepDate {
+                let stamp = rawTimestamp(lastRep)
+                currentSet.endedAt = stamp
+                currentSet.closedAt = stamp
+                currentSet.closeReason = .workoutBoundary
+                sets[index] = currentSet
+            }
+            guard currentSet.isEnded else {
+                failures.append(MFXExerciseLabelingFailure(
+                    setID: oldSet.id,
+                    setIndex: currentSet.setIndex,
+                    message: "这一组还在进行中，结束后才能标注"
+                ))
+                continue
+            }
+            let normalizedExercise = label.exercise
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalizedExercise.isEmpty else {
+                failures.append(MFXExerciseLabelingFailure(
+                    setID: oldSet.id,
+                    setIndex: currentSet.setIndex,
+                    message: "动作不能为空"
+                ))
+                continue
+            }
+
+            var windowStart = Double.infinity
+            var windowEnd = -Double.infinity
+            for trainingRep in oldSet.reps {
+                guard let rep = oldRepByIndex[trainingRep.repIndex],
+                      let start = isoDate(rep.start),
+                      let end = isoDate(rep.end) else { continue }
+                windowStart = min(windowStart, start.timeIntervalSince(startedAtDate))
+                windowEnd = max(windowEnd, end.timeIntervalSince(startedAtDate))
+            }
+            guard windowStart.isFinite, windowEnd.isFinite else {
+                failures.append(MFXExerciseLabelingFailure(
+                    setID: oldSet.id,
+                    setIndex: currentSet.setIndex,
+                    message: "找不到这组对应的原始 rep 时间窗，保留原记录"
+                ))
+                continue
+            }
+
+            let replay: ReplayResult
+            if let cached = replayCache[normalizedExercise] {
+                replay = cached
+            } else {
+                do {
+                    let computed = try replayForExercise(
+                        file: file,
+                        exercise: normalizedExercise,
+                        boundaryMode: oldWorkout.effectiveBoundaryMode
+                    )
+                    replayCache[normalizedExercise] = computed
+                    replay = computed
+                } catch {
+                    failures.append(MFXExerciseLabelingFailure(
+                        setID: oldSet.id,
+                        setIndex: currentSet.setIndex,
+                        message: "按 \(normalizedExercise) 重放失败：\(error.localizedDescription)；保留原记录"
+                    ))
+                    continue
+                }
+            }
+
+            let paddedStart = windowStart - 1.0
+            let paddedEnd = windowEnd + 1.0
+            let selected = replay.reps
+                .filter { rep in
+                    let start = rep.startTime.timeIntervalSince(startedAtDate)
+                    let end = rep.endTime.timeIntervalSince(startedAtDate)
+                    return start <= paddedEnd && end >= paddedStart
+                }
+                .sorted { $0.index < $1.index }
+            guard !selected.isEmpty else {
+                failures.append(MFXExerciseLabelingFailure(
+                    setID: oldSet.id,
+                    setIndex: currentSet.setIndex,
+                    message: "按新动作类型重放未识别到动作，已保留原记录"
+                ))
+                continue
+            }
+
+            let confirmed = MFXExerciseRecognitionRule.manual(
+                exercise: normalizedExercise,
+                source: .postHocCorrection,
+                basis: "用户事后标注为 \(normalizedExercise)；按所选动作配置重放 raw 重算/重分段",
+                previous: currentSet.exerciseRecognition,
+                at: date
+            )
+            let tracker = MFXTrainingWorkoutTracker()
+            let autoSetGap = oldWorkout.autoSetGapSeconds
+                ?? MFXSessionRecorder.defaultAutoSetGapSeconds
+            _ = tracker.beginSet(
+                at: selected[0].endTime,
+                exercise: normalizedExercise,
+                recognition: confirmed,
+                targetReps: currentSet.targetReps,
+                configuration: replay.configuration,
+                attitudeBaseline: currentSet.attitudeBaseline,
+                streamGapCount: currentSet.streamGapCountAtStart,
+                policy: currentSet.policy,
+                boundaryMode: .automatic,
+                autoSetGapSeconds: autoSetGap,
+                autoWorkoutEndGapSeconds: oldWorkout.autoWorkoutEndGapSeconds
+            )
+            for rep in selected {
+                _ = tracker.recordRep(MFXTrainingRepReading(
+                    repIndex: rep.index,
+                    completedAt: rep.endTime,
+                    mcv: replay.configuration.motionMode == MFXMotionMode.vertical.rawValue
+                        ? rep.meanVelocity
+                        : nil,
+                    configuration: replay.configuration,
+                    attitudeDirection: currentSet.attitudeBaseline,
+                    streamGapCount: currentSet.streamGapCountAtStart
+                ))
+            }
+            let lastCompleted = selected[selected.count - 1].endTime
+            _ = tracker.endSet(
+                at: lastCompleted,
+                detectedAt: lastCompleted.addingTimeInterval(autoSetGap),
+                reason: .inactivity
+            )
+            guard var replacement = tracker.workout?.sets.first else {
+                failures.append(MFXExerciseLabelingFailure(
+                    setID: oldSet.id,
+                    setIndex: currentSet.setIndex,
+                    message: "按新动作类型重算失败，已保留原记录"
+                ))
+                continue
+            }
+            replacement.id = currentSet.id
+            replacement.workoutID = oldWorkout.id
+            replacement.setIndex = currentSet.setIndex
+            replacement.boundarySource = .corrected
+            replacement.closeReason = .corrected
+            replacement.autoCloseGapSeconds = currentSet.autoCloseGapSeconds
+            replacement.exercise = normalizedExercise
+            replacement.loadKg = label.loadKg ?? currentSet.loadKg
+            replacement.exerciseRecognition = confirmed
+            for repIndex in replacement.reps.indices {
+                replacement.reps[repIndex].repIndex = repIndex + 1
+            }
+
+            let sequence = (revisions.last?.sequence ?? 0) + 1
+            let revision = MFXTrainingBoundaryRevision(
+                sequence: sequence,
+                at: rawTimestamp(date),
+                kind: .exerciseChange,
+                note: "事后标注动作 \(currentSet.exercise ?? "未标注") → \(normalizedExercise)；按新动作配置重放 raw 重算/重分段",
+                beforeSets: sets,
+                previousExercise: currentSet.exercise,
+                newExercise: normalizedExercise,
+                previousRecognition: currentSet.exerciseRecognition,
+                newRecognition: confirmed,
+                previousMeasurementConfigID: currentSet.measurementConfigID,
+                newMeasurementConfigID: replay.configuration.configID
+            )
+            revisions.append(revision)
+            sets[index] = replacement
+            replacementSources[oldSet.id] = selected
+            labeledIDs.append(oldSet.id)
+        }
+
+        guard !labeledIDs.isEmpty else {
+            return MFXExerciseLabelingResult(
+                labeledSetIDs: [],
+                failed: failures,
+                csvURL: nil,
+                workout: oldWorkout
+            )
+        }
+
+        // Renumber all reps in set/rep order.
+        var counter = 0
+        for setIndex in sets.indices {
+            for repIndex in sets[setIndex].reps.indices {
+                counter += 1
+                sets[setIndex].reps[repIndex].repIndex = counter
+            }
+        }
+
+        var workout = oldWorkout
+        workout.sets = sets
+        workout.boundaryRevisions = revisions
+        if workout.endedAt == nil {
+            workout.endedAt = sets.compactMap(\.endedAt).last ?? rawTimestamp(date)
+        }
+        let fullyLabeled = workout.exerciseLabelingStatus == .labeled
+        workout.exerciseLabeledAt = fullyLabeled ? rawTimestamp(date) : nil
+
+        // Rebuild flat reps from the old summaries (unchanged sets) and replay
+        // summaries (changed sets), keeping the final training rep indices.
+        var flatReps: [RepSummary] = []
+        for (setPosition, finalSet) in sets.enumerated() {
+            let originalSet = oldSets[setPosition]
+            let sources = replacementSources[finalSet.id]
+            for (repPosition, trainingRep) in finalSet.reps.enumerated() {
+                let source: RepSummary
+                if let sources {
+                    guard repPosition < sources.count else {
+                        throw MFXSessionArchiveError.unknownTrainingRep
+                    }
+                    source = sources[repPosition]
+                } else {
+                    guard repPosition < originalSet.reps.count,
+                          let old = oldRepByIndex[originalSet.reps[repPosition].repIndex] else {
+                        throw MFXSessionArchiveError.unknownTrainingRep
+                    }
+                    source = repSummary(from: old, fallbackDate: startedAtDate)
+                }
+                flatReps.append(RepSummary(
+                    index: trainingRep.repIndex,
+                    startTime: source.startTime,
+                    endTime: source.endTime,
+                    peakVelocity: source.peakVelocity,
+                    meanVelocity: source.meanVelocity,
+                    distance: source.distance,
+                    duration: source.duration,
+                    waveform: source.waveform,
+                    descentDriveCycles: source.descentDriveCycles,
+                    meanPropulsiveVelocity: source.meanPropulsiveVelocity,
+                    propulsiveTime: source.propulsiveTime,
+                    concentricFirst: source.concentricFirst
+                ))
+            }
+        }
+        guard !flatReps.isEmpty else { throw MFXSessionArchiveError.emptyTraining }
+
+        let lastSet = sets.last
+        var newMetadata = file.metadata
+        newMetadata?.exercise = fullyLabeled ? lastSet?.exercise : nil
+        newMetadata?.exerciseRecognition = lastSet?.exerciseRecognition
+        if fullyLabeled {
+            newMetadata?.loadKg = lastSet?.loadKg
+        } else if let lastLoad = lastSet?.loadKg {
+            newMetadata?.loadKg = lastLoad
+        }
+        let newProvenance = updatedProvenance(file.provenance, lastSet: lastSet)
+        let mode = MFXMotionMode(rawValue: newProvenance?.motionMode ?? "")
+            ?? MFXMotionMode(rawValue: lastSet?.measurementConfiguration?.motionMode ?? "")
+            ?? .vertical
+        let output = try jsonData(
+            reps: flatReps,
+            startedAt: startedAtDate,
+            deviceName: file.device,
+            raw: file.raw,
+            motionMode: mode,
+            metadata: newMetadata,
+            provenance: newProvenance,
+            training: workout
+        )
+        try output.write(to: jsonURL, options: .atomic)
+        let csvURL = jsonURL.deletingPathExtension().appendingPathExtension("csv")
+        try Data((csvText(for: flatReps) + "\n").utf8).write(to: csvURL, options: .atomic)
+        return MFXExerciseLabelingResult(
+            labeledSetIDs: labeledIDs,
+            failed: failures,
+            csvURL: csvURL,
+            workout: workout
+        )
+    }
 
     /// Change one set's exercise type and recompute/re-segment that set from
     /// the archived raw packets with the new type's existing engine switches.
@@ -920,10 +1283,12 @@ public enum MFXSessionArchive {
             newMeasurementConfigID: replay.configuration.configID
         )
         workout.boundaryRevisions = (oldWorkout.boundaryRevisions ?? []) + [revision]
+        let fullyLabeled = workout.exerciseLabelingStatus == .labeled
+        workout.exerciseLabeledAt = fullyLabeled ? rawTimestamp(date) : nil
 
         let lastSet = sets.last
         var newMetadata = file.metadata
-        newMetadata?.exercise = lastSet?.exercise
+        newMetadata?.exercise = fullyLabeled ? lastSet?.exercise : nil
         newMetadata?.exerciseRecognition = lastSet?.exerciseRecognition
         let newProvenance = updatedProvenance(
             file.provenance,
@@ -964,8 +1329,28 @@ public enum MFXSessionArchive {
         }
         let oldSets = workout.sets
         let oldSet = oldSets[setIndex]
-        guard let exercise = oldSet.exercise else {
+        guard let exercise = oldSet.exercise ?? oldSet.exerciseRecognition?.exercise else {
             throw MFXSessionArchiveError.setNotFound
+        }
+        if !oldSet.isExerciseLabeled {
+            // Finalizing a suggestion is still a labeling action: replay the
+            // raw with the chosen profile and keep the failure semantics.
+            let result = try applyExerciseLabels(
+                in: jsonURL,
+                labels: [MFXSetExerciseLabel(
+                    setID: setID,
+                    exercise: exercise,
+                    loadKg: oldSet.loadKg
+                )],
+                at: date
+            )
+            if let failure = result.failed.first {
+                throw MFXSessionArchiveError.labelingFailed(failure.message)
+            }
+            guard let url = result.csvURL else {
+                throw MFXSessionArchiveError.noRepsForExercise
+            }
+            return url
         }
         let confirmed = MFXExerciseRecognitionRule.manual(
             exercise: exercise,
@@ -993,9 +1378,16 @@ public enum MFXSessionArchive {
         )
         workout.boundaryRevisions = (workout.boundaryRevisions ?? []) + [revision]
         let lastSet = workout.sets.last
+        let fullyLabeled = workout.exerciseLabelingStatus == .labeled
+        if fullyLabeled {
+            workout.exerciseLabeledAt = rawTimestamp(date)
+        }
         var newMetadata = file.metadata
-        newMetadata?.exercise = lastSet?.exercise
+        newMetadata?.exercise = fullyLabeled ? lastSet?.exercise : nil
         newMetadata?.exerciseRecognition = lastSet?.exerciseRecognition
+        if let lastLoad = lastSet?.loadKg {
+            newMetadata?.loadKg = lastLoad
+        }
         let newProvenance = updatedProvenance(
             file.provenance,
             lastSet: lastSet

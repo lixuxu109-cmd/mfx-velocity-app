@@ -1498,10 +1498,12 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recorder.exerciseRecognition?.exercise, "squat")
         XCTAssertEqual(recorder.exerciseRecognition?.confidence, .medium)
         XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
-        XCTAssertEqual(recorder.metadata.exercise, "squat")
+        XCTAssertNil(recorder.metadata.exercise, "live recognition is only a suggestion")
         XCTAssertEqual(recorder.metadata.exerciseRecognition?.exercise, "squat")
         let set = try XCTUnwrap(recorder.activeTrainingSet)
-        XCTAssertEqual(set.exercise, "squat")
+        XCTAssertNil(set.exercise, "no final action label before post-hoc confirmation")
+        XCTAssertFalse(set.isExerciseLabeled)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "squat")
         XCTAssertEqual(set.exerciseRecognition?.source, .automatic)
         XCTAssertEqual(set.exerciseRecognition?.needsConfirmation, true)
         XCTAssertEqual(set.measurementConfiguration?.motionMode, "vertical")
@@ -1524,7 +1526,11 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recognition?["exercise"] as? String, "squat")
         XCTAssertEqual(recognition?["needsConfirmation"] as? Bool, true)
         let metadata = root?["metadata"] as? [String: Any]
+        XCTAssertNil(metadata?["exercise"])
         XCTAssertEqual((metadata?["exerciseRecognition"] as? [String: Any])?["exercise"] as? String, "squat")
+        let training = root?["training"] as? [String: Any]
+        let rawSets = training?["sets"] as? [[String: Any]]
+        XCTAssertNil(rawSets?.first?["exercise"])
     }
 
     func testAutomaticDeadliftRecognition() throws {
@@ -1534,7 +1540,9 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recorder.exerciseRecognition?.initialDirection, "up")
         XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
         let set = try XCTUnwrap(recorder.activeTrainingSet)
-        XCTAssertEqual(set.exercise, "deadlift")
+        XCTAssertNil(set.exercise)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "deadlift")
+        XCTAssertFalse(set.isExerciseLabeled)
         XCTAssertEqual(set.exerciseRecognition?.source, .automatic)
         XCTAssertEqual(set.measurementConfiguration?.concentricFirstAllowed, true)
         XCTAssertEqual(recorder.engine.concentricFirstAllowed, true)
@@ -1548,11 +1556,11 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recorder.exerciseRecognition?.source, .automatic)
         XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
         let set = try XCTUnwrap(recorder.activeTrainingSet)
-        XCTAssertEqual(set.exercise, "sledPush")
+        XCTAssertNil(set.exercise)
         XCTAssertEqual(set.exerciseRecognition?.exercise, "sledPush")
         XCTAssertEqual(set.measurementConfiguration?.motionMode, "horizontal")
         XCTAssertEqual(recorder.engine.motionMode, .horizontal)
-        XCTAssertEqual(recorder.metadata.exercise, "sledPush")
+        XCTAssertNil(recorder.metadata.exercise)
         let summary = try XCTUnwrap(recorder.reps.first)
         XCTAssertGreaterThan(summary.distance, 0.08)
         XCTAssertGreaterThan(summary.peakVelocity, 0.12)
@@ -1563,7 +1571,8 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recorder.reps.count, 2)
         XCTAssertEqual(recorder.exerciseRecognition?.exercise, "squat")
         XCTAssertEqual(recorder.engine.motionMode, .vertical)
-        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "squat")
+        XCTAssertNil(recorder.activeTrainingSet?.exercise)
+        XCTAssertEqual(recorder.activeTrainingSet?.exerciseRecognition?.exercise, "squat")
     }
 
     // MARK: - Re-identification between sets in one workout
@@ -1581,9 +1590,12 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recorder.reps.count, 2, "second set should be captured")
         XCTAssertEqual(recorder.trainingWorkout?.id, workoutID)
         XCTAssertEqual(recorder.trainingWorkout?.sets.count, 2)
-        XCTAssertEqual(recorder.trainingWorkout?.sets[0].exercise, "squat")
-        XCTAssertEqual(recorder.trainingWorkout?.sets[1].exercise, "deadlift")
-        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "deadlift")
+        XCTAssertEqual(recorder.trainingWorkout?.sets[0].exerciseRecognition?.exercise, "squat")
+        XCTAssertEqual(recorder.trainingWorkout?.sets[1].exerciseRecognition?.exercise, "deadlift")
+        XCTAssertNil(recorder.trainingWorkout?.sets[0].exercise)
+        XCTAssertNil(recorder.trainingWorkout?.sets[1].exercise)
+        XCTAssertNil(recorder.activeTrainingSet?.exercise)
+        XCTAssertEqual(recorder.activeTrainingSet?.exerciseRecognition?.exercise, "deadlift")
         XCTAssertEqual(recorder.exerciseRecognition?.exercise, "deadlift")
         XCTAssertEqual(recorder.trainingWorkout?.sets[1].exerciseRecognition?.source, .automatic)
         closeActiveSet()
@@ -1598,14 +1610,16 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         let workoutID = try XCTUnwrap(recorder.trainingWorkout?.id)
         closeActiveSet()
         recorder.setManualExerciseOverride("press")
-        XCTAssertEqual(recorder.metadata.exercise, "press")
+        XCTAssertNil(recorder.metadata.exercise, "manual prefill is still not a final label")
         XCTAssertEqual(recorder.metadata.exerciseRecognition?.source, .manualOverride)
-        XCTAssertEqual(recorder.metadata.exerciseRecognition?.needsConfirmation, false)
+        XCTAssertEqual(recorder.metadata.exerciseRecognition?.needsConfirmation, true)
+        XCTAssertEqual(recorder.metadata.exerciseRecognition?.exercise, "press")
         XCTAssertEqual(recorder.engine.motionMode, .vertical)
         feedSquat(seconds: 6.4)
         XCTAssertEqual(recorder.reps.count, 2)
         XCTAssertEqual(recorder.trainingWorkout?.id, workoutID)
-        XCTAssertEqual(recorder.activeTrainingSet?.exercise, "press")
+        XCTAssertNil(recorder.activeTrainingSet?.exercise)
+        XCTAssertEqual(recorder.activeTrainingSet?.exerciseRecognition?.exercise, "press")
         XCTAssertEqual(recorder.activeTrainingSet?.exerciseRecognition?.source, .manualOverride)
         recorder.setManualExerciseOverride(nil)
         XCTAssertNil(recorder.manualExerciseOverride)
@@ -1622,7 +1636,11 @@ final class MFXExerciseRecognitionTests: XCTestCase {
             (try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])?["raw"]
                 as? [[String: Any]]
         )
-        XCTAssertEqual(recorder.trainingWorkout?.sets.first?.exercise, "squat")
+        XCTAssertNil(recorder.trainingWorkout?.sets.first?.exercise)
+        XCTAssertEqual(
+            recorder.trainingWorkout?.sets.first?.exerciseRecognition?.exercise,
+            "squat"
+        )
         _ = try MFXSessionArchive.reanalyzeSetExercise(
             in: jsonURL,
             setID: set.id,
@@ -1648,9 +1666,9 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         let revisions = try XCTUnwrap(training["boundaryRevisions"] as? [[String: Any]])
         let last = try XCTUnwrap(revisions.last)
         XCTAssertEqual(last["kind"] as? String, "exerciseChange")
-        XCTAssertEqual(last["previousExercise"] as? String, "squat")
+        XCTAssertNil(last["previousExercise"] as? String)
         XCTAssertEqual(last["newExercise"] as? String, "deadlift")
-        XCTAssertEqual((last["beforeSets"] as? [[String: Any]])?.first?["exercise"] as? String, "squat")
+        XCTAssertNil((last["beforeSets"] as? [[String: Any]])?.first?["exercise"] as? String)
         let metadata = try XCTUnwrap(root["metadata"] as? [String: Any])
         XCTAssertEqual(metadata["exercise"] as? String, "deadlift")
         XCTAssertEqual(
@@ -1696,13 +1714,17 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         let set = try XCTUnwrap(recorder.activeTrainingSet)
         closeActiveSet()
         let jsonURL = try XCTUnwrap(findSessionJSON())
-        let before = try Data(contentsOf: jsonURL)
-        let beforeRoot = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: before) as? [String: Any]
+        _ = try MFXSessionArchive.applyExerciseLabels(
+            in: jsonURL,
+            labels: [MFXSetExerciseLabel(setID: set.id, exercise: "squat", loadKg: 60)]
         )
+        let before = try Data(contentsOf: jsonURL)
         _ = try MFXSessionArchive.confirmSetExercise(in: jsonURL, setID: set.id)
         let afterRoot = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        let beforeRoot = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: before) as? [String: Any]
         )
         XCTAssertEqual(
             (beforeRoot["reps"] as? [[String: Any]])?.count,
@@ -1715,6 +1737,168 @@ final class MFXExerciseRecognitionTests: XCTestCase {
         XCTAssertEqual(recognition?["confidence"] as? String, "high")
         let revisions = try XCTUnwrap(training["boundaryRevisions"] as? [[String: Any]])
         XCTAssertEqual(revisions.last?["kind"] as? String, "exerciseConfirm")
+    }
+
+    // MARK: - Post-workout batch labeling card
+
+    func testRecordingStaysUnlabeledAndWorkoutEndPublishesPromptURL() throws {
+        feedSquat(seconds: 6.4)
+        XCTAssertNil(recorder.trainingWorkout?.sets.first?.exercise)
+        XCTAssertFalse(try XCTUnwrap(recorder.trainingWorkout).isFullyLabeled)
+        XCTAssertNil(recorder.lastClosedWorkoutArchiveURL)
+        closeActiveSet()
+        XCTAssertNil(recorder.lastClosedWorkoutArchiveURL, "set close must not pop a card")
+        let lastRep = try XCTUnwrap(recorder.trainingWorkout?.lastRepDate)
+        recorder.evaluateAutoBoundaries(at: lastRep.addingTimeInterval(901))
+        let url = try XCTUnwrap(recorder.lastClosedWorkoutArchiveURL)
+        XCTAssertEqual(url.pathExtension, "json")
+        let workout = try XCTUnwrap(MFXSessionArchive.trainingWorkout(in: url))
+        XCTAssertEqual(workout.exerciseLabelingStatus, .unlabeled)
+        XCTAssertNil(MFXSessionArchive.metadata(in: url)?.exercise)
+        recorder.acknowledgeClosedWorkoutArchiveURL()
+        XCTAssertNil(recorder.lastClosedWorkoutArchiveURL)
+    }
+
+    func testBatchLabelRangesReplaysRawAndKeepsAuditAndLoads() throws {
+        feedSquat(seconds: 6.4)
+        closeActiveSet()
+        feedSquat(seconds: 6.4)
+        closeActiveSet()
+        feedSquat(seconds: 6.4)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        let rootBefore = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        let rawBefore = try XCTUnwrap(rootBefore["raw"] as? [[String: Any]])
+        let workoutBefore = try XCTUnwrap(
+            MFXSessionArchive.trainingWorkout(in: jsonURL)
+        )
+        XCTAssertEqual(workoutBefore.sets.count, 3)
+        XCTAssertEqual(workoutBefore.exerciseLabelingStatus, .unlabeled)
+        let labels = [
+            MFXSetExerciseLabel(
+                setID: workoutBefore.sets[0].id,
+                exercise: "squat",
+                loadKg: 100
+            ),
+            MFXSetExerciseLabel(
+                setID: workoutBefore.sets[1].id,
+                exercise: "squat",
+                loadKg: 100
+            ),
+            MFXSetExerciseLabel(
+                setID: workoutBefore.sets[2].id,
+                exercise: "deadlift",
+                loadKg: 140
+            )
+        ]
+        let result = try MFXSessionArchive.applyExerciseLabels(
+            in: jsonURL,
+            labels: labels
+        )
+        XCTAssertEqual(result.labeledSetIDs.count, 3)
+        XCTAssertTrue(result.failed.isEmpty)
+        XCTAssertNotNil(result.csvURL)
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        let rawAfter = try XCTUnwrap(root["raw"] as? [[String: Any]])
+        XCTAssertEqual(
+            rawBefore.map { $0["hex"] as? String ?? "" },
+            rawAfter.map { $0["hex"] as? String ?? "" }
+        )
+        let after = try XCTUnwrap(MFXSessionArchive.trainingWorkout(in: jsonURL))
+        XCTAssertEqual(after.sets.map(\.exercise), ["squat", "squat", "deadlift"])
+        XCTAssertEqual(after.sets.map(\.loadKg), [100, 100, 140])
+        XCTAssertEqual(after.exerciseLabelingStatus, .labeled)
+        XCTAssertNotNil(after.exerciseLabeledAt)
+        for set in after.sets {
+            XCTAssertTrue(set.isExerciseLabeled)
+            XCTAssertEqual(set.exerciseRecognition?.status, .confirmed)
+            XCTAssertEqual(set.exerciseRecognition?.source, .postHocCorrection)
+            XCTAssertEqual(set.exerciseRecognition?.needsConfirmation, false)
+        }
+        let revisions = try XCTUnwrap(after.boundaryRevisions)
+        XCTAssertEqual(revisions.count, 3)
+        XCTAssertTrue(revisions.allSatisfy { $0.kind == .exerciseChange })
+        XCTAssertEqual(revisions.last?.newExercise, "deadlift")
+        XCTAssertEqual(revisions.last?.beforeSets.count, 3)
+        let metadata = try XCTUnwrap(MFXSessionArchive.metadata(in: jsonURL))
+        XCTAssertEqual(metadata.exercise, "deadlift")
+        XCTAssertEqual(metadata.loadKg, 140)
+        let provenance = try XCTUnwrap(
+            root["provenance"] as? [String: Any]
+        )
+        XCTAssertEqual(
+            (provenance["exerciseRecognition"] as? [String: Any])?["exercise"] as? String,
+            "deadlift"
+        )
+        let reps = try XCTUnwrap(root["reps"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(reps.count, 3)
+    }
+
+    func testBatchLabelFailurePreservesOriginalSetAndReportsIt() throws {
+        feedSquat(seconds: 6.4)
+        closeActiveSet()
+        feedSquat(seconds: 6.4)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        let before = try XCTUnwrap(MFXSessionArchive.trainingWorkout(in: jsonURL))
+        XCTAssertEqual(before.sets.count, 2)
+        let rawBefore = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])?["raw"]
+                as? [[String: Any]]
+        )
+        let result = try MFXSessionArchive.applyExerciseLabels(
+            in: jsonURL,
+            labels: [
+                MFXSetExerciseLabel(
+                    setID: before.sets[0].id,
+                    exercise: "squat",
+                    loadKg: 90
+                ),
+                MFXSetExerciseLabel(
+                    setID: before.sets[1].id,
+                    exercise: "sledPush",
+                    loadKg: 50
+                )
+            ]
+        )
+        XCTAssertEqual(result.labeledSetIDs, [before.sets[0].id])
+        XCTAssertEqual(result.failed.count, 1)
+        XCTAssertEqual(result.failed.first?.setIndex, 2)
+        XCTAssertNotNil(result.csvURL)
+        let after = try XCTUnwrap(MFXSessionArchive.trainingWorkout(in: jsonURL))
+        XCTAssertEqual(after.sets[0].exercise, "squat")
+        XCTAssertEqual(after.sets[0].loadKg, 90)
+        XCTAssertEqual(after.sets[1].exercise, nil)
+        XCTAssertEqual(after.sets[1].exerciseRecognition?.exercise, "squat")
+        XCTAssertEqual(after.sets[1].reps.count, before.sets[1].reps.count)
+        XCTAssertEqual(after.exerciseLabelingStatus, .partiallyLabeled)
+        XCTAssertNil(after.exerciseLabeledAt)
+        XCTAssertNil(MFXSessionArchive.metadata(in: jsonURL)?.exercise)
+        let rawAfter = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])?["raw"]
+                as? [[String: Any]]
+        )
+        XCTAssertEqual(
+            rawBefore.map { $0["hex"] as? String ?? "" },
+            rawAfter.map { $0["hex"] as? String ?? "" }
+        )
+    }
+
+    func testConfirmSuggestionInHistoryReplaysAndFinalizesLabel() throws {
+        feedSquat(seconds: 6.4)
+        let set = try XCTUnwrap(recorder.activeTrainingSet)
+        closeActiveSet()
+        let jsonURL = try XCTUnwrap(findSessionJSON())
+        _ = try MFXSessionArchive.confirmSetExercise(in: jsonURL, setID: set.id)
+        let workout = try XCTUnwrap(MFXSessionArchive.trainingWorkout(in: jsonURL))
+        XCTAssertEqual(workout.sets.first?.exercise, "squat")
+        XCTAssertEqual(workout.sets.first?.exerciseRecognition?.status, .confirmed)
+        XCTAssertEqual(workout.exerciseLabelingStatus, .labeled)
+        XCTAssertEqual(workout.boundaryRevisions?.last?.kind, .exerciseChange)
     }
 
     // MARK: - Helpers

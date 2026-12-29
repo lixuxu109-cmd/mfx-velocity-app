@@ -11,8 +11,14 @@ struct RootView: View {
 
     @EnvironmentObject private var bleClient: MFXBLEClient
     @EnvironmentObject private var session: MFXSessionRecorder
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var coachVoice = MFXCoachVoice()
     @AppStorage("mfx.coachVoiceMuted") private var isCoachVoiceMuted = false
+    @State private var labelTarget: ArchiveLabelTarget?
+    @State private var labelQueue: [URL] = []
+    /// Sessions already offered the card during this app run; a still
+    /// unlabeled session may be offered again on the next app launch.
+    @State private var promptedLabelBaseNames: Set<String> = []
 
     enum Tab: Hashable { case training, session }
 
@@ -55,12 +61,71 @@ struct RootView: View {
                 session.engine.motionMode = .vertical
                 session.startSimulation()
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                presentNextLabelIfNeeded(scanDisk: true)
+            }
+        }
+        .sheet(item: $labelTarget, onDismiss: {
+            presentNextLabelIfNeeded(scanDisk: false)
+        }) { target in
+            ExerciseLabelSheet(jsonURL: target.url, onDone: {
+                NotificationCenter.default.post(name: .mfxArchiveDidChange, object: nil)
+            })
+            .preferredColorScheme(.light)
         }
         .onChange(of: session.voiceCueBatch) { _, batch in
             playVoice(batch)
         }
+        .onChange(of: session.lastClosedWorkoutArchiveURL) { _, url in
+            guard let url else { return }
+            labelQueue.append(url)
+            session.acknowledgeClosedWorkoutArchiveURL()
+            presentNextLabelIfNeeded(scanDisk: false)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                presentNextLabelIfNeeded(scanDisk: true)
+            }
+        }
         .onChange(of: isCoachVoiceMuted) { _, muted in
             if muted { coachVoice.stop() }
+        }
+    }
+
+    /// No card during training or on set close. This only runs after a
+    /// workout has been archived/ended, or when the app becomes active and
+    /// finds an older unlabeled session on disk.
+    private func presentNextLabelIfNeeded(scanDisk: Bool) {
+        guard scenePhase == .active, labelTarget == nil else { return }
+        while !labelQueue.isEmpty {
+            let url = labelQueue.removeFirst()
+            let baseName = url.deletingPathExtension().lastPathComponent
+            if promptedLabelBaseNames.contains(baseName) { continue }
+            guard let workout = MFXSessionArchive.trainingWorkout(in: url),
+                  !workout.sets.isEmpty,
+                  workout.exerciseLabelingStatus != .labeled else { continue }
+            promptedLabelBaseNames.insert(baseName)
+            labelTarget = ArchiveLabelTarget(url: url)
+            return
+        }
+        guard scanDisk else { return }
+        // Screenshot/demo hooks should stay deterministic; normal launches
+        // still scan disk and offer the newest unlabeled workout.
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-mfx-demo")
+            || args.contains("-mfx-show-archive-detail")
+            || args.contains("-mfx-show-rep-detail") {
+            return
+        }
+        let sessions = MFXSessionArchive.archivedSessions(in: session.archiveBaseDirectory)
+        for entry in sessions where !promptedLabelBaseNames.contains(entry.baseName) {
+            guard let url = entry.jsonURL,
+                  let workout = MFXSessionArchive.trainingWorkout(in: url),
+                  !workout.sets.isEmpty,
+                  workout.exerciseLabelingStatus != .labeled else { continue }
+            promptedLabelBaseNames.insert(entry.baseName)
+            labelTarget = ArchiveLabelTarget(url: url)
+            return
         }
     }
 
