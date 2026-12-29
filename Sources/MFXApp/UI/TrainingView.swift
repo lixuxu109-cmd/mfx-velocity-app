@@ -31,7 +31,11 @@ struct TrainingView: View {
         MFXMotionMode(rawValue: storedMotionMode) ?? .vertical
     }
 
-    private var isHorizontal: Bool { motionMode == .horizontal }
+    private var isHorizontal: Bool {
+        session.automaticExerciseRecognitionEnabled
+            ? session.engine.motionMode == .horizontal
+            : motionMode == .horizontal
+    }
 
     /// The engine must not change its measurement axis mid-rep. Read the
     /// engine's own flag (updated synchronously per frame) rather than the
@@ -141,6 +145,7 @@ struct TrainingView: View {
             }
             session.setManualSetBoundariesEnabled(manualSetBoundaries)
             session.setVLThresholdPercent(vlThresholdPercent)
+            session.setAutomaticExerciseRecognitionEnabled(true)
             session.applyExerciseConfiguration()
             syncMotionMode()
         }
@@ -184,7 +189,9 @@ struct TrainingView: View {
                     .fill(Instrument.lineStrong)
                     .frame(width: 1, height: 13)
 
-                Text("速度训练 · \(title(for: motionMode))\(isHorizontal ? " Beta" : "")")
+                Text(session.automaticExerciseRecognitionEnabled
+                     ? "速度训练 · 自动识别"
+                     : "速度训练 · \(title(for: motionMode))\(isHorizontal ? " Beta" : "")")
                     .font(.system(size: 11))
                     .foregroundStyle(Instrument.dim2)
 
@@ -222,7 +229,9 @@ struct TrainingView: View {
                 }
             }
 
-            motionModeBar
+            if !session.automaticExerciseRecognitionEnabled {
+                motionModeBar
+            }
 
             if isHorizontal {
                 Text("水平 Beta：已接线，尚未 validation，不承诺精度。只支持单向推，不支持往返/滚杆。")
@@ -442,6 +451,10 @@ struct TrainingView: View {
                         .foregroundStyle(Instrument.ink)
                         .lineLimit(1)
 
+                    if let set, let exercise = set.exercise {
+                        exerciseLine(for: set, exercise: exercise)
+                    }
+
                     HStack(spacing: 7) {
                         Text(targetText(for: set, isAutomatic: isAutomatic))
                             .font(.system(size: 10))
@@ -540,10 +553,51 @@ struct TrainingView: View {
         isAutomatic: Bool
     ) -> String {
         guard let set else {
-            return isAutomatic ? "自动记录 · 等待首次动作" : "尚未开始组"
+            return isAutomatic ? "自动识别动作 · 等待首次动作" : "尚未开始组"
         }
         if isActive { return "第 \(set.setIndex) 组 · 进行中" }
         return set.isEnded ? "第 \(set.setIndex) 组 · 已结束" : "第 \(set.setIndex) 组"
+    }
+
+    /// Per-set exercise type + recognition state. Automatic results are
+    /// provisional until confirmed or changed in the history detail.
+    private func exerciseLine(for set: MFXTrainingSet, exercise: String) -> some View {
+        let label = SessionExercisePresentation.label(for: exercise) ?? exercise
+        let recognition = set.exerciseRecognition
+        let pending = recognition?.needsConfirmation == true
+        let stateText: String
+        if let recognition {
+            if pending {
+                stateText = "待确认 · " + confidenceText(recognition.confidence)
+            } else {
+                stateText = "已确认"
+            }
+        } else {
+            if session.automaticExerciseRecognitionEnabled {
+                stateText = "动作由自动识别写入"
+            } else {
+                stateText = ""
+            }
+        }
+        let combined: String
+        if stateText.isEmpty {
+            combined = "动作 " + label
+        } else {
+            combined = "动作 " + label + " · " + stateText
+        }
+        return Text(combined)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Instrument.ink)
+    }
+
+    private func confidenceText(
+        _ confidence: MFXExerciseRecognitionConfidence
+    ) -> String {
+        switch confidence {
+        case .high: return "高置信"
+        case .medium: return "中置信"
+        case .low: return "低置信"
+        }
     }
 
     private func targetText(for set: MFXTrainingSet?, isAutomatic: Bool) -> String {
@@ -955,12 +1009,14 @@ struct TrainingView: View {
     /// can reappear after a tab switch while packets keep flowing, and a view
     /// appearance must never wipe the in-progress capture.
     private func syncMotionMode() {
+        guard !session.automaticExerciseRecognitionEnabled else { return }
         guard !isRecording, session.activeTrainingSet == nil else { return }
         pendingMotionMode = nil
         session.engine.motionMode = motionMode
     }
 
     private func applyRequestedMode(_ mode: MFXMotionMode) {
+        guard !session.automaticExerciseRecognitionEnabled else { return }
         guard mode != session.engine.motionMode else {
             pendingMotionMode = nil
             return
@@ -1029,7 +1085,7 @@ struct SessionInfoSheet: View {
     @AppStorage("mfx.vlThresholdPercent") private var vlThresholdPercent = 20.0
     @AppStorage("mfx.manualSetBoundaries") private var manualSetBoundaries = false
 
-    @State private var exerciseKey = ""
+    @State private var exerciseOverrideKey = ""
     @State private var athlete = ""
     @State private var loadText = ""
     @State private var repsTargetText = ""
@@ -1040,12 +1096,13 @@ struct SessionInfoSheet: View {
     @State private var loaded = false
 
     private var exerciseChoices: [(key: String, label: String)] {
-        var choices: [(key: String, label: String)] = [("", "未选择")]
+        var choices: [(key: String, label: String)] = [("", "自动识别（默认）")]
         choices.append(contentsOf: SessionExercisePresentation.options)
-        if !exerciseKey.isEmpty, !choices.contains(where: { $0.key == exerciseKey }) {
+        if !exerciseOverrideKey.isEmpty,
+           !choices.contains(where: { $0.key == exerciseOverrideKey }) {
             choices.append((
-                exerciseKey,
-                "其他（\(SessionExercisePresentation.label(for: exerciseKey) ?? exerciseKey)）"
+                exerciseOverrideKey,
+                "其他（\(SessionExercisePresentation.label(for: exerciseOverrideKey) ?? exerciseOverrideKey)）"
             ))
         }
         return choices
@@ -1054,36 +1111,6 @@ struct SessionInfoSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("动作", selection: $exerciseKey) {
-                        ForEach(exerciseChoices, id: \.key) { choice in
-                            Text(choice.label).tag(choice.key)
-                        }
-                    }
-
-                    if SessionExercisePresentation.isDeadlift(exerciseKey) {
-                        Text("硬拉 → 向心优先 + 连续组（试验）：测量窗可从起杠上升开始，连续组按顶部切分为多个 rep。尚未做真机精度验证，不承诺精度。")
-                            .font(.caption)
-                            .foregroundStyle(Instrument.dim)
-                    }
-
-                    if SessionExercisePresentation.isSledPush(exerciseKey) {
-                        Text("阻力撬·直推请同时在训练页把方向切到「水平 Beta」；水平模式已接线但尚未 validation，不承诺精度。")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-
-                    if let hint = SessionExercisePresentation.roadmapHint(for: exerciseKey) {
-                        Text(hint)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                } header: {
-                    Text("动作")
-                } footer: {
-                    Text("动作、负荷、运动员等信息随本场会话保存。默认自动记录，动作识别后自动开组；动作方向仍由训练页的「竖直 / 水平」控制。")
-                }
-
                 Section("训练上下文") {
                     TextField("运动员（可选）", text: $athlete)
                     TextField("负荷 kg（可选）", text: $loadText)
@@ -1103,10 +1130,30 @@ struct SessionInfoSheet: View {
 
                 Section {
                     Toggle("手动组边界（默认关）", isOn: $manualBoundarySelection)
+                    Picker("动作（高级）", selection: $exerciseOverrideKey) {
+                        ForEach(exerciseChoices, id: \.key) { choice in
+                            Text(choice.label).tag(choice.key)
+                        }
+                    }
+                    if SessionExercisePresentation.isDeadlift(exerciseOverrideKey) {
+                        Text("按手动指定的硬拉配置：向心优先 + 连续组（试验），尚未做真机精度验证。")
+                            .font(.caption)
+                            .foregroundStyle(Instrument.dim)
+                    }
+                    if SessionExercisePresentation.isSledPush(exerciseOverrideKey) {
+                        Text("按手动指定的水平配置：只支持单向推，尚未 validation，不承诺精度。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if let hint = SessionExercisePresentation.roadmapHint(for: exerciseOverrideKey) {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 } header: {
-                    Text("高级")
+                    Text("高级（默认不显示）")
                 } footer: {
-                    Text("默认：20 秒无新动作自动关组，15 分钟无动作自动结束训练；无需按开始/结束。打开此项后，手工「开始本组/结束本组」按钮才会显示；只影响之后新开的训练，当前训练沿用开始时的模式。")
+                    Text("默认：打开即记，首个 rep 自动识别动作；20 秒无新动作自动关组，15 分钟无动作自动结束训练。动作一栏默认「自动识别」，选定具体动作只在高级纠错时使用、对之后新开的组生效并关闭自动识别；改回「自动识别」恢复。已记录组的动作修正请到记录明细的「组修正」。手动组边界只影响之后新开的训练。")
                 }
 
                 Section("备注") {
@@ -1145,7 +1192,7 @@ struct SessionInfoSheet: View {
     private func loadFromSession() {
         guard !loaded else { return }
         let metadata = session.metadata
-        exerciseKey = metadata.exercise ?? ""
+        exerciseOverrideKey = session.manualExerciseOverride ?? ""
         athlete = metadata.athlete ?? ""
         loadText = metadata.loadKg.map(SessionExercisePresentation.weightText) ?? ""
         repsTargetText = metadata.repsTarget.map(String.init) ?? ""
@@ -1158,7 +1205,8 @@ struct SessionInfoSheet: View {
     }
 
     private func save() {
-        let trimmedExercise = exerciseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedExercise = exerciseOverrideKey
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAthlete = athlete.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1202,12 +1250,14 @@ struct SessionInfoSheet: View {
         session.setVLThresholdPercent(threshold)
         manualSetBoundaries = manualBoundarySelection
         session.setManualSetBoundariesEnabled(manualBoundarySelection)
+        session.setManualExerciseOverride(trimmedExercise.isEmpty ? nil : trimmedExercise)
         let metadata = MFXSessionMetadata(
             athlete: trimmedAthlete.isEmpty ? nil : trimmedAthlete,
-            exercise: trimmedExercise.isEmpty ? nil : trimmedExercise,
+            exercise: session.metadata.exercise,
+            exerciseRecognition: session.metadata.exerciseRecognition,
             loadKg: loadKg,
-            // Kept for old records that used the flat field; new set identity
-            // is generated by 「开始本组」 and lives in training.sets[].
+            // Kept for old records that used the flat field; set identity
+            // lives in training.sets[].
             setIndex: session.metadata.setIndex,
             repsTarget: repsTarget,
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes

@@ -11,6 +11,9 @@ import CryptoKit
 public struct MFXSessionMetadata: Codable, Equatable, Sendable {
     public var athlete: String?
     public var exercise: String?
+    /// Latest automatic/manual recognition result for this session. Old
+    /// archives decode as nil; per-set results live in `training`.
+    public var exerciseRecognition: MFXExerciseRecognition?
     public var loadKg: Double?
     public var setIndex: Int?
     public var repsTarget: Int?
@@ -19,6 +22,7 @@ public struct MFXSessionMetadata: Codable, Equatable, Sendable {
     public init(
         athlete: String? = nil,
         exercise: String? = nil,
+        exerciseRecognition: MFXExerciseRecognition? = nil,
         loadKg: Double? = nil,
         setIndex: Int? = nil,
         repsTarget: Int? = nil,
@@ -26,6 +30,7 @@ public struct MFXSessionMetadata: Codable, Equatable, Sendable {
     ) {
         self.athlete = athlete
         self.exercise = exercise
+        self.exerciseRecognition = exerciseRecognition
         self.loadKg = loadKg
         self.setIndex = setIndex
         self.repsTarget = repsTarget
@@ -255,6 +260,9 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
     public var continuousRepsEnabled: Bool
     public var concentricFirstAllowed: Bool
     public var recordedAt: String?
+    /// Recognition result for the latest set in this archive. Old archives
+    /// decode as nil; per-set results live in `training.sets[]`.
+    public var exerciseRecognition: MFXExerciseRecognition?
     /// Complete effective measurement configuration. `nil` on archives
     /// written before this object existed: those configurations are unknown
     /// and must not be reconstructed from the legacy flat fields.
@@ -277,6 +285,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         continuousRepsEnabled: Bool = true,
         concentricFirstAllowed: Bool = false,
         recordedAt: String? = nil,
+        exerciseRecognition: MFXExerciseRecognition? = nil,
         measurementConfig: MFXMeasurementConfiguration? = nil
     ) {
         self.appVersion = appVersion
@@ -295,6 +304,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         self.continuousRepsEnabled = continuousRepsEnabled
         self.concentricFirstAllowed = concentricFirstAllowed
         self.recordedAt = recordedAt
+        self.exerciseRecognition = exerciseRecognition
         self.measurementConfig = measurementConfig
     }
 
@@ -456,7 +466,7 @@ public struct MFXVoiceCueBatch: Codable, Equatable, Sendable {
 /// `reps[].index` / CSV rep column; `mcv` is nil when the motion mode does not
 /// produce a concentric mean velocity (e.g. horizontal pushes).
 public struct MFXTrainingRep: Codable, Equatable, Sendable {
-    public let repIndex: Int
+    public var repIndex: Int
     public let completedAt: String
     public let mcv: Double?
     public let baselineMCV: Double?
@@ -472,7 +482,7 @@ public struct MFXTrainingRep: Codable, Equatable, Sendable {
 
 public struct MFXTrainingSet: Codable, Equatable, Sendable {
     public var id: UUID
-    public let workoutID: UUID
+    public var workoutID: UUID
     public var setIndex: Int
     public var startedAt: String
     public var endedAt: String?
@@ -480,7 +490,7 @@ public struct MFXTrainingSet: Codable, Equatable, Sendable {
     public var closeReason: MFXTrainingSetCloseReason?
     public var closedAt: String?
     public var autoCloseGapSeconds: Double?
-    public let exercise: String?
+    public var exercise: String?
     public let targetReps: Int?
     public let policy: MFXVLPolicy
     public let measurementConfigID: String?
@@ -496,6 +506,9 @@ public struct MFXTrainingSet: Codable, Equatable, Sendable {
     public var bestValidRepIndex: Int?
     public var nearThresholdAnnounced: Bool
     public var endSetSuggested: Bool
+    /// How `exercise` was obtained and how sure it is. Old archives decode
+    /// as nil (and their exercise label, if any, was manual/unknown).
+    public var exerciseRecognition: MFXExerciseRecognition?
 
     public var isEnded: Bool { endedAt != nil }
     public var completedReps: Int { reps.count }
@@ -536,6 +549,8 @@ public enum MFXTrainingBoundaryCorrectionKind: String, Codable, Equatable, Senda
     case split
     case excludeSet
     case excludeRep
+    case exerciseChange
+    case exerciseConfirm
 }
 
 /// Append-only audit record. `beforeSets` is the complete visible set tree
@@ -547,6 +562,40 @@ public struct MFXTrainingBoundaryRevision: Codable, Equatable, Sendable {
     public let kind: MFXTrainingBoundaryCorrectionKind
     public let note: String?
     public let beforeSets: [MFXTrainingSet]
+    /// Set when `kind` is exerciseChange/exerciseConfirm: the previous and
+    /// new type labels, recognition states and config IDs of the edited set.
+    public let previousExercise: String?
+    public let newExercise: String?
+    public let previousRecognition: MFXExerciseRecognition?
+    public let newRecognition: MFXExerciseRecognition?
+    public let previousMeasurementConfigID: String?
+    public let newMeasurementConfigID: String?
+
+    public init(
+        sequence: Int,
+        at: String,
+        kind: MFXTrainingBoundaryCorrectionKind,
+        note: String?,
+        beforeSets: [MFXTrainingSet],
+        previousExercise: String? = nil,
+        newExercise: String? = nil,
+        previousRecognition: MFXExerciseRecognition? = nil,
+        newRecognition: MFXExerciseRecognition? = nil,
+        previousMeasurementConfigID: String? = nil,
+        newMeasurementConfigID: String? = nil
+    ) {
+        self.sequence = sequence
+        self.at = at
+        self.kind = kind
+        self.note = note
+        self.beforeSets = beforeSets
+        self.previousExercise = previousExercise
+        self.newExercise = newExercise
+        self.previousRecognition = previousRecognition
+        self.newRecognition = newRecognition
+        self.previousMeasurementConfigID = previousMeasurementConfigID
+        self.newMeasurementConfigID = newMeasurementConfigID
+    }
 }
 
 public enum MFXTrainingCorrectionError: Error, LocalizedError, Equatable {
@@ -819,6 +868,7 @@ public final class MFXTrainingWorkoutTracker {
     public func beginSet(
         at date: Date = Date(),
         exercise: String?,
+        recognition: MFXExerciseRecognition? = nil,
         targetReps: Int?,
         configuration: MFXMeasurementConfiguration?,
         attitudeBaseline: [Double]?,
@@ -893,7 +943,8 @@ public final class MFXTrainingWorkoutTracker {
             bestValidMCV: nil,
             bestValidRepIndex: nil,
             nearThresholdAnnounced: false,
-            endSetSuggested: false
+            endSetSuggested: false,
+            exerciseRecognition: recognition
         )
         workout?.sets.append(set)
         activeSetID = set.id
@@ -1129,4 +1180,349 @@ private func attitudeChangeDegrees(
         -1
     ), 1)
     return acos(dot) * 180 / Double.pi
+}
+import Foundation
+
+/// How sure the automatic classifier is about the *kinematic family* it
+/// reported. The exact exercise label inside a family (squat vs bench vs
+/// press, deadlift vs clean vs snatch, sled push vs another horizontal push)
+/// is not observable from one inertial sensor, so automatic results always
+/// carry `needsConfirmation = true`; a user can confirm or change the type
+/// later in the history view.
+public enum MFXExerciseRecognitionConfidence: String, Codable, Equatable, Sendable {
+    case high
+    case medium
+    case low
+}
+
+public enum MFXExerciseRecognitionStatus: String, Codable, Equatable, Sendable {
+    case pendingConfirmation
+    case confirmed
+}
+
+public enum MFXExerciseRecognitionSource: String, Codable, Equatable, Sendable {
+    case automatic
+    case manualOverride
+    case postHocCorrection
+}
+
+/// Persisted recognition result. Stored per set in `training.sets[].reps`'s
+/// parent set, and mirrored to `metadata.exerciseRecognition` and
+/// `provenance.exerciseRecognition` for the latest set.
+public struct MFXExerciseRecognition: Codable, Equatable, Sendable {
+    public var exercise: String
+    public var confidence: MFXExerciseRecognitionConfidence
+    public var status: MFXExerciseRecognitionStatus
+    public var needsConfirmation: Bool
+    /// Human-readable rule that produced the result (also in docs).
+    public var basis: String
+    /// "down", "up" or "horizontal" for the first movement.
+    public var initialDirection: String?
+    /// Signed initial travel feature used by the rule, metres.
+    public var initialDisplacementM: Double?
+    /// Net travel of the first rep, metres.
+    public var repDistanceM: Double?
+    public var peakVelocityMps: Double?
+    /// For horizontal candidates: horizontal energy share in [0, 1], when
+    /// measurable. Low values make the result low confidence.
+    public var horizontalDominance: Double?
+    public var source: MFXExerciseRecognitionSource
+    public var recognizedAt: String
+    public var ruleVersion: Int
+
+    public init(
+        exercise: String,
+        confidence: MFXExerciseRecognitionConfidence,
+        status: MFXExerciseRecognitionStatus,
+        needsConfirmation: Bool,
+        basis: String,
+        initialDirection: String? = nil,
+        initialDisplacementM: Double? = nil,
+        repDistanceM: Double? = nil,
+        peakVelocityMps: Double? = nil,
+        horizontalDominance: Double? = nil,
+        source: MFXExerciseRecognitionSource,
+        recognizedAt: String = MFXExerciseRecognitionRule.timestamp(Date()),
+        ruleVersion: Int = MFXExerciseRecognitionRule.version
+    ) {
+        self.exercise = exercise
+        self.confidence = confidence
+        self.status = status
+        self.needsConfirmation = needsConfirmation
+        self.basis = basis
+        self.initialDirection = initialDirection
+        self.initialDisplacementM = initialDisplacementM
+        self.repDistanceM = repDistanceM
+        self.peakVelocityMps = peakVelocityMps
+        self.horizontalDominance = horizontalDominance
+        self.source = source
+        self.recognizedAt = recognizedAt
+        self.ruleVersion = ruleVersion
+    }
+}
+
+/// Exercise-driven engine configuration mapping.
+///
+/// The measurement kernel itself is unchanged; this only selects existing
+/// switches (`motionMode`, `continuousRepsEnabled`, `concentricFirstAllowed`).
+/// Automatic recognition enters each set with the vertical dual-direction
+/// configuration, then opens the set with the recognized type's configuration:
+///
+/// * vertical descent-first family (squat/bench/press/CMJ/MJ/other):
+///   vertical, continuous=true, concentricFirst=false
+/// * vertical ascent-first family (deadlift/high pull/clean/snatch/row/pull-up):
+///   vertical, continuous=true, concentricFirst=true
+/// * horizontal family (sled push etc.): horizontal, continuous=false,
+///   concentricFirst=false
+///
+/// Every combination changes `measurementConfigID`; see
+/// docs/AUTO-EXERCISE-RECOGNITION.md. Any type outside these families is not
+/// reliably distinguishable and is kept as the nearest family with a pending
+/// confirmation flag.
+public enum MFXExerciseProfile {
+    public static let squatFamilyKey = "squat"
+    public static let deadliftFamilyKey = "deadlift"
+    public static let horizontalFamilyKey = "sledPush"
+
+    public static func normalized(_ exercise: String?) -> String {
+        exercise?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
+    public static func motionMode(for exercise: String?) -> MFXMotionMode {
+        isHorizontalFamily(exercise) ? .horizontal : .vertical
+    }
+
+    public static func isHorizontalFamily(_ exercise: String?) -> Bool {
+        switch normalized(exercise) {
+        case "sledpush", "雪橇推", "sledpushshuttle", "shuttle6m",
+             "阻力撬·直推", "阻力撬·折返", "6m折返":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Vertical ascent-first family: deadlift, high pull/clean/snatch,
+    /// barbell row, and pull-up all start with an upward movement when they
+    /// are measured along the vertical gravity axis.
+    public static func isAscentFirstFamily(_ exercise: String?) -> Bool {
+        switch normalized(exercise) {
+        case "deadlift", "硬拉", "highpull", "高拉", "highclean", "高翻",
+             "highsnatch", "高抓", "barbellrow", "杠铃划船", "pullup", "引体向上":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func concentricFirstAllowed(for exercise: String?) -> Bool {
+        isAscentFirstFamily(exercise)
+    }
+
+    public static func continuousRepsEnabled(
+        for exercise: String?,
+        boundaryMode: MFXTrainingBoundaryMode
+    ) -> Bool {
+        guard boundaryMode == .automatic else {
+            // Legacy manual mode keeps the old opt-ins.
+            let key = normalized(exercise)
+            return key == "deadlift" || key == "硬拉"
+        }
+        return !isHorizontalFamily(exercise)
+    }
+
+    /// Types that cannot be reliably distinguished from a family sibling by
+    /// the current single-IMU rules. The UI/docs mention them explicitly; the
+    /// classifier never returns these automatically.
+    public static let unobservableAsDistinct: [String] = [
+        "bench", "press", "cmj", "mj",
+        "highPull", "highClean", "highSnatch", "barbellRow", "pullUp",
+        "sledPushShuttle", "shuttle6m", "other"
+    ]
+}
+
+/// Pure first-rep classifier plus the manual/correction constructors.
+public enum MFXExerciseRecognitionRule {
+    public static let version = 1
+    private static let directionVelocityThreshold = 0.04
+    private static let clearInitialDisplacement = 0.02
+    private static let clearInitialDuration = 0.08
+
+    public static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    /// Automatic classification from the first completed rep.
+    ///
+    /// * horizontal mode -> `sledPush`; confidence drops to low when the
+    ///   horizontal-dominance observation is below 0.5.
+    /// * vertical, initial motion downward -> `squat` (descent-first family).
+    /// * vertical, initial motion upward -> `deadlift` (ascent-first family).
+    ///
+    /// Automatic results are always `needsConfirmation = true`: the sensor
+    /// can separate direction families, not the specific implement/exercise.
+    public static func classify(
+        record: MFXRepRecord,
+        motionMode: MFXMotionMode,
+        horizontalDominance: Double? = nil,
+        at date: Date = Date()
+    ) -> MFXExerciseRecognition {
+        if motionMode == .horizontal {
+            let clear = record.distance >= 0.08 && record.peakVelocity >= 0.12
+            let dominant = horizontalDominance.map { $0 >= 0.5 } ?? true
+            let confidence: MFXExerciseRecognitionConfidence =
+                (clear && dominant) ? .medium : .low
+            let basis = String(
+                format: "首个水平 rep：净位移 %.3f m、峰值 %.3f m/s%@",
+                record.distance,
+                record.peakVelocity,
+                dominant ? "" : "；水平/竖直能量占比不明确"
+            )
+            return MFXExerciseRecognition(
+                exercise: MFXExerciseProfile.horizontalFamilyKey,
+                confidence: confidence,
+                status: .pendingConfirmation,
+                needsConfirmation: true,
+                basis: basis,
+                initialDirection: "horizontal",
+                initialDisplacementM: record.direction * record.distance,
+                repDistanceM: record.distance,
+                peakVelocityMps: record.peakVelocity,
+                horizontalDominance: horizontalDominance,
+                source: .automatic,
+                recognizedAt: timestamp(date)
+            )
+        }
+
+        let feature = initialDirectionFeature(record: record)
+        let fallbackUp = record.concentricFirst
+        let direction = feature.direction ?? (fallbackUp ? "up" : "down")
+        let exercise = direction == "up"
+            ? MFXExerciseProfile.deadliftFamilyKey
+            : MFXExerciseProfile.squatFamilyKey
+        let agreesWithEngine = (feature.direction == nil)
+            || (direction == "up" ? record.concentricFirst : !record.concentricFirst)
+        let clear = feature.displacement >= clearInitialDisplacement
+            && feature.duration >= clearInitialDuration
+        let confidence: MFXExerciseRecognitionConfidence =
+            (clear && agreesWithEngine && feature.direction != nil) ? .medium : .low
+        let label = direction == "up" ? "向上（先上后下）" : "向下（先下后上）"
+        let basis = String(
+            format: "首个竖直 rep 起始运动方向 %@；起始位移 %.3f m%@",
+            label,
+            feature.displacement,
+            agreesWithEngine ? "" : "；与引擎向心优先标记不一致，需确认"
+        )
+        return MFXExerciseRecognition(
+            exercise: exercise,
+            confidence: confidence,
+            status: .pendingConfirmation,
+            needsConfirmation: true,
+            basis: basis,
+            initialDirection: direction,
+            initialDisplacementM: feature.signedDisplacement,
+            repDistanceM: record.distance,
+            peakVelocityMps: record.peakVelocity,
+            source: .automatic,
+            recognizedAt: timestamp(date)
+        )
+    }
+
+    public static func manual(
+        exercise: String,
+        source: MFXExerciseRecognitionSource,
+        basis: String,
+        previous: MFXExerciseRecognition? = nil,
+        at date: Date = Date()
+    ) -> MFXExerciseRecognition {
+        MFXExerciseRecognition(
+            exercise: exercise,
+            confidence: .high,
+            status: .confirmed,
+            needsConfirmation: false,
+            basis: basis,
+            initialDirection: previous?.initialDirection,
+            initialDisplacementM: previous?.initialDisplacementM,
+            repDistanceM: previous?.repDistanceM,
+            peakVelocityMps: previous?.peakVelocityMps,
+            horizontalDominance: previous?.horizontalDominance,
+            source: source,
+            recognizedAt: timestamp(date)
+        )
+    }
+
+    // MARK: - Features
+
+    struct DirectionFeature {
+        let direction: String?
+        let signedDisplacement: Double
+        let displacement: Double
+        let duration: Double
+        let velocityAtStart: Double
+    }
+
+    /// Find the first sustained movement direction from the rep waveform.
+    /// The engine's waveform velocity is signed +up/concentric; the first
+    /// excursion away from zero that reaches the velocity threshold decides
+    /// the direction. Accumulate displacement while it keeps that sign until
+    /// the first reversal.
+    static func initialDirectionFeature(record: MFXRepRecord) -> DirectionFeature {
+        let waveform = record.waveform
+        guard waveform.count >= 2 else {
+            let fallback = record.concentricFirst ? 1.0 : -1.0
+            return DirectionFeature(
+                direction: nil,
+                signedDisplacement: fallback * record.distance,
+                displacement: record.distance,
+                duration: record.duration,
+                velocityAtStart: 0
+            )
+        }
+        var directionSign = 0
+        var signedDisplacement = 0.0
+        var startedAt = 0.0
+        var endedAt = 0.0
+        var velocityAtStart = 0.0
+        var previous = waveform[0]
+        for index in 1..<waveform.count {
+            let current = waveform[index]
+            let step = max(0.0, current.timeOffset - previous.timeOffset)
+            let segment = 0.5 * (previous.velocity + current.velocity) * step
+            if directionSign == 0 {
+                if abs(current.velocity) >= directionVelocityThreshold
+                    || abs(previous.velocity) >= directionVelocityThreshold {
+                    directionSign = current.velocity < 0 ? -1 : 1
+                    startedAt = previous.timeOffset
+                    velocityAtStart = previous.velocity
+                }
+            }
+            if directionSign != 0 {
+                if current.velocity * Double(directionSign) < 0 {
+                    endedAt = current.timeOffset
+                    break
+                }
+                signedDisplacement += segment
+                endedAt = current.timeOffset
+            }
+            previous = current
+        }
+        guard directionSign != 0 else {
+            return DirectionFeature(
+                direction: nil,
+                signedDisplacement: 0,
+                displacement: 0,
+                duration: 0,
+                velocityAtStart: 0
+            )
+        }
+        return DirectionFeature(
+            direction: directionSign < 0 ? "down" : "up",
+            signedDisplacement: signedDisplacement,
+            displacement: abs(signedDisplacement),
+            duration: max(0, endedAt - startedAt),
+            velocityAtStart: velocityAtStart
+        )
+    }
 }

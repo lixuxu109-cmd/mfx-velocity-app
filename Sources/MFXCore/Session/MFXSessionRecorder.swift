@@ -61,6 +61,9 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Where the automatic CSV archive is written. Defaults to
     /// `<Documents>/sessions`; tests point it at a temporary directory.
     public var archiveBaseDirectory: URL = MFXSessionArchive.appDocumentsDirectory
+    /// Internal replay paths (history re-analysis) feed raw packets at CPU
+    /// speed and do not need intermediate archive files; skip disk I/O there.
+    var archiveWritesSuppressed = false
     /// Per-unit travel calibration (scale applied to velocity and displacement).
     @Published public private(set) var calibration: MFXCalibration
     /// Per-device gyroscope attitude calibration (EA04).
@@ -76,6 +79,17 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Advanced fallback: explicit start/end set buttons and no automatic set
     /// splitting. It only takes effect for the next new workout.
     @Published public private(set) var manualSetBoundariesEnabled = false
+    /// App-level default: recognize the exercise from the first completed rep
+    /// instead of asking the athlete to pick one. Off for the legacy replay
+    /// CLI / old tests; the app enables it at launch.
+    @Published public private(set) var automaticExerciseRecognitionEnabled = false
+    /// Latest per-workout recognition result (also mirrored into
+    /// `metadata.exerciseRecognition` and `provenance.exerciseRecognition`).
+    @Published public private(set) var exerciseRecognition: MFXExerciseRecognition?
+    /// Advanced manual type selection. `nil` means automatic recognition.
+    /// A value applies to sets started after it is set (queued while a set is
+    /// still active), until the user selects automatic again.
+    @Published public private(set) var manualExerciseOverride: String?
     /// The latest batch of coach voice cues. A batch is emitted only when a
     /// rep completes or a set changes state; live velocity never appears here.
     @Published public private(set) var voiceCueBatch: MFXVoiceCueBatch?
@@ -129,6 +143,21 @@ public final class MFXSessionRecorder: ObservableObject {
     /// A set records this at start and fails its VL gate if it increases.
     public private(set) var streamGapCount = 0
     private var trainingTracker = MFXTrainingWorkoutTracker()
+    /// Second engine run in horizontal mode purely to detect horizontal
+    /// pushes without asking the athlete to switch the axis. It never changes
+    /// the measurement kernel; it is only an observation source. Accepted
+    /// horizontal reps switch the primary engine to the horizontal config.
+    private let horizontalShadowEngine = MFXMotionEngine()
+    /// Primary-engine vertical speed samples over the last few seconds. Used
+    /// to reject horizontal shadow candidates that are really vertical reps.
+    private var verticalVelocityMonitor: [(t: TimeInterval, speed: Double)] = []
+    private var lastVerticalRepWindow: (start: TimeInterval, end: TimeInterval)?
+    private struct PendingHorizontalCandidate {
+        let record: MFXRepRecord
+        let maxVerticalSpeed: Double
+        let shadowPeak: Double
+    }
+    private var pendingHorizontalCandidate: PendingHorizontalCandidate?
     private var voiceCueSequence = 0
     private var autoBoundaryTimer: DispatchSourceTimer?
     /// VL threshold used for automatically opened sets. The UI mirrors its
@@ -153,7 +182,11 @@ public final class MFXSessionRecorder: ObservableObject {
         if let gyroCalibration {
             apply(gyroCalibration)
         }
+        horizontalShadowEngine.motionMode = .horizontal
         engine.onRep = { [weak self] record in self?.handleRep(record) }
+        horizontalShadowEngine.onRep = { [weak self] record in
+            self?.handleHorizontalShadowRep(record)
+        }
         engine.onDiscard = { [weak self] reason in
             self?.lastDiscardMessage = reason.message
             Self.engineLog.notice("discard: \(reason.message, privacy: .public)")
@@ -267,6 +300,9 @@ public final class MFXSessionRecorder: ObservableObject {
             for (index, sample) in samples.enumerated() {
                 let offset = spacing * Double(samples.count - 1 - index)
                 engine.ingestGyro(axes: sample.axes, at: relative - offset)
+                if shouldFeedHorizontalShadow {
+                    horizontalShadowEngine.ingestGyro(axes: sample.axes, at: relative - offset)
+                }
             }
             return
         }
@@ -306,10 +342,18 @@ public final class MFXSessionRecorder: ObservableObject {
 
         let interval = packetClock.packetInterval
         let sampleSpacing = interval / Double(max(samples.count, 1))
+        if shouldFeedHorizontalShadow {
+            syncHorizontalShadowConfiguration()
+        }
         for (index, sample) in samples.enumerated() {
             let offset = sampleSpacing * Double(samples.count - 1 - index)
             engine.ingest(sample, at: relative - offset)
+            if shouldFeedHorizontalShadow {
+                horizontalShadowEngine.ingest(sample, at: relative - offset)
+            }
         }
+        recordVerticalActivity(relative: relative)
+        advancePendingHorizontalCandidate(now: relative)
 
         frameCount += 1
         liveVelocity = engine.velocity
@@ -360,7 +404,40 @@ public final class MFXSessionRecorder: ObservableObject {
         }
     }
 
-    private func handleRep(_ record: MFXRepRecord) {
+    private func normalizedRecord(_ record: MFXRepRecord, index: Int) -> MFXRepRecord {
+        MFXRepRecord(
+            index: index,
+            startTime: record.startTime,
+            endTime: record.endTime,
+            meanVelocity: record.meanVelocity,
+            distance: record.distance,
+            peakVelocity: record.peakVelocity,
+            sampleCount: record.sampleCount,
+            waveform: record.waveform,
+            descentDriveCycles: record.descentDriveCycles,
+            direction: record.direction,
+            meanPropulsiveVelocity: record.meanPropulsiveVelocity,
+            propulsiveTime: record.propulsiveTime,
+            concentricFirst: record.concentricFirst
+        )
+    }
+
+    private func handleRep(
+        _ rawRecord: MFXRepRecord,
+        recognitionOverride: MFXExerciseRecognition? = nil
+    ) {
+        let record = normalizedRecord(rawRecord, index: reps.count + 1)
+        let mode = engine.motionMode
+        if mode == .vertical {
+            lastVerticalRepWindow = (record.startTime, record.endTime)
+        }
+        if let pending = pendingHorizontalCandidate,
+           windowsOverlap(
+               pending.record.startTime, pending.record.endTime,
+               record.startTime, record.endTime
+           ) {
+            pendingHorizontalCandidate = nil
+        }
         let summary = RepSummary(
             index: record.index,
             startTime: originDate.addingTimeInterval(record.startTime),
@@ -377,15 +454,61 @@ public final class MFXSessionRecorder: ObservableObject {
         )
         reps.append(summary)
         let eventDate = trainingWallDate()
+        var recognition: MFXExerciseRecognition?
+        var exerciseForSet: String?
+        let isAutomaticRecognition = automaticExerciseRecognitionEnabled
+            && boundaryModeForCurrentWorkout == .automatic
+        if isAutomaticRecognition, trainingTracker.activeSet == nil,
+           trainingTracker.workout?.endedAt == nil {
+            if let recognitionOverride {
+                recognition = recognitionOverride
+                exerciseForSet = recognitionOverride.exercise
+            } else if let override = manualExerciseOverride {
+                let manual = MFXExerciseRecognitionRule.manual(
+                    exercise: override,
+                    source: .manualOverride,
+                    basis: "高级设置手动指定动作（自动识别关闭）",
+                    at: eventDate
+                )
+                recognition = manual
+                exerciseForSet = manual.exercise
+            } else {
+                let classified = MFXExerciseRecognitionRule.classify(
+                    record: record,
+                    motionMode: mode,
+                    at: eventDate
+                )
+                recognition = classified
+                exerciseForSet = classified.exercise
+            }
+            if let exerciseForSet {
+                configureEngineForProfile(exerciseForSet)
+            }
+        } else if let active = trainingTracker.activeSet {
+            exerciseForSet = active.exercise
+        } else {
+            exerciseForSet = metadata.exercise
+        }
         if boundaryModeForCurrentWorkout == .automatic,
            trainingTracker.activeSet == nil {
-            openAutomaticSetIfNeeded(at: eventDate)
+            openAutomaticSetIfNeeded(
+                at: eventDate,
+                exercise: exerciseForSet,
+                recognition: recognition
+            )
+        }
+        if isAutomaticRecognition, let recognition {
+            var newMetadata = metadata
+            newMetadata.exercise = recognition.exercise
+            newMetadata.exerciseRecognition = recognition
+            metadata = newMetadata
+            exerciseRecognition = recognition
         }
         if trainingTracker.activeSet != nil {
             let reading = MFXTrainingRepReading(
                 repIndex: record.index,
                 completedAt: eventDate,
-                mcv: engine.motionMode == .vertical ? record.meanVelocity : nil,
+                mcv: mode == .vertical ? record.meanVelocity : nil,
                 configuration: measurementConfiguration,
                 attitudeDirection: engine.isCalibrated ? engine.gravityDirection : nil,
                 streamGapCount: streamGapCount
@@ -400,6 +523,201 @@ public final class MFXSessionRecorder: ObservableObject {
         liveDisplacement = record.distance
         liveVelocity = 0
         archiveSession()
+    }
+
+    // MARK: - Automatic exercise recognition
+
+    private var shouldFeedHorizontalShadow: Bool {
+        automaticExerciseRecognitionEnabled
+            && boundaryModeForCurrentWorkout == .automatic
+            && manualExerciseOverride == nil
+            && engine.motionMode == .vertical
+    }
+
+    private func syncHorizontalShadowConfiguration() {
+        let source = engine
+        let shadow = horizontalShadowEngine
+        shadow.scale = source.scale
+        shadow.gyroscopeEnabled = source.gyroscopeEnabled
+        shadow.gyroscopeScale = source.gyroscopeScale
+        shadow.gyroscopeAxisSigns = source.gyroscopeAxisSigns
+        shadow.gyroscopeBiasTimeConstant = source.gyroscopeBiasTimeConstant
+        shadow.gyroscopeStillGate = source.gyroscopeStillGate
+        shadow.accelerometerAxisGains = source.accelerometerAxisGains
+        shadow.quietThreshold = source.quietThreshold
+        shadow.triggerThreshold = source.triggerThreshold
+        shadow.velocityTrigger = source.velocityTrigger
+        shadow.gravityTimeConstant = source.gravityTimeConstant
+        shadow.calibrationDuration = source.calibrationDuration
+        shadow.armingQuietTime = source.armingQuietTime
+        shadow.gravityUpdateDelay = source.gravityUpdateDelay
+        shadow.settleQuietTime = source.settleQuietTime
+        shadow.candidateQuietTimeout = source.candidateQuietTimeout
+        shadow.biasTimeConstant = source.biasTimeConstant
+        shadow.smoothingTimeConstant = source.smoothingTimeConstant
+        shadow.maximumRepDuration = source.maximumRepDuration
+        shadow.minimumRepSamples = source.minimumRepSamples
+        shadow.minimumDistance = source.minimumDistance
+        shadow.minimumPeakVelocity = source.minimumPeakVelocity
+        shadow.plausibleGravityRange = source.plausibleGravityRange
+        shadow.gravityConstant = source.gravityConstant
+        shadow.horizontalAxisLearnWindow = source.horizontalAxisLearnWindow
+        shadow.horizontalAxisLearnTimeout = source.horizontalAxisLearnTimeout
+        shadow.horizontalAxisLearnMinimum = source.horizontalAxisLearnMinimum
+    }
+
+    private func recordVerticalActivity(relative: TimeInterval) {
+        guard engine.motionMode == .vertical else { return }
+        verticalVelocityMonitor.append((relative, abs(engine.velocity)))
+        while let first = verticalVelocityMonitor.first,
+              relative - first.t > 12.0 {
+            verticalVelocityMonitor.removeFirst()
+        }
+    }
+
+    private func windowsOverlap(
+        _ aStart: TimeInterval,
+        _ aEnd: TimeInterval,
+        _ bStart: TimeInterval,
+        _ bEnd: TimeInterval
+    ) -> Bool {
+        aStart <= bEnd + 0.15 && bStart <= aEnd + 0.15
+    }
+
+    private func maxVerticalSpeed(from start: TimeInterval, to end: TimeInterval) -> Double {
+        var maximum = 0.0
+        for entry in verticalVelocityMonitor where entry.t >= start && entry.t <= end {
+            maximum = max(maximum, entry.speed)
+        }
+        return maximum
+    }
+
+    /// Horizontal shadow engine produced a candidate. Only accept it when the
+    /// primary vertical engine saw no meaningful vertical motion in the same
+    /// window; otherwise the vertical engine owns the rep.
+    private func handleHorizontalShadowRep(_ record: MFXRepRecord) {
+        guard automaticExerciseRecognitionEnabled,
+              boundaryModeForCurrentWorkout == .automatic,
+              manualExerciseOverride == nil,
+              engine.motionMode == .vertical else { return }
+        if let last = lastVerticalRepWindow,
+           windowsOverlap(last.start, last.end, record.startTime, record.endTime) {
+            return
+        }
+        if engine.isCapturingRep { return }
+        let maxVertical = maxVerticalSpeed(
+            from: record.startTime - 0.20,
+            to: record.endTime + 0.30
+        )
+        let shadowPeak = record.peakVelocity
+        // A real vertical rep (squat/deadlift) easily exceeds both bounds;
+        // pure horizontal motion leaves the vertical projection near zero.
+        if maxVertical >= max(0.25, 0.5 * shadowPeak) { return }
+        if maxVertical >= 0.15 {
+            pendingHorizontalCandidate = PendingHorizontalCandidate(
+                record: record,
+                maxVerticalSpeed: maxVertical,
+                shadowPeak: shadowPeak
+            )
+            return
+        }
+        acceptHorizontalRep(
+            record,
+            maxVerticalSpeed: maxVertical,
+            shadowPeak: shadowPeak
+        )
+    }
+
+    private func advancePendingHorizontalCandidate(now: TimeInterval) {
+        guard let pending = pendingHorizontalCandidate else { return }
+        if let last = lastVerticalRepWindow,
+           windowsOverlap(
+               last.start, last.end,
+               pending.record.startTime, pending.record.endTime
+           ) {
+            pendingHorizontalCandidate = nil
+            return
+        }
+        guard engine.motionMode == .vertical, !engine.isCapturingRep else { return }
+        // The vertical engine settles at 1.2 s; give it another 0.6 s to emit
+        // before committing an ambiguous horizontal candidate.
+        guard now - pending.record.endTime >= 1.8 else { return }
+        pendingHorizontalCandidate = nil
+        acceptHorizontalRep(
+            pending.record,
+            maxVerticalSpeed: pending.maxVerticalSpeed,
+            shadowPeak: pending.shadowPeak
+        )
+    }
+
+    private func acceptHorizontalRep(
+        _ record: MFXRepRecord,
+        maxVerticalSpeed: Double,
+        shadowPeak: Double
+    ) {
+        guard engine.motionMode == .vertical else { return }
+        let dominance: Double? = shadowPeak > 0
+            ? shadowPeak / (shadowPeak + maxVerticalSpeed)
+            : nil
+        let recognition = MFXExerciseRecognitionRule.classify(
+            record: record,
+            motionMode: .horizontal,
+            horizontalDominance: dominance,
+            at: trainingWallDate()
+        )
+        // Switch the primary engine to the corresponding horizontal config so
+        // the set/archive carries the right configID, then record the shadow's
+        // already-computed first rep.
+        configureEngineForProfile(recognition.exercise)
+        horizontalShadowEngine.reset()
+        horizontalShadowEngine.motionMode = .horizontal
+        pendingHorizontalCandidate = nil
+        handleRep(record, recognitionOverride: recognition)
+    }
+
+    /// Configure the primary engine for a recognized/overridden exercise.
+    /// Only existing public switches are touched; no measurement-kernel code.
+    private func configureEngineForProfile(_ exercise: String?) {
+        let mode = MFXExerciseProfile.motionMode(for: exercise)
+        if engine.motionMode != mode {
+            engine.motionMode = mode
+        }
+        engine.continuousRepsEnabled = MFXExerciseProfile.continuousRepsEnabled(
+            for: exercise,
+            boundaryMode: boundaryModeForCurrentWorkout
+        )
+        engine.concentricFirstAllowed = MFXExerciseProfile.concentricFirstAllowed(
+            for: exercise
+        )
+    }
+
+    /// Before the first rep of a set the direction family is unknown, so the
+    /// vertical engine runs the dual-direction identification configuration:
+    /// both descent-first and ascent-first reps can promote.
+    private func configureDualDirectionIdentification() {
+        if engine.motionMode != .vertical {
+            engine.motionMode = .vertical
+        }
+        engine.continuousRepsEnabled = true
+        engine.concentricFirstAllowed = true
+    }
+
+    /// After an automatic set closes, return to identification mode so the
+    /// next set (possibly a different exercise in the same workout) is
+    /// classified afresh.
+    private func restoreAutomaticRecognitionBaseline() {
+        guard automaticExerciseRecognitionEnabled,
+              boundaryModeForCurrentWorkout == .automatic else { return }
+        if let override = manualExerciseOverride {
+            configureEngineForProfile(override)
+            return
+        }
+        configureDualDirectionIdentification()
+        horizontalShadowEngine.reset()
+        horizontalShadowEngine.motionMode = .horizontal
+        verticalVelocityMonitor.removeAll()
+        lastVerticalRepWindow = nil
+        pendingHorizontalCandidate = nil
     }
 
     /// Write the current session to `<Documents>/sessions/` (no-op before the
@@ -418,6 +736,7 @@ public final class MFXSessionRecorder: ObservableObject {
 
     @discardableResult
     private func writeArchive(force: Bool) -> Bool {
+        guard !archiveWritesSuppressed else { return false }
         do {
             let device = bleClient.lastConnectedDeviceName
                 ?? (isSimulating ? "simulated" : nil)
@@ -473,6 +792,12 @@ public final class MFXSessionRecorder: ObservableObject {
     /// reference across the break. Setting the first exercise (nil → squat) or
     /// editing load/notes still updates the current session in place.
     public func setMetadata(_ newValue: MFXSessionMetadata) {
+        var newValue = newValue
+        if automaticExerciseRecognitionEnabled,
+           newValue.exercise == metadata.exercise,
+           newValue.exerciseRecognition == nil {
+            newValue.exerciseRecognition = metadata.exerciseRecognition
+        }
         let oldExercise = metadata.exercise?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let newExercise = newValue.exercise?
@@ -480,12 +805,35 @@ public final class MFXSessionRecorder: ObservableObject {
         let changesExercise = !oldExercise.isEmpty && oldExercise != newExercise
         let hasSessionData = !reps.isEmpty || !rawPackets.isEmpty
         if changesExercise, hasSessionData {
-            // reset() flushes the outgoing session first (with the old
-            // metadata), then clears reps/packets/raw history for the new set.
-            reset()
+            if automaticExerciseRecognitionEnabled {
+                // Automatic recording keeps the workout together (sets can
+                // change exercise); an explicit different label becomes the
+                // advanced manual override for future sets.
+                manualExerciseOverride = newExercise.isEmpty ? nil : newExercise
+            } else {
+                // reset() flushes the outgoing session first (with the old
+                // metadata), then clears reps/packets/raw history for the new set.
+                reset()
+            }
         }
         metadata = newValue
-        applyExerciseConfiguration()
+        if automaticExerciseRecognitionEnabled {
+            if let active = trainingTracker.activeSet {
+                metadata.exercise = active.exercise
+                metadata.exerciseRecognition = active.exerciseRecognition
+            } else if let override = manualExerciseOverride {
+                metadata.exercise = override
+            } else if changesExercise {
+                metadata.exercise = nil
+                metadata.exerciseRecognition = nil
+                exerciseRecognition = nil
+            }
+            if trainingTracker.activeSet == nil {
+                applyExerciseConfiguration()
+            }
+        } else {
+            applyExerciseConfiguration()
+        }
         archiveAfterMetadataChange()
     }
 
@@ -510,11 +858,21 @@ public final class MFXSessionRecorder: ObservableObject {
     /// per-set fields are cleared (setIndex should not silently increment;
     /// the caller decides the next set number). reps target usually stays.
     private func carryMetadataToNewSet() {
+        let exercise = automaticExerciseRecognitionEnabled
+            ? manualExerciseOverride
+            : metadata.exercise
+        let recognition = automaticExerciseRecognitionEnabled
+            ? nil
+            : metadata.exerciseRecognition
         metadata = MFXSessionMetadata(
             athlete: metadata.athlete,
-            exercise: metadata.exercise,
+            exercise: exercise,
+            exerciseRecognition: recognition,
             repsTarget: metadata.repsTarget
         )
+        if automaticExerciseRecognitionEnabled, manualExerciseOverride == nil {
+            exerciseRecognition = nil
+        }
     }
 
     // MARK: - Provenance
@@ -547,6 +905,8 @@ public final class MFXSessionRecorder: ObservableObject {
             continuousRepsEnabled: engine.continuousRepsEnabled,
             concentricFirstAllowed: engine.concentricFirstAllowed,
             recordedAt: formatter.string(from: Date()),
+            exerciseRecognition: exerciseRecognition
+                ?? trainingWorkout?.sets.last?.exerciseRecognition,
             measurementConfig: MFXMeasurementConfiguration(
                 engine: engine,
                 calibration: gyroCalibration
@@ -749,11 +1109,74 @@ public final class MFXSessionRecorder: ObservableObject {
         vlThresholdPercent = MFXVLPolicy(thresholdPercent: percent).thresholdPercent
     }
 
+    /// Turn the automatic exercise recognizer on/off. The app enables it at
+    /// launch; legacy replay tools leave it off so explicit flags keep their
+    /// previous meaning.
+    public func setAutomaticExerciseRecognitionEnabled(_ enabled: Bool) {
+        guard automaticExerciseRecognitionEnabled != enabled else { return }
+        automaticExerciseRecognitionEnabled = enabled
+        if enabled, manualExerciseOverride == nil, trainingTracker.activeSet == nil {
+            var newMetadata = metadata
+            newMetadata.exercise = nil
+            newMetadata.exerciseRecognition = nil
+            metadata = newMetadata
+            exerciseRecognition = nil
+        }
+        if trainingTracker.activeSet == nil {
+            applyExerciseConfiguration()
+        }
+        horizontalShadowEngine.reset()
+        horizontalShadowEngine.motionMode = .horizontal
+        pendingHorizontalCandidate = nil
+    }
+
+    /// Advanced manual type override. `nil` returns to automatic recognition;
+    /// the choice applies to sets started after it is set (queued while a set
+    /// is active) and never re-labels an already-open set.
+    public func setManualExerciseOverride(_ exercise: String?) {
+        let normalized = exercise?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let value = normalized.isEmpty ? nil : normalized
+        guard value != manualExerciseOverride else { return }
+        manualExerciseOverride = value
+        guard trainingTracker.activeSet == nil else { return }
+        var newMetadata = metadata
+        if let value {
+            newMetadata.exercise = value
+            newMetadata.exerciseRecognition = MFXExerciseRecognitionRule.manual(
+                exercise: value,
+                source: .manualOverride,
+                basis: "高级设置手动指定动作（自动识别关闭）"
+            )
+        } else {
+            newMetadata.exercise = nil
+            newMetadata.exerciseRecognition = nil
+        }
+        metadata = newMetadata
+        exerciseRecognition = newMetadata.exerciseRecognition
+        applyExerciseConfiguration()
+        archiveAfterMetadataChange()
+    }
+
     /// Keep the exercise-driven engine switches aligned with the stored
     /// exercise and the boundary mode the current/new workout is using.
     /// Standard squat gets the existing continuous-splitting configuration only
     /// in automatic recording mode; deadlift keeps its existing opt-in.
     public func applyExerciseConfiguration() {
+        if automaticExerciseRecognitionEnabled,
+           boundaryModeForCurrentWorkout == .automatic {
+            if let override = manualExerciseOverride {
+                configureEngineForProfile(override)
+                return
+            }
+            if let active = trainingTracker.activeSet,
+               let exercise = active.exercise {
+                configureEngineForProfile(exercise)
+                return
+            }
+            configureDualDirectionIdentification()
+            return
+        }
         let exercise = metadata.exercise?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() ?? ""
@@ -843,13 +1266,18 @@ public final class MFXSessionRecorder: ObservableObject {
         return originDate
     }
 
-    private func openAutomaticSetIfNeeded(at date: Date) {
+    private func openAutomaticSetIfNeeded(
+        at date: Date,
+        exercise: String?,
+        recognition: MFXExerciseRecognition?
+    ) {
         guard boundaryModeForCurrentWorkout == .automatic,
               trainingTracker.activeSet == nil,
               trainingTracker.workout?.endedAt == nil else { return }
         _ = trainingTracker.beginSet(
             at: date,
-            exercise: metadata.exercise,
+            exercise: exercise,
+            recognition: recognition,
             targetReps: metadata.repsTarget,
             configuration: measurementConfiguration,
             attitudeBaseline: engine.isCalibrated ? engine.gravityDirection : nil,
@@ -894,6 +1322,7 @@ public final class MFXSessionRecorder: ObservableObject {
         if flushArchive() {
             emitVoiceCues(cues)
         }
+        restoreAutomaticRecognitionBaseline()
     }
 
     private func startAutoBoundaryTimer() {
@@ -1026,6 +1455,12 @@ public final class MFXSessionRecorder: ObservableObject {
         trainingWorkout = nil
         voiceCueBatch = nil
         streamGapCount = 0
+        horizontalShadowEngine.reset()
+        horizontalShadowEngine.motionMode = .horizontal
+        verticalVelocityMonitor.removeAll()
+        lastVerticalRepWindow = nil
+        pendingHorizontalCandidate = nil
+        exerciseRecognition = nil
         applyExerciseConfiguration()
         return saved
     }
