@@ -64,7 +64,11 @@ index/sync.log           同步日志（每次一行）
 设备型号/固件/序列号、travelScale、motionMode、gyro 开关/scale/signs、引擎参数、recordedAt；
 1A 起还有完整 `measurementConfig` 快照）、`measurement_profile_id`、`measurement_config_id`、
 `training`（1B 的 `workout → set → rep` 树：组边界/目标/冻结策略、逐 rep MCV/VL、
-质量门 `voiceEligible` 与 `qualityReasons` 等）、`raw_packets`、`raw_by_kind`、
+质量门 `voiceEligible` 与 `qualityReasons` 等；12-29 起另有 `boundaryMode`
+（缺省按 `manual` 读）、`autoSetGapSeconds`、`autoWorkoutEndGapSeconds`、set 的
+`boundarySource/closedAt/closeReason`，以及人工修正审计 `boundaryRevisions[]`；
+自动模式下标准深蹲的 VL 门是 `unsupportedConfiguration`，VL 值不可用）、
+`raw_packets`、`raw_by_kind`、
 `session_key`、`versions`、`source_file`、`sha256`。`reps.csv` 仍是旧的平铺
 rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后续再扁平化。
 

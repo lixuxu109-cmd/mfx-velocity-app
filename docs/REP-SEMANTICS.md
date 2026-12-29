@@ -153,8 +153,9 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   8 s、±8000 LSB 的摇晃在开关打开时切成 4 个 ~2 s、~1.14 m 的 rep，而不是 `tooLong`；默认
   `continuousRepsEnabled=false` 时回到 `tooLong`）。2026-12-15b 真会话也证实了这种误切。
   0.139–0.230 m 的准备晃动与 0.288 m 的起杠片段已由 0.30 m 门限抑制，但大摆动仍可能误切。
-  引擎本身仍不判组；1B 训练层在引擎之上提供显式的「开始组/结束组」边界和 VL
-  运行质量门（见 §8），但不会改变这里的 rep 切分语义。已在现有
+  引擎本身仍不判组；训练层在引擎之上管理组边界（2026-12-29 起默认自动开组、
+  20 s 无新 rep 关组、人工修正并审计；高级手动模式可选显式「开始组/结束组」）
+  和 VL 运行质量门（见 §8），但不会改变这里的 rep 切分语义。已在现有
   `testLongMovement...` 中锁定两种行为。
 - **正速度偏置的顶部分割依赖短暂安静平台**：bar roll 后积分速度在顶部仍为正时，需要
   `rolloverQuietTopTime`（0.20 s）的安静平台才能切；若连续反弹完全没有静置且速度永不
@@ -195,18 +196,31 @@ rep 之间留了 ≥1.2 s 静置）走的是未变的静置路径。`continuousR
   （实现见 `MFXSessionRecorder.setMetadata`），因此正常换动作不会再把两场混在一个
   archive 里。此修复属于数据完整性与检测门，不是精度验证。
 
-## 8. 显式组边界与 VL（1B，在引擎之上）
+## 8. 组边界与 VL（1B 显式组 → 12-29 自动组，在引擎之上）
 
-- **边界**：`MFXTrainingWorkoutTracker` 在录制层管理 `workout → sets → reps`；只有
-  「开始本组」/「结束本组」改动边界（整场 reset 会归档并关闭进行中的组）。达到
-  `targetReps` 或 VL 阈值只给提示，**不自动结束组**；引擎的 rep 序号仍全局递增，
-  训练层用 `repIndex` 关联平铺 reps。
+- **边界**：`MFXTrainingWorkoutTracker` 在录制层管理 `workout → sets → reps`。
+  默认**自动**：首个有效 rep 自动开 workout 和组；20 s 无新 rep 自动关组
+  （`closeReason=inactivity`），15 min 无动作/设备断开/App 退后台自动收尾
+  workout，下一动作开新 workout；单次组允许。达到 `targetReps` 或 VL 阈值只给
+  提示，**不结束组**（只有时间阈值关组）。自动模式的标准深蹲在记录路径启用既有
+  `continuousRepsEnabled`，见 §2。
+- **手动模式**：`boundaryMode=manual` 保留显式的「开始本组」/「结束本组」，
+  UI 高级设置里默认关，只影响之后新开的 workout。
+- **人工修正与审计**：历史详情可合并/拆分/删除/剔除自动组；修正只改训练层，
+  raw 与测量波形不删，修正前完整组树写入 `boundaryRevisions[].beforeSets`。
+- **编号**：引擎的 rep 序号仍全局递增，训练层用 `repIndex` 关联平铺 reps；
+  自动组按可见顺序生成 `setIndex`。
 - **不改测量**：训练层只读 `engine.gravityDirection`（只读观测）、配置快照和
   `streamGapCount`，不向引擎回写；固定回放指标应保持不变。
 - **VL 门**：VL 以本组此前最好**有效** MCV 为基线；缺标定/姿态基准、断流、姿态相对
   组起点的变化超过 `maxAttitudeChangeDegrees`、组内配置变化、非标准深蹲/竖直等
   条件使本组 fail-closed：基线冻结、不播报后续 VL 建议，原因逐 rep 写入
-  `qualityReasons`，直到显式下一组。门不改变引擎的 rep 切分或指标。
+  `qualityReasons`，直到下一组。**自动模式的标准深蹲虽然启用了连续组记录，
+  但 VL 门仍按 `unsupportedConfiguration` 判当前配置未验证**，因此自动模式下
+  VL 数值不显示、也不播报；手动模式的既有标准配置仍可显示 VL。门不改变引擎
+  的 rep 切分或指标。
 - **语音**：只在完成 rep 或状态变化时触发，不读实时速度；阈值/接近提示每组各最多
-  一次。VL 两类语音仍按既定顺序等薄验证后正式开放；训练数字和运行门本身不等于
-  精度证明。详见 [SCHEMA-V3.md](SCHEMA-V3.md) §1.2 与 [METRIC-CONTRACT.md](METRIC-CONTRACT.md) §2.3。
+  一次。**组内零语音**：没有逐 rep 的「本次完成」；自动/手动关组并写档成功后
+  只播一次“第 N 组，已记录 X 次”。VL 两类语音仍按既定顺序等薄验证后正式开放；
+  训练数字和运行门本身不等于精度证明。详见 [SCHEMA-V3.md](SCHEMA-V3.md) §1.2 与
+  [METRIC-CONTRACT.md](METRIC-CONTRACT.md) §2.3。

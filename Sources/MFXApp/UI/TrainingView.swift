@@ -16,6 +16,7 @@ struct TrainingView: View {
     @State private var showSessionInfo = false
     @AppStorage("mfx.vlThresholdPercent") private var vlThresholdPercent = 20.0
     @AppStorage("mfx.coachVoiceMuted") private var isCoachVoiceMuted = false
+    @AppStorage("mfx.manualSetBoundaries") private var manualSetBoundaries = false
 
     /// Action direction, persisted as "vertical" / "horizontal". Defaults to
     /// vertical (squat / press), the only direction the first engine shipped.
@@ -138,8 +139,10 @@ struct TrainingView: View {
             if ProcessInfo.processInfo.arguments.contains("-mfx-show-picker") {
                 showDevicePicker = true
             }
+            session.setManualSetBoundariesEnabled(manualSetBoundaries)
+            session.setVLThresholdPercent(vlThresholdPercent)
+            session.applyExerciseConfiguration()
             syncMotionMode()
-            applyExerciseFlag(for: session.metadata)
         }
         .onChange(of: storedMotionMode) { _, newValue in
             applyRequestedMode(MFXMotionMode(rawValue: newValue) ?? .vertical)
@@ -156,8 +159,14 @@ struct TrainingView: View {
         }
         // The recorder owns reset / session switching; mirror whichever
         // exercise context it ends up with into the engine's deadlift opt-ins.
-        .onChange(of: session.metadata) { _, metadata in
-            applyExerciseFlag(for: metadata)
+        .onChange(of: session.metadata) { _, _ in
+            session.applyExerciseConfiguration()
+        }
+        .onChange(of: manualSetBoundaries) { _, enabled in
+            session.setManualSetBoundariesEnabled(enabled)
+        }
+        .onChange(of: vlThresholdPercent) { _, percent in
+            session.setVLThresholdPercent(percent)
         }
     }
 
@@ -197,18 +206,20 @@ struct TrainingView: View {
                 }
                 .accessibilityLabel("填写本场信息：动作、负荷、运动员等")
 
-                Button {
-                    session.reset()
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Instrument.accent)
-                        .frame(width: 36, height: 36)
-                        .background(Instrument.surface, in: Circle())
+                if session.boundaryModeForCurrentWorkout == .manual {
+                    Button {
+                        session.reset()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Instrument.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Instrument.surface, in: Circle())
+                    }
+                    .disabled(session.reps.isEmpty && session.frameCount == 0)
+                    .opacity(session.reps.isEmpty && session.frameCount == 0 ? 0.4 : 1)
+                    .accessibilityLabel("结束本次训练并开始新一场")
                 }
-                .disabled(session.reps.isEmpty && session.frameCount == 0)
-                .opacity(session.reps.isEmpty && session.frameCount == 0 ? 0.4 : 1)
-                .accessibilityLabel("结束本次训练并开始新一场")
             }
 
             motionModeBar
@@ -407,23 +418,32 @@ struct TrainingView: View {
             ?? session.trainingWorkout?.sets.last
     }
 
-    /// Compact, glanceable set context: explicit start/end, target, rest timer,
-    /// MCV-relative VL, gate status and a voice mute control. Reaching a target
-    /// or the VL threshold never changes any of these states automatically.
+    /// Compact, glanceable set context. Automatic recording is the default:
+    /// no start/end buttons. Manual set controls appear only in the advanced
+    /// manual mode. Reaching a target or VL threshold never changes the state.
     private var setPanel: some View {
         let set = visibleTrainingSet
         let active = activeTrainingSet
-        let quality = qualitySummary(for: set, isActive: active != nil)
+        let isAutomatic = session.boundaryModeForCurrentWorkout == .automatic
+        let quality = qualitySummary(
+            for: set,
+            isActive: active != nil,
+            isAutomatic: isAutomatic
+        )
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(setTitle(for: set, isActive: active != nil))
+                    Text(setTitle(
+                        for: set,
+                        isActive: active != nil,
+                        isAutomatic: isAutomatic
+                    ))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Instrument.ink)
                         .lineLimit(1)
 
                     HStack(spacing: 7) {
-                        Text(targetText(for: set))
+                        Text(targetText(for: set, isAutomatic: isAutomatic))
                             .font(.system(size: 10))
                             .foregroundStyle(
                                 set?.targetReached == true ? Instrument.accent : Instrument.dim
@@ -440,29 +460,38 @@ struct TrainingView: View {
 
                 Spacer(minLength: 4)
 
-                Button(active == nil ? "开始本组" : "结束本组") {
-                    if active == nil {
-                        _ = session.beginTrainingSet(
-                            vlThresholdPercent: MFXVLPolicy(
-                                thresholdPercent: vlThresholdPercent
-                            ).thresholdPercent
-                        )
-                    } else {
-                        _ = session.endTrainingSet()
+                if isAutomatic {
+                    Text("自动记录")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Instrument.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Instrument.accent.opacity(0.12), in: Capsule())
+                } else {
+                    Button(active == nil ? "开始本组" : "结束本组") {
+                        if active == nil {
+                            _ = session.beginTrainingSet(
+                                vlThresholdPercent: MFXVLPolicy(
+                                    thresholdPercent: vlThresholdPercent
+                                ).thresholdPercent
+                            )
+                        } else {
+                            _ = session.endTrainingSet()
+                        }
                     }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(active == nil ? Instrument.bg : Instrument.accent)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(
+                        active == nil ? Instrument.accent : Instrument.accent.opacity(0.12),
+                        in: Capsule()
+                    )
+                    .buttonStyle(.plain)
+                    .disabled(isRecording)
+                    .opacity(isRecording ? 0.55 : 1)
+                    .accessibilityHint(isRecording ? "本次动作识别完成后可用" : "显式开始或结束当前组")
                 }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(active == nil ? Instrument.bg : Instrument.accent)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(
-                    active == nil ? Instrument.accent : Instrument.accent.opacity(0.12),
-                    in: Capsule()
-                )
-                .buttonStyle(.plain)
-                .disabled(isRecording)
-                .opacity(isRecording ? 0.55 : 1)
-                .accessibilityHint(isRecording ? "本次动作识别完成后可用" : "显式开始或结束当前组")
 
                 Button {
                     isCoachVoiceMuted.toggle()
@@ -505,14 +534,23 @@ struct TrainingView: View {
         )
     }
 
-    private func setTitle(for set: MFXTrainingSet?, isActive: Bool) -> String {
-        guard let set else { return "尚未开始组" }
+    private func setTitle(
+        for set: MFXTrainingSet?,
+        isActive: Bool,
+        isAutomatic: Bool
+    ) -> String {
+        guard let set else {
+            return isAutomatic ? "自动记录 · 等待首次动作" : "尚未开始组"
+        }
         if isActive { return "第 \(set.setIndex) 组 · 进行中" }
         return set.isEnded ? "第 \(set.setIndex) 组 · 已结束" : "第 \(set.setIndex) 组"
     }
 
-    private func targetText(for set: MFXTrainingSet?) -> String {
+    private func targetText(for set: MFXTrainingSet?, isAutomatic: Bool) -> String {
         guard let set, let target = set.targetReps else {
+            if set == nil, isAutomatic, let target = session.metadata.repsTarget {
+                return "目标 \(target) 次 · 等待首次动作"
+            }
             return set == nil ? "目标次数未设" : "本组未设目标次数"
         }
         if set.targetReached {
@@ -550,9 +588,17 @@ struct TrainingView: View {
 
     private func qualitySummary(
         for set: MFXTrainingSet?,
-        isActive: Bool
+        isActive: Bool,
+        isAutomatic: Bool
     ) -> (text: String, color: Color) {
-        guard let set else { return ("质量门：等待开始本组", Instrument.dim2) }
+        guard let set else {
+            return (
+                isAutomatic
+                    ? "自动记录 · 20 秒无动作收组，15 分钟无动作结束训练"
+                    : "质量门：等待开始本组",
+                Instrument.dim2
+            )
+        }
         var reasons = set.reps.last?.qualityReasons ?? []
         if reasons.contains(.setAdviceSuspended) {
             for reason in set.gateReasons where !reasons.contains(reason) {
@@ -905,13 +951,6 @@ struct TrainingView: View {
     /// touch-and-go sets have no 1.2 s quiet gap between reps. The engine
     /// needs both `concentricFirstAllowed` and `continuousRepsEnabled`; the
     /// exercise picker in「本场信息」is the single place that turns them on.
-    private func applyExerciseFlag(for metadata: MFXSessionMetadata) {
-        SessionExercisePresentation.applyEngineFlags(
-            exercise: metadata.exercise,
-            to: session.engine
-        )
-    }
-
     /// Adopt the persisted direction without starting a new session: the view
     /// can reappear after a tab switch while packets keep flowing, and a view
     /// appearance must never wipe the in-progress capture.
@@ -988,12 +1027,14 @@ struct SessionInfoSheet: View {
     @EnvironmentObject private var session: MFXSessionRecorder
     @Environment(\.dismiss) private var dismiss
     @AppStorage("mfx.vlThresholdPercent") private var vlThresholdPercent = 20.0
+    @AppStorage("mfx.manualSetBoundaries") private var manualSetBoundaries = false
 
     @State private var exerciseKey = ""
     @State private var athlete = ""
     @State private var loadText = ""
     @State private var repsTargetText = ""
     @State private var vlThresholdText = ""
+    @State private var manualBoundarySelection = false
     @State private var notes = ""
     @State private var validationMessage: String?
     @State private var loaded = false
@@ -1040,7 +1081,7 @@ struct SessionInfoSheet: View {
                 } header: {
                     Text("动作")
                 } footer: {
-                    Text("动作、负荷、运动员等信息随本场会话保存。组编号由训练页「开始本组」自动生成；动作方向仍由训练页的「竖直 / 水平」控制。")
+                    Text("动作、负荷、运动员等信息随本场会话保存。默认自动记录，动作识别后自动开组；动作方向仍由训练页的「竖直 / 水平」控制。")
                 }
 
                 Section("训练上下文") {
@@ -1058,6 +1099,14 @@ struct SessionInfoSheet: View {
                     Text("VL 提示")
                 } footer: {
                     Text("阈值只影响之后新开的组；进行中的组沿用开始时的阈值。VL 语音的正式开放仍以薄验证通过为准。")
+                }
+
+                Section {
+                    Toggle("手动组边界（默认关）", isOn: $manualBoundarySelection)
+                } header: {
+                    Text("高级")
+                } footer: {
+                    Text("默认：20 秒无新动作自动关组，15 分钟无动作自动结束训练；无需按开始/结束。打开此项后，手工「开始本组/结束本组」按钮才会显示；只影响之后新开的训练，当前训练沿用开始时的模式。")
                 }
 
                 Section("备注") {
@@ -1103,6 +1152,7 @@ struct SessionInfoSheet: View {
         vlThresholdText = vlThresholdPercent.rounded() == vlThresholdPercent
             ? String(format: "%.0f", vlThresholdPercent)
             : String(format: "%.1f", vlThresholdPercent)
+        manualBoundarySelection = manualSetBoundaries
         notes = metadata.notes ?? ""
         loaded = true
     }
@@ -1149,6 +1199,9 @@ struct SessionInfoSheet: View {
 
         validationMessage = nil
         vlThresholdPercent = threshold
+        session.setVLThresholdPercent(threshold)
+        manualSetBoundaries = manualBoundarySelection
+        session.setManualSetBoundariesEnabled(manualBoundarySelection)
         let metadata = MFXSessionMetadata(
             athlete: trimmedAthlete.isEmpty ? nil : trimmedAthlete,
             exercise: trimmedExercise.isEmpty ? nil : trimmedExercise,
@@ -1160,7 +1213,6 @@ struct SessionInfoSheet: View {
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes
         )
         session.setMetadata(metadata)
-        SessionExercisePresentation.applyEngineFlags(exercise: metadata.exercise, to: session.engine)
         dismiss()
     }
 }
@@ -1220,17 +1272,6 @@ enum SessionExercisePresentation {
 
     static func isDeadlift(_ key: String?) -> Bool {
         key == "deadlift" || key == "硬拉"
-    }
-
-    /// Single source of truth for the exercise-driven engine opt-ins. 硬拉
-    /// needs concentric-first promotion (a floor lift starts with an ascent)
-    /// and continuous-set segmentation (touch-and-go reps have no quiet pause).
-    /// Both stay off for every other exercise; neither is precision-validated
-    /// yet. Setting the flags does not reset the engine or clear reps.
-    static func applyEngineFlags(exercise key: String?, to engine: MFXMotionEngine) {
-        let deadlift = isDeadlift(key)
-        engine.concentricFirstAllowed = deadlift
-        engine.continuousRepsEnabled = deadlift
     }
 
     static func isSledPush(_ key: String?) -> Bool {
