@@ -149,7 +149,8 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   视觉提示；VL 用此前最好有效 MCV 为基线（默认阈值 20%、可配），组内质量门
   fail-closed 并逐 rep 记录原因；语音仅在本次完成/组状态变化触发、可静音、阈值提示
   每组只一次。VL 语音（接近阈值/建议结束本组）按此前共识默认关闭，等薄验证判定；
-  `-mfx-enable-vl-voice` 只用于验证期内部试用。未做功率/目标处方/自动停组/通用置信度。
+  `-mfx-enable-vl-voice` 只用于验证期内部试用；语音走 `.playback` 音频会话，手机硬件
+  静音键不压掉 App 语音，App 内喇叭按钮是唯一静音开关。未做功率/目标处方/自动停组/通用置信度。
 
 - **2026-12-28 1A（配置自描述）**：`provenance.measurementConfig` 写入实际三轴增益、
   陀螺标定描述、rollover/全部门限、模式与 `configID`（SHA-256，配置变化即变；不含

@@ -73,10 +73,32 @@ struct RootView: View {
 /// Small AVSpeechSynthesizer wrapper. The training state emits only explicit
 /// cue events; this layer turns them into short Chinese announcements and can
 /// stop immediately when the user mutes.
-final class MFXCoachVoice: ObservableObject {
+final class MFXCoachVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
 
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+        synthesizer.usesApplicationAudioSession = true
+    }
+
     func speak(_ cues: [MFXVoiceCue]) {
+        guard !cues.isEmpty else { return }
+        // Voice feedback is a training cue, so it must remain audible when the
+        // iPhone ringer switch is silent. The app's own speaker button is the
+        // explicit mute control. `.duckOthers` keeps external music running
+        // at a lower volume for the short utterance and restores it afterward.
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(
+                .playback,
+                mode: .spokenAudio,
+                options: [.duckOthers]
+            )
+            try session.setActive(true)
+        } catch {
+            // A failed audio-session activation must not interrupt training.
+        }
         for cue in cues {
             let utterance = AVSpeechUtterance(string: cue.kind.spokenText)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
@@ -87,6 +109,29 @@ final class MFXCoachVoice: ObservableObject {
 
     func stop() {
         synthesizer.stopSpeaking(at: .immediate)
+        releaseAudioSessionIfIdle()
+    }
+
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechUtterance
+    ) {
+        releaseAudioSessionIfIdle()
+    }
+
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didCancel utterance: AVSpeechUtterance
+    ) {
+        releaseAudioSessionIfIdle()
+    }
+
+    private func releaseAudioSessionIfIdle() {
+        guard !synthesizer.isSpeaking else { return }
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: [.notifyOthersOnDeactivation]
+        )
     }
 }
 
