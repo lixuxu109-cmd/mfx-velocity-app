@@ -263,6 +263,10 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
     /// Recognition result for the latest set in this archive. Old archives
     /// decode as nil; per-set results live in `training.sets[]`.
     public var exerciseRecognition: MFXExerciseRecognition?
+    /// Posture/mount or calibration warning for this session (if any).
+    public var installationWarning: String?
+    /// Automatic rolling calibration retries performed in this session.
+    public var calibrationRetryCount: Int?
     /// Complete effective measurement configuration. `nil` on archives
     /// written before this object existed: those configurations are unknown
     /// and must not be reconstructed from the legacy flat fields.
@@ -286,6 +290,8 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         concentricFirstAllowed: Bool = false,
         recordedAt: String? = nil,
         exerciseRecognition: MFXExerciseRecognition? = nil,
+        installationWarning: String? = nil,
+        calibrationRetryCount: Int? = nil,
         measurementConfig: MFXMeasurementConfiguration? = nil
     ) {
         self.appVersion = appVersion
@@ -305,6 +311,8 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         self.concentricFirstAllowed = concentricFirstAllowed
         self.recordedAt = recordedAt
         self.exerciseRecognition = exerciseRecognition
+        self.installationWarning = installationWarning
+        self.calibrationRetryCount = calibrationRetryCount
         self.measurementConfig = measurementConfig
     }
 
@@ -512,6 +520,9 @@ public struct MFXTrainingSet: Codable, Equatable, Sendable {
     /// Load chosen during post-hoc labeling, per set. Old archives decode nil;
     /// top-level `metadata.loadKg` remains for single-load/legacy sessions.
     public var loadKg: Double?
+    /// Set-level posture/mount or calibration warning when this set was
+    /// recorded (e.g. gravity direction changed significantly between sets).
+    public var installationWarning: String? = nil
 
     /// Final action label only counts after the user has labeled/confirmed it.
     /// Automatic recognition is a suggestion; `exercise` stays nil on
@@ -902,6 +913,7 @@ public final class MFXTrainingWorkoutTracker {
         at date: Date = Date(),
         exercise: String?,
         recognition: MFXExerciseRecognition? = nil,
+        installationWarning: String? = nil,
         targetReps: Int?,
         configuration: MFXMeasurementConfiguration?,
         attitudeBaseline: [Double]?,
@@ -977,7 +989,8 @@ public final class MFXTrainingWorkoutTracker {
             bestValidRepIndex: nil,
             nearThresholdAnnounced: false,
             endSetSuggested: false,
-            exerciseRecognition: recognition
+            exerciseRecognition: recognition,
+            installationWarning: installationWarning
         )
         workout?.sets.append(set)
         activeSetID = set.id

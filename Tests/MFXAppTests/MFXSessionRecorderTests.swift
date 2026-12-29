@@ -1551,13 +1551,17 @@ final class MFXExerciseRecognitionTests: XCTestCase {
 
     func testAutomaticHorizontalRecognitionViaShadowEngine() throws {
         feedHorizontalPush()
-        XCTAssertEqual(recorder.reps.count, 1, "horizontal push should be recognized without choosing an axis")
+        XCTAssertEqual(recorder.reps.count, 0, "one isolated horizontal candidate must stay raw-only until confirmed")
+        XCTAssertNil(recorder.activeTrainingSet)
+        feedHorizontalPush()
+        XCTAssertEqual(recorder.reps.count, 2, "two qualifying horizontal reps open a formal horizontal set")
         XCTAssertEqual(recorder.exerciseRecognition?.exercise, "sledPush")
         XCTAssertEqual(recorder.exerciseRecognition?.source, .automatic)
         XCTAssertEqual(recorder.exerciseRecognition?.needsConfirmation, true)
         let set = try XCTUnwrap(recorder.activeTrainingSet)
         XCTAssertNil(set.exercise)
         XCTAssertEqual(set.exerciseRecognition?.exercise, "sledPush")
+        XCTAssertEqual(set.reps.count, 2)
         XCTAssertEqual(set.measurementConfiguration?.motionMode, "horizontal")
         XCTAssertEqual(recorder.engine.motionMode, .horizontal)
         XCTAssertNil(recorder.metadata.exercise)
@@ -1909,5 +1913,151 @@ final class MFXExerciseRecognitionTests: XCTestCase {
             at: dir, includingPropertiesForKeys: nil
         )) ?? []
         return files.first { $0.pathExtension == "json" }
+    }
+}
+
+// MARK: - 2026-12-29 real-capture recovery regression
+
+final class MFXRecoveryRegressionTests: XCTestCase {
+    private struct Event {
+        let arrival: Double
+        let kind: String
+        let hex: String
+        let sequence: Int
+    }
+
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func loadFixture(
+        _ relativePath: String
+    ) throws -> (events: [Event], configuration: MFXMeasurementConfiguration) {
+        let url = repoRoot.appendingPathComponent(relativePath)
+        let data = try Data(contentsOf: url)
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        let provenance = try XCTUnwrap(root["provenance"] as? [String: Any])
+        let configObject = try XCTUnwrap(
+            provenance["measurementConfig"] as? [String: Any]
+        )
+        let configuration = try JSONDecoder().decode(
+            MFXMeasurementConfiguration.self,
+            from: JSONSerialization.data(withJSONObject: configObject)
+        )
+        let raw = try XCTUnwrap(root["raw"] as? [[String: Any]])
+        var events: [Event] = []
+        for (sequence, entry) in raw.enumerated() {
+            guard let arrival = entry["arrival"] as? Double,
+                  let kind = entry["kind"] as? String,
+                  let hex = entry["hex"] as? String else { continue }
+            events.append(Event(
+                arrival: arrival,
+                kind: kind,
+                hex: hex,
+                sequence: sequence
+            ))
+        }
+        events.sort {
+            if $0.arrival != $1.arrival { return $0.arrival < $1.arrival }
+            return $0.sequence < $1.sequence
+        }
+        return (events, configuration)
+    }
+
+    private func replay(
+        _ fixture: String,
+        enableRecognition: Bool = true
+    ) throws -> (recorder: MFXSessionRecorder, archiveBase: URL) {
+        let loaded = try loadFixture(fixture)
+        let ble = MFXBLEClient()
+        let recorder = MFXSessionRecorder(bleClient: ble)
+        var fakeTime: TimeInterval = 0
+        recorder.clock = { fakeTime }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        try recorder.engine.apply(loaded.configuration)
+        if enableRecognition {
+            recorder.setAutomaticExerciseRecognitionEnabled(true)
+        }
+        for event in loaded.events {
+            guard let data = Data(hexStringForTests: event.hex) else { continue }
+            fakeTime = event.arrival
+            if event.kind == "a" {
+                recorder.simulate(data)
+            } else if event.kind == "g" {
+                recorder.simulateGyroscope(data)
+            }
+            recorder.evaluateAutoBoundaries()
+        }
+        if let last = recorder.trainingWorkout?.lastRepDate {
+            recorder.evaluateAutoBoundaries(at: last.addingTimeInterval(21))
+        }
+        return (recorder, base)
+    }
+
+    func testRealMixedCaptureRecoversWithRollingCalibration() throws {
+        let result = try replay(
+            "bench/data/2026-12-29-mixed-workout/mfx_20261229_163012_capture.json"
+        )
+        defer { try? FileManager.default.removeItem(at: result.archiveBase) }
+        let recorder = result.recorder
+        XCTAssertGreaterThanOrEqual(
+            recorder.calibrationRetryCount, 1,
+            "initial motion must trigger rolling calibration instead of zeroing the session"
+        )
+        XCTAssertEqual(
+            recorder.reps.count, 15,
+            "rolling calibration restores the 15 valid reps in the real capture"
+        )
+        let workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.map(\.completedReps), [8, 4, 3])
+        XCTAssertEqual(
+            workout.sets.compactMap { $0.exerciseRecognition?.exercise },
+            ["squat", "squat", "deadlift"]
+        )
+        XCTAssertTrue(
+            workout.sets.allSatisfy { $0.exercise == nil },
+            "replay suggestions stay pending until the labeling card"
+        )
+        XCTAssertNotNil(recorder.installationWarning)
+        XCTAssertNil(workout.exerciseLabeledAt)
+    }
+
+    func testRealWarmupSessionDoesNotCreateFormalSledPushSet() throws {
+        let result = try replay(
+            "bench/data/2026-12-29-mixed-workout/mfx_20261229_162817_warmup.json"
+        )
+        defer { try? FileManager.default.removeItem(at: result.archiveBase) }
+        let recorder = result.recorder
+        let workout = recorder.trainingWorkout
+        let sets = workout?.sets ?? []
+        XCTAssertFalse(
+            sets.contains { $0.exerciseRecognition?.exercise == "sledPush" },
+            "small warm-up fragments must not become a formal horizontal set"
+        )
+    }
+}
+
+private extension Data {
+    init?(hexStringForTests hex: String) {
+        guard hex.count % 2 == 0 else { return nil }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self.init(bytes)
     }
 }

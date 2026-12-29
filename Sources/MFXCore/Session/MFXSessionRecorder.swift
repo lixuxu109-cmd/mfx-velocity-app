@@ -2,6 +2,13 @@ import Foundation
 import Combine
 import OSLog
 
+public enum MFXArmingState: String, Sendable {
+    case calibrating
+    case unarmed
+    case armed
+    case recording
+}
+
 /// Turns the MFX accelerometer stream into live values and completed reps.
 ///
 /// Packet decoding lives in `MFXProtocol`, the physics and rep detection in
@@ -109,6 +116,15 @@ public final class MFXSessionRecorder: ObservableObject {
     /// the UI acknowledges it after queueing/presenting the card.
     @Published public private(set) var lastClosedWorkoutArchiveURL: URL?
     @Published public private(set) var labelPromptRevision: Int = 0
+    /// User-facing arming/calibration state. `unarmed` means the engine has
+    /// learned a gravity reference but is not yet still enough to capture;
+    /// raw packets are still retained and rolling re-calibration is running.
+    @Published public private(set) var armingState: MFXArmingState = .calibrating
+    /// Number of automatic rolling calibration retries in this session.
+    @Published public private(set) var calibrationRetryCount: Int = 0
+    /// Set when large posture/mount changes or calibration retries may make
+    /// measurements less trustworthy. Also written into provenance.
+    @Published public private(set) var installationWarning: String?
     /// Wall-clock start of the current session (first packet or reset).
     public var sessionStartDate: Date { sessionStartedAt }
 
@@ -167,6 +183,19 @@ public final class MFXSessionRecorder: ObservableObject {
         let shadowPeak: Double
     }
     private var pendingHorizontalCandidate: PendingHorizontalCandidate?
+    /// First strict horizontal candidate while waiting for a second qualifying
+    /// horizontal rep to confirm that this is really a horizontal set rather
+    /// than warm-up/setup handling. One isolated candidate never opens a set.
+    private var tentativeHorizontalFirst: PendingHorizontalCandidate?
+    private static let horizontalMinimumDistance = 0.20
+    private static let horizontalMinimumPeak = 0.20
+    private static let horizontalMinimumDominance = 0.70
+    private static let horizontalConfirmWindow = 25.0
+    /// Time since the engine was last armed/capturing; used to retry a
+    /// polluted or stale gravity calibration while idle.
+    private var unarmedSince: TimeInterval?
+    private static let armingRetryInterval: TimeInterval = 2.5
+    private var sessionReferenceAttitude: [Double]?
     private var voiceCueSequence = 0
     private var autoBoundaryTimer: DispatchSourceTimer?
     /// VL threshold used for automatically opened sets. The UI mirrors its
@@ -363,6 +392,7 @@ public final class MFXSessionRecorder: ObservableObject {
         }
         recordVerticalActivity(relative: relative)
         advancePendingHorizontalCandidate(now: relative)
+        updateArmingStateAndRetry(relative: relative)
 
         frameCount += 1
         liveVelocity = engine.velocity
@@ -386,6 +416,8 @@ public final class MFXSessionRecorder: ObservableObject {
         if let last = lastPacketWallTime, now - last > Self.streamGapThreshold {
             streamGapCount &+= 1
             engine.resumeAfterStreamGap()
+            unarmedSince = nil
+            pendingHorizontalCandidate = nil
         }
         lastPacketWallTime = now
     }
@@ -447,6 +479,13 @@ public final class MFXSessionRecorder: ObservableObject {
            ) {
             pendingHorizontalCandidate = nil
         }
+        if mode == .vertical, let tentative = tentativeHorizontalFirst,
+           windowsOverlap(
+               tentative.record.startTime, tentative.record.endTime,
+               record.startTime, record.endTime
+           ) {
+            tentativeHorizontalFirst = nil
+        }
         let summary = RepSummary(
             index: record.index,
             startTime: originDate.addingTimeInterval(record.startTime),
@@ -501,7 +540,8 @@ public final class MFXSessionRecorder: ObservableObject {
             openAutomaticSetIfNeeded(
                 at: eventDate,
                 exercise: isAutomaticRecognition ? nil : exerciseForSet,
-                recognition: recognition
+                recognition: recognition,
+                installationWarning: installationWarningForNewSet()
             )
         }
         if isAutomaticRecognition, let recognition {
@@ -535,6 +575,97 @@ public final class MFXSessionRecorder: ObservableObject {
     }
 
     // MARK: - Automatic exercise recognition
+
+    /// Keep a truthful arming state visible and retry calibration when the
+    /// engine is stuck unarmed (the 2026-12-29 16:30 capture learned gravity
+    /// during the first 4 s of handling and then never saw a quiet sample
+    /// again). Calls the same reset path as a stream gap: configuration and
+    /// rep numbering are preserved, raw packets are already retained, and the
+    /// next quiet window re-learns gravity and arms.
+    private func updateArmingStateAndRetry(relative: TimeInterval) {
+        if engine.isCapturingRep {
+            armingState = .recording
+            unarmedSince = nil
+            return
+        }
+        if !engine.isCalibrated {
+            armingState = .calibrating
+        } else if engine.isArmed {
+            armingState = .armed
+        } else {
+            armingState = .unarmed
+        }
+
+        if engine.isCalibrated, engine.isArmed,
+           sessionReferenceAttitude == nil {
+            sessionReferenceAttitude = engine.gravityDirection
+        } else if engine.isCalibrated,
+                  let reference = sessionReferenceAttitude,
+                  let current = engine.gravityDirection {
+            let change = angleDegrees(from: reference, to: current)
+            if change >= 30 {
+                installationWarning = String(
+                    format: "姿态/装夹相对开场变化约 %.0f°，已自动重标定并继续记录；本场数据质量可能受影响",
+                    change
+                )
+            }
+        }
+
+        guard !engine.isArmed, !engine.isCapturingRep else {
+            unarmedSince = nil
+            return
+        }
+        let start = unarmedSince ?? relative
+        unarmedSince = start
+        guard relative - start >= Self.armingRetryInterval else { return }
+
+        engine.resumeAfterStreamGap()
+        if shouldFeedHorizontalShadow {
+            horizontalShadowEngine.resumeAfterStreamGap()
+            horizontalShadowEngine.motionMode = .horizontal
+        }
+        calibrationRetryCount += 1
+        unarmedSince = relative
+        armingState = .calibrating
+        verticalVelocityMonitor.removeAll()
+        lastVerticalRepWindow = nil
+        pendingHorizontalCandidate = nil
+        tentativeHorizontalFirst = nil
+        if installationWarning == nil {
+            installationWarning = "检测到未武装/姿态变化，已自动重新标定 \(calibrationRetryCount) 次并继续记录；此前原始包保留可回放"
+        } else {
+            installationWarning = "检测到未武装/姿态变化，已自动重新标定 \(calibrationRetryCount) 次并继续记录；此前原始包保留可回放"
+        }
+    }
+
+    private func angleDegrees(from lhs: [Double], to rhs: [Double]) -> Double {
+        guard lhs.count == 3, rhs.count == 3 else { return 0 }
+        let leftLength = (lhs[0] * lhs[0] + lhs[1] * lhs[1] + lhs[2] * lhs[2]).squareRoot()
+        let rightLength = (rhs[0] * rhs[0] + rhs[1] * rhs[1] + rhs[2] * rhs[2]).squareRoot()
+        guard leftLength > 1e-9, rightLength > 1e-9 else { return 0 }
+        let dot = (lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2])
+            / (leftLength * rightLength)
+        return acos(min(max(dot, -1), 1)) * 180 / Double.pi
+    }
+
+    private func installationWarningForNewSet() -> String? {
+        guard engine.isCalibrated,
+              let current = engine.gravityDirection else {
+            return installationWarning
+        }
+        if let previous = trainingWorkout?.lastEndedSet?.attitudeBaseline {
+            let change = angleDegrees(from: previous, to: current)
+            if change >= 15 {
+                let message = String(
+                    format: "姿态/装夹相对上一组变化约 %.0f°；已重新标定并继续记录，本组质量可能受影响",
+                    change
+                )
+                installationWarning = message
+                return message
+            }
+        }
+        return installationWarning
+    }
 
     private var shouldFeedHorizontalShadow: Bool {
         automaticExerciseRecognitionEnabled
@@ -622,7 +753,7 @@ public final class MFXSessionRecorder: ObservableObject {
         // A real vertical rep (squat/deadlift) easily exceeds both bounds;
         // pure horizontal motion leaves the vertical projection near zero.
         if maxVertical >= max(0.25, 0.5 * shadowPeak) { return }
-        if maxVertical >= 0.15 {
+        if maxVertical >= 0.12 {
             pendingHorizontalCandidate = PendingHorizontalCandidate(
                 record: record,
                 maxVerticalSpeed: maxVertical,
@@ -630,7 +761,7 @@ public final class MFXSessionRecorder: ObservableObject {
             )
             return
         }
-        acceptHorizontalRep(
+        considerHorizontalCandidate(
             record,
             maxVerticalSpeed: maxVertical,
             shadowPeak: shadowPeak
@@ -652,14 +783,18 @@ public final class MFXSessionRecorder: ObservableObject {
         // before committing an ambiguous horizontal candidate.
         guard now - pending.record.endTime >= 1.8 else { return }
         pendingHorizontalCandidate = nil
-        acceptHorizontalRep(
+        considerHorizontalCandidate(
             pending.record,
             maxVerticalSpeed: pending.maxVerticalSpeed,
             shadowPeak: pending.shadowPeak
         )
     }
 
-    private func acceptHorizontalRep(
+    /// Apply strict warm-up guards and require a second qualifying horizontal
+    /// rep before opening a formal horizontal set. Small setup motions
+    /// (0.19 m / 0.59 m warm-up fragments) stay raw-only and never become a
+    /// formal set.
+    private func considerHorizontalCandidate(
         _ record: MFXRepRecord,
         maxVerticalSpeed: Double,
         shadowPeak: Double
@@ -668,20 +803,55 @@ public final class MFXSessionRecorder: ObservableObject {
         let dominance: Double? = shadowPeak > 0
             ? shadowPeak / (shadowPeak + maxVerticalSpeed)
             : nil
-        let recognition = MFXExerciseRecognitionRule.classify(
+        guard record.distance >= Self.horizontalMinimumDistance,
+              shadowPeak >= Self.horizontalMinimumPeak,
+              let dominance,
+              dominance >= Self.horizontalMinimumDominance,
+              maxVerticalSpeed <= max(0.15, 0.25 * shadowPeak) else { return }
+        let candidate = PendingHorizontalCandidate(
             record: record,
+            maxVerticalSpeed: maxVerticalSpeed,
+            shadowPeak: shadowPeak
+        )
+        guard let first = tentativeHorizontalFirst,
+              record.startTime - first.record.endTime <= Self.horizontalConfirmWindow,
+            record.direction == first.record.direction else {
+            tentativeHorizontalFirst = candidate
+            return
+        }
+        tentativeHorizontalFirst = nil
+        acceptHorizontalPair(first: first, second: candidate)
+    }
+
+    private func acceptHorizontalPair(
+        first: PendingHorizontalCandidate,
+        second: PendingHorizontalCandidate
+    ) {
+        guard engine.motionMode == .vertical else { return }
+        let firstDominance = first.shadowPeak / (first.shadowPeak + first.maxVerticalSpeed)
+        let secondDominance = second.shadowPeak / (second.shadowPeak + second.maxVerticalSpeed)
+        let firstRecognition = MFXExerciseRecognitionRule.classify(
+            record: first.record,
             motionMode: .horizontal,
-            horizontalDominance: dominance,
+            horizontalDominance: firstDominance,
+            at: trainingWallDate()
+        )
+        let secondRecognition = MFXExerciseRecognitionRule.classify(
+            record: second.record,
+            motionMode: .horizontal,
+            horizontalDominance: secondDominance,
             at: trainingWallDate()
         )
         // Switch the primary engine to the corresponding horizontal config so
         // the set/archive carries the right configID, then record the shadow's
         // already-computed first rep.
-        configureEngineForProfile(recognition.exercise)
+        configureEngineForProfile(firstRecognition.exercise)
         horizontalShadowEngine.reset()
         horizontalShadowEngine.motionMode = .horizontal
         pendingHorizontalCandidate = nil
-        handleRep(record, recognitionOverride: recognition)
+        tentativeHorizontalFirst = nil
+        handleRep(first.record, recognitionOverride: firstRecognition)
+        handleRep(second.record, recognitionOverride: secondRecognition)
     }
 
     /// Configure the primary engine for a recognized/overridden exercise.
@@ -923,6 +1093,8 @@ public final class MFXSessionRecorder: ObservableObject {
             recordedAt: formatter.string(from: Date()),
             exerciseRecognition: exerciseRecognition
                 ?? trainingWorkout?.sets.last?.exerciseRecognition,
+            installationWarning: installationWarning,
+            calibrationRetryCount: calibrationRetryCount,
             measurementConfig: MFXMeasurementConfiguration(
                 engine: engine,
                 calibration: gyroCalibration
@@ -1285,7 +1457,8 @@ public final class MFXSessionRecorder: ObservableObject {
     private func openAutomaticSetIfNeeded(
         at date: Date,
         exercise: String?,
-        recognition: MFXExerciseRecognition?
+        recognition: MFXExerciseRecognition?,
+        installationWarning: String? = nil
     ) {
         guard boundaryModeForCurrentWorkout == .automatic,
               trainingTracker.activeSet == nil,
@@ -1294,6 +1467,7 @@ public final class MFXSessionRecorder: ObservableObject {
             at: date,
             exercise: exercise,
             recognition: recognition,
+            installationWarning: installationWarning,
             targetReps: metadata.repsTarget,
             configuration: measurementConfiguration,
             attitudeBaseline: engine.isCalibrated ? engine.gravityDirection : nil,
@@ -1479,6 +1653,12 @@ public final class MFXSessionRecorder: ObservableObject {
         lastVerticalRepWindow = nil
         pendingHorizontalCandidate = nil
         exerciseRecognition = nil
+        unarmedSince = nil
+        sessionReferenceAttitude = nil
+        armingState = .calibrating
+        calibrationRetryCount = 0
+        installationWarning = nil
+        tentativeHorizontalFirst = nil
         if endedWorkoutHasSets, let outgoingArchiveURL {
             lastClosedWorkoutArchiveURL = outgoingArchiveURL.pathExtension.lowercased() == "json"
                 ? outgoingArchiveURL

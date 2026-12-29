@@ -81,8 +81,8 @@
 | 分发 | 仅 Xcode / 7 天免费签名；无 TestFlight / App Store 配置 | 见 [DISTRIBUTION.md](DISTRIBUTION.md) |
 
 > 上表描述的是 v0.4 开发分支（含 1A 配置自描述、1B 组模型/VL/语音、自动组边界与
-> 2026-12-29 自动动作识别建议/事后标注/历史重算；App 版本号 0.5.0/11；`swift test` 166 通过、
-> iOS 模拟器 154 通过、Python Tools/tests 54 通过；质量策略见下）。
+> 2026-12-29 自动动作识别建议/事后标注/历史重算；App 版本号 0.5.1/12；`swift test` 168 通过、
+> iOS 模拟器 156 通过、Python Tools/tests 54 通过；质量策略见下）。
 > 连续组/向心优先目前有合成夹具、单元测试与开发集回放覆盖，但没有真机 validation、没有 L1 精度验收，
 > 因此只能陈述「有实现/已修功能」不能陈述「精度已验证」。
 > 详见 [REP-SEMANTICS.md](REP-SEMANTICS.md)。
