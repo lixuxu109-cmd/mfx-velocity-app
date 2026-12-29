@@ -593,12 +593,18 @@ final class MFXSessionRecorderTests: XCTestCase {
         let tracker = MFXTrainingWorkoutTracker()
         let config = validTrainingConfiguration()
         XCTAssertEqual(MFXVLPolicy().thresholdPercent, 20.0)
-        XCTAssertEqual(MFXVoiceCueKind.repCompleted.spokenText, "本次完成")
         XCTAssertEqual(MFXVoiceCueKind.nearThreshold.spokenText, "接近阈值")
         XCTAssertEqual(MFXVoiceCueKind.suggestEndSet.spokenText, "建议结束本组")
-        XCTAssertEqual(MFXVoiceCueKind.setEnded.spokenText, "本组结束")
-        XCTAssertFalse(MFXVoiceCueKind.repCompleted.isVLAdvice)
-        XCTAssertFalse(MFXVoiceCueKind.setEnded.isVLAdvice)
+        XCTAssertEqual(
+            MFXVoiceCue(
+                kind: .setSummary,
+                setID: UUID(),
+                setIndex: 2,
+                repCount: 7
+            ).spokenText,
+            "第2组，已记录7次"
+        )
+        XCTAssertFalse(MFXVoiceCueKind.setSummary.isVLAdvice)
         XCTAssertTrue(MFXVoiceCueKind.nearThreshold.isVLAdvice)
         XCTAssertTrue(MFXVoiceCueKind.suggestEndSet.isVLAdvice)
         XCTAssertTrue(tracker.beginSet(
@@ -623,13 +629,13 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(tracker.workout?.sets.count, 1)
 
         var cues = tracker.recordRep(trainingReading(index: 1, mcv: 1.0, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cues.isEmpty, "group-internal training must be silent")
         XCTAssertNil(tracker.activeSet?.reps.last?.velocityLossPercent)
         XCTAssertEqual(tracker.activeSet?.bestValidMCV, 1.0)
         XCTAssertEqual(tracker.activeSet?.bestValidRepIndex, 1)
 
         cues = tracker.recordRep(trainingReading(index: 2, mcv: 0.84, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted, .nearThreshold])
+        XCTAssertEqual(cues.map(\.kind), [.nearThreshold])
         XCTAssertEqual(
             tracker.activeSet?.reps.last?.velocityLossPercent ?? 0,
             16.0,
@@ -639,11 +645,11 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(tracker.activeSet?.bestValidMCV, 1.0)
 
         cues = tracker.recordRep(trainingReading(index: 3, mcv: 0.84, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cues.isEmpty)
         XCTAssertFalse(tracker.activeSet?.endSetSuggested == true)
 
         cues = tracker.recordRep(trainingReading(index: 4, mcv: 0.79, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted, .suggestEndSet])
+        XCTAssertEqual(cues.map(\.kind), [.suggestEndSet])
         XCTAssertEqual(
             tracker.activeSet?.reps.last?.velocityLossPercent ?? 0,
             21.0,
@@ -652,15 +658,16 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertTrue(tracker.activeSet?.endSetSuggested == true)
 
         cues = tracker.recordRep(trainingReading(index: 5, mcv: 0.79, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cues.isEmpty)
         XCTAssertTrue(tracker.activeSet?.targetReached == true)
         XCTAssertNotNil(tracker.activeSet, "target reached must not auto-end the set")
         XCTAssertEqual(tracker.workout?.sets.count, 1)
 
-        XCTAssertEqual(
-            tracker.endSet(at: Date(timeIntervalSince1970: 1_800_000_200)).map(\.kind),
-            [.setEnded]
-        )
+        let endCues = tracker.endSet(at: Date(timeIntervalSince1970: 1_800_000_200))
+        XCTAssertEqual(endCues.map(\.kind), [.setSummary])
+        XCTAssertEqual(endCues.first?.setIndex, 1)
+        XCTAssertEqual(endCues.first?.repCount, 5)
+        XCTAssertEqual(endCues.first?.spokenText, "第1组，已记录5次")
         XCTAssertNil(tracker.activeSet)
         XCTAssertNotNil(tracker.workout?.lastEndedSet?.endedAtDate)
         XCTAssertNil(tracker.workout?.endedAt, "ending a set must not end the workout")
@@ -685,7 +692,7 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(tracker.activeSet?.bestValidMCV, nil)
 
         cues = tracker.recordRep(trainingReading(index: 6, mcv: 0.85, configuration: config))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cues.isEmpty)
         XCTAssertTrue(tracker.activeSet?.reps.last?.voiceEligible == true)
         XCTAssertEqual(tracker.activeSet?.bestValidMCV, 0.85)
     }
@@ -712,7 +719,7 @@ final class MFXSessionRecorderTests: XCTestCase {
             configuration: config,
             attitude: tilted
         ))
-        XCTAssertEqual(badCues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(badCues.isEmpty)
         let failed = tracker.activeSet?.reps.last
         XCTAssertEqual(failed?.qualityReasons, [.attitudeExceeded])
         XCTAssertEqual(failed?.voiceEligible, false)
@@ -725,7 +732,7 @@ final class MFXSessionRecorderTests: XCTestCase {
         // The next rep is technically clean, but this set's VL advice stays
         // suspended and the baseline never moves. The rep records why.
         let cleanCues = tracker.recordRep(trainingReading(index: 3, mcv: 0.80, configuration: config))
-        XCTAssertEqual(cleanCues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cleanCues.isEmpty)
         let clean = tracker.activeSet?.reps.last
         XCTAssertEqual(clean?.qualityReasons, [.setAdviceSuspended])
         XCTAssertEqual(clean?.voiceEligible, false)
@@ -838,7 +845,7 @@ final class MFXSessionRecorderTests: XCTestCase {
             configuration: changedConfig,
             streamGapCount: 1
         ))
-        XCTAssertEqual(cues.map(\.kind), [.repCompleted])
+        XCTAssertTrue(cues.isEmpty)
         let rep = tracker.activeSet?.reps.last
         XCTAssertEqual(Set(rep?.qualityReasons ?? []),
                        Set([.streamGap, .configurationChanged]))
@@ -851,7 +858,7 @@ final class MFXSessionRecorderTests: XCTestCase {
 
         // Later clean readings still cannot recover this set.
         let later = tracker.recordRep(trainingReading(index: 3, mcv: 0.60, configuration: config))
-        XCTAssertEqual(later.map(\.kind), [.repCompleted])
+        XCTAssertTrue(later.isEmpty)
         XCTAssertEqual(tracker.activeSet?.reps.last?.qualityReasons, [.setAdviceSuspended])
         XCTAssertEqual(tracker.activeSet?.bestValidMCV, 1.0)
     }
@@ -874,6 +881,7 @@ final class MFXSessionRecorderTests: XCTestCase {
         )
         local.clock = { [weak self] in self?.fakeTime ?? 0 }
         local.archiveBaseDirectory = archiveBase
+        local.setManualSetBoundariesEnabled(true)
         self.bleClient = client
         self.recorder = local
         fakeTime = 0
@@ -898,18 +906,13 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(local.activeTrainingSet?.reps.first?.qualityReasons, [])
         XCTAssertEqual(local.activeTrainingSet?.reps.first?.voiceEligible, true)
         XCTAssertEqual(local.activeTrainingSet?.measurementConfigID, firstSetConfigID)
-        XCTAssertEqual(
-            local.voiceCueBatch?.cues.map(\.kind),
-            [.repCompleted],
-            "first rep has no VL cue; target=2 is not reached"
-        )
-
-        let firstSequence = try XCTUnwrap(local.voiceCueBatch?.sequence)
+        XCTAssertNil(local.voiceCueBatch, "no per-rep voice cue")
         XCTAssertTrue(local.endTrainingSet())
         XCTAssertNil(local.activeTrainingSet)
         XCTAssertEqual(local.lastEndedTrainingSet?.id, firstSetID)
-        XCTAssertEqual(local.voiceCueBatch?.cues.map(\.kind), [.setEnded])
-        XCTAssertEqual(local.voiceCueBatch?.sequence, firstSequence + 1)
+        XCTAssertEqual(local.voiceCueBatch?.cues.map(\.kind), [.setSummary])
+        XCTAssertEqual(local.voiceCueBatch?.cues.first?.spokenText, "第1组，已记录1次")
+        XCTAssertEqual(local.voiceCueBatch?.sequence, 1)
 
         let csvURL = try XCTUnwrap(local.lastArchiveURL)
         let jsonURL = csvURL
@@ -939,6 +942,7 @@ final class MFXSessionRecorderTests: XCTestCase {
     }
 
     func testWholeWorkoutResetFinalizesOpenSetInArchiveWithoutVoice() throws {
+        recorder.setManualSetBoundariesEnabled(true)
         XCTAssertTrue(recorder.beginTrainingSet())
         feedDemo(seconds: MFXDemoPlayback.cycle + 2.0)
         XCTAssertEqual(recorder.reps.count, 1)
@@ -965,5 +969,280 @@ final class MFXSessionRecorderTests: XCTestCase {
         XCTAssertEqual(sets.count, 1)
         XCTAssertNotNil(sets[0]["endedAt"] as? String)
         XCTAssertEqual(recorder.voiceCueBatch, nil)
+    }
+
+    // MARK: - Automatic workout / set lifecycle
+
+    func testAutomaticRepOpensWorkoutAndInactivityClosesSetWithSavedSummary() throws {
+        recorder.autoSetGapSeconds = 1.0
+        recorder.autoWorkoutEndGapSeconds = 100.0
+        recorder.setMetadata(MFXSessionMetadata(exercise: "squat", repsTarget: 3))
+        XCTAssertTrue(recorder.engine.continuousRepsEnabled,
+                      "standard squat auto recording uses the existing continuous configuration")
+        XCTAssertNil(recorder.trainingWorkout)
+
+        feedQuiet(packets: 60)
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        XCTAssertEqual(
+            recorder.reps.count, 1,
+            "demo should produce a rep: \(recorder.lastDiscardMessage ?? "none")"
+        )
+        var workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.boundaryMode, .automatic)
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.sets[0].boundarySource, .automatic)
+        XCTAssertEqual(workout.sets[0].setIndex, 1)
+        XCTAssertEqual(workout.sets[0].completedReps, 1)
+        XCTAssertEqual(workout.sets[0].reps.first?.repIndex, 1)
+        XCTAssertNil(recorder.voiceCueBatch, "there is no per-rep voice")
+
+        // No packets for > set gap: auto-close and announce only after save.
+        feedQuiet(packets: 30)
+        recorder.evaluateAutoBoundaries()
+        XCTAssertNil(recorder.activeTrainingSet)
+        workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.sets[0].closeReason, .inactivity)
+        XCTAssertNotNil(workout.sets[0].endedAt)
+        XCTAssertNotNil(workout.sets[0].closedAt)
+        XCTAssertEqual(recorder.voiceCueBatch?.cues.map(\.kind), [.setSummary])
+        XCTAssertEqual(recorder.voiceCueBatch?.cues.first?.setIndex, 1)
+        XCTAssertEqual(recorder.voiceCueBatch?.cues.first?.repCount, 1)
+        XCTAssertEqual(recorder.voiceCueBatch?.cues.first?.spokenText, "第1组，已记录1次")
+
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+        let payload = try jsonSidecar(for: csvURL)
+        let sets = try XCTUnwrap((payload["training"] as? [String: Any])?["sets"]
+            as? [[String: Any]])
+        XCTAssertEqual(sets.count, 1)
+        XCTAssertEqual(sets[0]["closeReason"] as? String, "inactivity")
+        XCTAssertNotNil(sets[0]["closedAt"] as? String)
+
+        // The next rep, without any button, opens set 2 in the same workout.
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        XCTAssertEqual(recorder.reps.count, 2)
+        workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.count, 2)
+        XCTAssertEqual(recorder.activeTrainingSet?.setIndex, 2)
+        XCTAssertEqual(recorder.activeTrainingSet?.boundarySource, .automatic)
+        XCTAssertEqual(recorder.activeTrainingSet?.completedReps, 1)
+    }
+
+    func testLongInactivityFinalizesWorkoutAndNextRepStartsNewWorkout() throws {
+        recorder.autoSetGapSeconds = 0.5
+        recorder.autoWorkoutEndGapSeconds = 10.0
+        recorder.setMetadata(MFXSessionMetadata(exercise: "squat", repsTarget: 3))
+
+        feedQuiet(packets: 60)
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        let oldWorkoutID = try XCTUnwrap(recorder.trainingWorkout?.id)
+
+        feedQuiet(packets: 30)
+        recorder.evaluateAutoBoundaries()
+        XCTAssertNil(recorder.activeTrainingSet)
+        XCTAssertNotNil(recorder.trainingWorkout)
+        let oldCSV = try XCTUnwrap(recorder.lastArchiveURL)
+
+        // Constant packet flow keeps the stream alive while real idle time
+        // passes the 10-second workout timeout.
+        feedQuiet(packets: 260)
+        recorder.evaluateAutoBoundaries()
+        XCTAssertNil(recorder.trainingWorkout)
+        XCTAssertTrue(recorder.reps.isEmpty)
+        XCTAssertNil(recorder.lastArchiveURL)
+
+        let oldJSON = oldCSV.deletingPathExtension().appendingPathExtension("json")
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: oldJSON)) as? [String: Any]
+        )
+        let storedTraining = try XCTUnwrap(payload["training"] as? [String: Any])
+        XCTAssertNotNil(storedTraining["endedAt"] as? String)
+        let storedSets = try XCTUnwrap(storedTraining["sets"] as? [[String: Any]])
+        XCTAssertNotNil(storedSets[0]["endedAt"] as? String)
+
+        // The next action has no old open workout, so it opens a fresh one.
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        let newWorkout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertNotEqual(newWorkout.id, oldWorkoutID)
+        XCTAssertEqual(newWorkout.boundaryMode, .automatic)
+        XCTAssertEqual(newWorkout.sets.count, 1)
+        XCTAssertEqual(recorder.activeTrainingSet?.setIndex, 1)
+    }
+
+    func testConnectionLossFinalizesWorkoutInArchive() throws {
+        recorder.autoSetGapSeconds = 100.0
+        recorder.autoWorkoutEndGapSeconds = 1000.0
+        recorder.setMetadata(MFXSessionMetadata(exercise: "squat", repsTarget: 3))
+
+        feedQuiet(packets: 60)
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        XCTAssertNotNil(recorder.activeTrainingSet)
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+
+        recorder.finishWorkoutForConnectionEnd()
+        XCTAssertNil(recorder.trainingWorkout)
+        XCTAssertTrue(recorder.reps.isEmpty)
+        XCTAssertNil(recorder.lastArchiveURL)
+
+        let jsonURL = csvURL.deletingPathExtension().appendingPathExtension("json")
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        let training = try XCTUnwrap(payload["training"] as? [String: Any])
+        XCTAssertNotNil(training["endedAt"] as? String)
+        let sets = try XCTUnwrap(training["sets"] as? [[String: Any]])
+        XCTAssertNotNil(sets[0]["endedAt"] as? String)
+    }
+
+    func testAppBackgroundFinalizesWorkoutInArchive() throws {
+        recorder.autoSetGapSeconds = 100.0
+        recorder.autoWorkoutEndGapSeconds = 1000.0
+        recorder.setMetadata(MFXSessionMetadata(exercise: "squat", repsTarget: 3))
+
+        feedQuiet(packets: 60)
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        XCTAssertNotNil(recorder.activeTrainingSet)
+        let csvURL = try XCTUnwrap(recorder.lastArchiveURL)
+
+        recorder.finishWorkoutForAppLifecycle()
+        XCTAssertNil(recorder.trainingWorkout)
+        XCTAssertTrue(recorder.reps.isEmpty)
+
+        let jsonURL = csvURL.deletingPathExtension().appendingPathExtension("json")
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        XCTAssertNotNil((payload["training"] as? [String: Any])?["endedAt"] as? String)
+    }
+
+    func testManualBoundaryModeDisablesAutoOpenAndAutoContinuousForSquat() {
+        recorder.setManualSetBoundariesEnabled(true)
+        recorder.setMetadata(MFXSessionMetadata(exercise: "squat", repsTarget: 3))
+        XCTAssertFalse(recorder.engine.continuousRepsEnabled)
+        XCTAssertEqual(recorder.boundaryModeForCurrentWorkout, .manual)
+
+        feedQuiet(packets: 60)
+        feedDemoStartingNow(seconds: MFXDemoPlayback.cycle + 1.9)
+        XCTAssertEqual(recorder.reps.count, 1)
+        XCTAssertNil(recorder.trainingWorkout)
+    }
+
+    // MARK: - Boundary corrections and audit
+
+    func testAutomaticWorkoutCorrectionsMergeSplitExcludeAndKeepAudit() throws {
+        let tracker = MFXTrainingWorkoutTracker()
+        let config = validTrainingConfiguration()
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(tracker.beginSet(
+            at: base,
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(thresholdPercent: 20),
+            boundaryMode: .automatic,
+            autoSetGapSeconds: 20
+        ))
+        _ = tracker.recordRep(trainingReading(index: 1, mcv: 1.0, configuration: config))
+        _ = tracker.recordRep(trainingReading(index: 2, mcv: 0.9, configuration: config))
+        _ = tracker.endSet(at: base.addingTimeInterval(10), reason: .inactivity)
+        XCTAssertTrue(tracker.beginSet(
+            at: base.addingTimeInterval(40),
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(thresholdPercent: 20),
+            boundaryMode: .automatic,
+            autoSetGapSeconds: 20
+        ))
+        _ = tracker.recordRep(trainingReading(index: 3, mcv: 0.8, configuration: config))
+        _ = tracker.recordRep(trainingReading(index: 4, mcv: 0.78, configuration: config))
+        _ = tracker.recordRep(trainingReading(index: 5, mcv: 0.77, configuration: config))
+        _ = tracker.endSet(at: base.addingTimeInterval(50), reason: .inactivity)
+        var workout = try XCTUnwrap(tracker.workout)
+        let first = workout.sets[0]
+        let second = workout.sets[1]
+        XCTAssertEqual(workout.boundaryMode, .automatic)
+        XCTAssertEqual(workout.sets.map(\.completedReps), [2, 3])
+
+        try workout.mergeSet(second.id, into: first.id, at: base.addingTimeInterval(60))
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.sets[0].setIndex, 1)
+        XCTAssertEqual(workout.sets[0].reps.map(\.repIndex), [1, 2, 3, 4, 5])
+        XCTAssertEqual(workout.sets[0].boundarySource, .corrected)
+        XCTAssertEqual(workout.boundaryRevisions?.last?.kind, .merge)
+        XCTAssertEqual(workout.boundaryRevisions?.last?.beforeSets.count, 2)
+
+        try workout.splitSet(
+            workout.sets[0].id,
+            afterRepPosition: 2,
+            at: base.addingTimeInterval(61)
+        )
+        XCTAssertEqual(workout.sets.map(\.completedReps), [2, 3])
+        XCTAssertEqual(workout.sets.map(\.setIndex), [1, 2])
+        XCTAssertEqual(workout.sets.flatMap { $0.reps.map(\.repIndex) }, [1, 2, 3, 4, 5])
+        XCTAssertEqual(workout.boundaryRevisions?.last?.kind, .split)
+
+        try workout.excludeRep(
+            repIndex: 1,
+            inSetID: workout.sets[0].id,
+            at: base.addingTimeInterval(62)
+        )
+        XCTAssertEqual(workout.sets[0].reps.map(\.repIndex), [2])
+        XCTAssertEqual(workout.boundaryRevisions?.last?.kind, .excludeRep)
+
+        try workout.excludeSet(
+            workout.sets[1].id,
+            at: base.addingTimeInterval(63)
+        )
+        XCTAssertEqual(workout.sets.count, 1)
+        XCTAssertEqual(workout.boundaryRevisions?.last?.kind, .excludeSet)
+        XCTAssertEqual(workout.boundaryRevisions?.count, 4)
+
+        XCTAssertThrowsError(try workout.excludeSet(
+            workout.sets[0].id,
+            at: base.addingTimeInterval(64)
+        )) { error in
+            XCTAssertEqual(error as? MFXTrainingCorrectionError, .wouldRemoveAllTraining)
+        }
+        XCTAssertThrowsError(try workout.excludeRep(
+            repIndex: 2,
+            inSetID: workout.sets[0].id,
+            at: base.addingTimeInterval(65)
+        )) { error in
+            XCTAssertEqual(error as? MFXTrainingCorrectionError, .lastRepOfSet)
+        }
+
+        let data = try JSONEncoder().encode(workout)
+        let decoded = try JSONDecoder().decode(MFXTrainingWorkout.self, from: data)
+        XCTAssertEqual(decoded.boundaryRevisions?.count, 4)
+        XCTAssertEqual(decoded.boundaryRevisions?.first?.beforeSets.count, 2)
+        XCTAssertEqual(decoded.boundaryRevisions?.first?.beforeSets[0].reps.count, 2)
+    }
+
+    func testManualWorkoutCannotUseAutomaticBoundaryCorrections() {
+        let tracker = MFXTrainingWorkoutTracker()
+        let config = validTrainingConfiguration()
+        XCTAssertTrue(tracker.beginSet(
+            at: Date(timeIntervalSince1970: 1_800_000_000),
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(),
+            boundaryMode: .manual
+        ))
+        _ = tracker.recordRep(trainingReading(index: 1, mcv: 1.0, configuration: config))
+        var workout = tracker.workout!
+        XCTAssertThrowsError(try workout.excludeRep(
+            repIndex: 1,
+            inSetID: workout.sets[0].id
+        )) { error in
+            XCTAssertEqual(error as? MFXTrainingCorrectionError, .notAutomaticWorkout)
+        }
     }
 }

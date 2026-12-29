@@ -888,4 +888,84 @@ final class MFXSessionArchiveTests: XCTestCase {
         let archived = try XCTUnwrap(MFXSessionArchive.archivedSessions(in: base).first)
         XCTAssertNotNil(MFXSessionArchive.provenance(for: archived))
     }
+
+    func testCorrectedAutomaticTrainingFiltersCSVAndKeepsRawAndAudit() throws {
+        let tracker = MFXTrainingWorkoutTracker()
+        let config = MFXMeasurementConfiguration(engine: MFXMotionEngine())
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(tracker.beginSet(
+            at: at,
+            exercise: "squat",
+            targetReps: 3,
+            configuration: config,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            policy: MFXVLPolicy(),
+            boundaryMode: .automatic,
+            autoSetGapSeconds: 20
+        ))
+        _ = tracker.recordRep(MFXTrainingRepReading(
+            repIndex: 1,
+            completedAt: at.addingTimeInterval(1),
+            mcv: 1.0,
+            configuration: config,
+            attitudeDirection: [0, 0, 1],
+            streamGapCount: 0
+        ))
+        _ = tracker.recordRep(MFXTrainingRepReading(
+            repIndex: 2,
+            completedAt: at.addingTimeInterval(2),
+            mcv: 0.9,
+            configuration: config,
+            attitudeDirection: [0, 0, 1],
+            streamGapCount: 0
+        ))
+        _ = tracker.endSet(at: at.addingTimeInterval(3), reason: .inactivity)
+        let original = try XCTUnwrap(tracker.workout)
+        var corrected = original
+        try corrected.excludeRep(
+            repIndex: 2,
+            inSetID: corrected.sets[0].id,
+            at: at.addingTimeInterval(60)
+        )
+        XCTAssertEqual(corrected.sets[0].reps.map(\.repIndex), [1])
+        XCTAssertEqual(corrected.boundaryRevisions?.last?.kind, .excludeRep)
+        XCTAssertEqual(corrected.boundaryRevisions?.last?.beforeSets[0].reps.count, 2)
+
+        let csvURL = try XCTUnwrap(
+            MFXSessionArchive.save(
+                [rep(1), rep(2)],
+                startedAt: start,
+                in: base,
+                deviceName: "MFX-S-004666",
+                raw: (0..<3).map(packet),
+                provenance: sampleProvenance(),
+                training: original
+            )
+        )
+        let jsonURL = csvURL.deletingPathExtension().appendingPathExtension("json")
+
+        _ = try MFXSessionArchive.saveCorrectedTraining(corrected, in: jsonURL)
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
+        )
+        XCTAssertEqual((payload["reps"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual((payload["raw"] as? [[String: Any]])?.count, 3)
+        XCTAssertEqual(
+            MFXSessionArchive.trainingWorkout(in: jsonURL),
+            corrected
+        )
+        let training = try XCTUnwrap(payload["training"] as? [String: Any])
+        let sets = try XCTUnwrap(training["sets"] as? [[String: Any]])
+        XCTAssertEqual((sets[0]["reps"] as? [[String: Any]])?.count, 1)
+        let revisions = try XCTUnwrap(training["boundaryRevisions"] as? [[String: Any]])
+        XCTAssertEqual(revisions.count, 1)
+        XCTAssertEqual(revisions[0]["kind"] as? String, "excludeRep")
+        let before = try XCTUnwrap(revisions[0]["beforeSets"] as? [[String: Any]])
+        XCTAssertEqual((before[0]["reps"] as? [[String: Any]])?.count, 2)
+
+        let csv = try String(contentsOf: csvURL, encoding: .utf8)
+        XCTAssertEqual(csv.split(separator: "\n").count, 2, "header plus one remaining rep")
+        XCTAssertTrue(csv.hasPrefix(MFXSessionArchive.csvHeader + "\n1,"))
+    }
 }

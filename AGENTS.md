@@ -88,7 +88,10 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   `measurementProfileID`、`accelerometerAxisGains`、标定描述、rollover 与全部引擎参数），
   缺失=配置未知，不能用版本/旧字段补算
   + **1B 起**顶层可选 `training`：`workout → sets[] → reps[]`（显式组边界/目标/冻结
-  VL 策略、逐 rep MCV/VL、质量门原因与 `voiceEligible`）；旧档缺失为 `nil`。CSV 六列不变
+  VL 策略、逐 rep MCV/VL、质量门原因与 `voiceEligible`）；旧档缺失为 `nil`。CSV 六列不变。
+  自动切组（默认）另写 `boundaryMode=automatic`、`autoSetGapSeconds=20`、
+  `autoWorkoutEndGapSeconds=900`、set 的 `boundarySource/closedAt/closeReason/autoCloseGapSeconds`，
+  以及人工修正的 `boundaryRevisions[].kind/beforeSets`；旧档缺字段按手动/未知读
   + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
 - `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
   `motionMode`/`metadata`/`provenance`/`training`（没有 reps；1B 的进行中组也会随原始包落盘）
@@ -140,15 +143,24 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-28 最新）
+## 9. 当前状态（2026-12-29 最新）
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
+- **2026-12-29 自动组录制（已实现，待真机验收）**：App 打开且设备连接后无需开始/结束；
+  首个有效动作自动开 workout+set；**20 秒无新 rep** 自动关组并保存后播报一次
+  “第 N 组，已记录 X 次”；**15 分钟**无动作、设备断开、App 进后台/终止自动收尾归档 workout，
+  下一动作开新 workout。自动模式标准深蹲只在记录路径启用既有 `continuousRepsEnabled`
+  （`configID` 变、VL 门仍标未验证/默认关）；组内零语音，只有收组总结。历史详情提供
+  「组修正」：合并/拆分/删除/剔除；raw 不删，`boundaryRevisions` 保存修正前完整组树。
+  手动组边界为高级设置默认关，自动模式不显示开始/结束按钮；单次组允许；锁屏不承诺。
+
 - **2026-12-28 1B（训练组模型、VL 与语音）**：`training` 记录
-  `workout → sets → reps`；训练页显式「开始本组/结束本组」、组间休息计时、目标次数
+  `workout → sets → reps`；1B 起训练页显式「开始本组/结束本组」（12-29 起默认改为
+  自动开/关组，手动组边界降为高级设置，见上一条）、组间休息计时、目标次数
   视觉提示；VL 用此前最好有效 MCV 为基线（默认阈值 20%、可配），组内质量门
-  fail-closed 并逐 rep 记录原因；语音仅在本次完成/组状态变化触发、可静音、阈值提示
-  每组只一次。VL 语音（接近阈值/建议结束本组）按此前共识默认关闭，等薄验证判定；
+  fail-closed 并逐 rep 记录原因；组内默认静默，收组写档成功后一次“第N组已记录X次”总结；
+  VL 语音（接近阈值/建议结束本组）按此前共识默认关闭，等薄验证判定；
   `-mfx-enable-vl-voice` 只用于验证期内部试用；语音走 `.playback` 音频会话，手机硬件
   静音键不压掉 App 语音，App 内喇叭按钮是唯一静音开关。未做功率/目标处方/自动停组/通用置信度。
 
@@ -183,7 +195,8 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 - App：**0.4.7 / build 10**（12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（动作/负荷/运动员/目标次数/备注；
-  1B 起组号由「开始本组」自动生成，手动组序号入口移除，旧档字段仍可读）；
+  1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），
+  手动组序号入口移除，旧档字段仍可读）；
   0x180A 读型号/固件/序列号。CSV 列不变，新字段只在 JSON。
 - 引擎：`continuousRepsEnabled=false`（全局 opt-in；选「硬拉」时 App 自动打开）；`rolloverMinimumDistance=0.30 m` 修准备晃动/起杠片段误切；`rolloverQuietTopTime=0.20 s` + `rolloverQuietTopVelocityFraction=0.7` 在正速度偏置下按顶部安静平台兜底切分；墙钟断流 >2 s 时重新校准重力并保留 rep 序号；`concentricFirstAllowed=false`（选「硬拉」时 UI 打开）。竖直 rep 计算 MPV（推进段：向心起点到线性加速度首次 < −g）。见 `docs/REP-SEMANTICS.md`。**连续组/硬拉只有合成/单元测试与开发集回放，没有真机 validation；默认下 12-15b 5 rep / 32.0 mm 基线不变。**
 - 界面：主读数标「实时 · 瞬时速度（非最终成绩）」、速度 2 位小数；删除「加 2.5–5 kg」

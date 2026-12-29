@@ -1,5 +1,22 @@
 import Foundation
 
+public enum MFXSessionArchiveError: Error, LocalizedError, Equatable {
+    case trainingMissing
+    case emptyTraining
+    case unknownTrainingRep
+
+    public var errorDescription: String? {
+        switch self {
+        case .trainingMissing:
+            return "这场记录没有组结构，不能修正"
+        case .emptyTraining:
+            return "至少要保留一次动作"
+        case .unknownTrainingRep:
+            return "组数据引用了不存在的原始动作"
+        }
+    }
+}
+
 /// Keeps a copy of every session on disk, without waiting for the user to
 /// press "导出".
 ///
@@ -588,6 +605,7 @@ public enum MFXSessionArchive {
     private struct ContextHeader: Decodable {
         let metadata: MFXSessionMetadata?
         let provenance: MFXSessionProvenance?
+        let training: MFXTrainingWorkout?
     }
 
     /// Decode only the two small context blocks of a sidecar (rep/capture).
@@ -612,6 +630,88 @@ public enum MFXSessionArchive {
     /// schema ≤2 or a capture written without provenance.
     public static func provenance(for session: ArchivedSession) -> MFXSessionProvenance? {
         context(for: session)?.provenance
+    }
+
+    /// Explicit workout/set/rep structure, if the archive was written after
+    /// 1B. Old archives return `nil` (never guessed from flat reps).
+    public static func trainingWorkout(for session: ArchivedSession) -> MFXTrainingWorkout? {
+        context(for: session)?.training
+    }
+
+    public static func trainingWorkout(in jsonURL: URL) -> MFXTrainingWorkout? {
+        guard let data = try? Data(contentsOf: jsonURL) else { return nil }
+        return try? JSONDecoder().decode(ContextHeader.self, from: data).training
+    }
+
+    /// Persist corrected automatic boundaries without touching raw packets.
+    ///
+    /// The top-level flat rep list, CSV and JSON are rebuilt from the reps
+    /// still present in the corrected `training` tree, so a deleted false rep
+    /// disappears from visible counts/exports while the raw capture and the
+    /// complete pre-correction set tree (in `boundaryRevisions`) remain.
+    @discardableResult
+    public static func saveCorrectedTraining(
+        _ training: MFXTrainingWorkout,
+        in jsonURL: URL
+    ) throws -> URL {
+        guard training.effectiveBoundaryMode == .automatic else {
+            throw MFXTrainingCorrectionError.notAutomaticWorkout
+        }
+        let input = try Data(contentsOf: jsonURL)
+        let file = try JSONDecoder().decode(SessionFile.self, from: input)
+        guard file.training != nil else {
+            throw MFXSessionArchiveError.trainingMissing
+        }
+        let trainingIndices = Set(training.allTrainingRepIndices)
+        let existingIndices = Set(file.reps.map(\.index))
+        guard trainingIndices.isSubset(of: existingIndices) else {
+            throw MFXSessionArchiveError.unknownTrainingRep
+        }
+        guard !trainingIndices.isEmpty else {
+            throw MFXSessionArchiveError.emptyTraining
+        }
+
+        let fallbackDate = isoDate(file.startedAt) ?? Date()
+        let keptReps: [RepSummary] = file.reps
+            .filter { trainingIndices.contains($0.index) }
+            .map { rep in
+                let start = isoDate(rep.start) ?? fallbackDate
+                let end = isoDate(rep.end) ?? start.addingTimeInterval(rep.duration)
+                return RepSummary(
+                    index: rep.index,
+                    startTime: start,
+                    endTime: end,
+                    peakVelocity: rep.peakVelocity,
+                    meanVelocity: rep.meanVelocity,
+                    distance: rep.distance,
+                    duration: rep.duration,
+                    waveform: rep.samples.map {
+                        MFXRepSample(id: 0, timeOffset: $0.t, velocity: $0.v, acceleration: $0.a)
+                    },
+                    descentDriveCycles: rep.descentDriveCycles,
+                    meanPropulsiveVelocity: rep.meanPropulsiveVelocity,
+                    propulsiveTime: rep.propulsiveTime ?? 0,
+                    concentricFirst: rep.concentricFirst ?? false
+                )
+            }
+        guard !keptReps.isEmpty else {
+            throw MFXSessionArchiveError.emptyTraining
+        }
+        let motionMode = file.motionMode.flatMap(MFXMotionMode.init(rawValue:)) ?? .vertical
+        let output = try jsonData(
+            reps: keptReps,
+            startedAt: fallbackDate,
+            deviceName: file.device,
+            raw: file.raw,
+            motionMode: motionMode,
+            metadata: file.metadata,
+            provenance: file.provenance,
+            training: training
+        )
+        try output.write(to: jsonURL, options: .atomic)
+        let csvURL = jsonURL.deletingPathExtension().appendingPathExtension("csv")
+        try Data((csvText(for: keptReps) + "\n").utf8).write(to: csvURL, options: .atomic)
+        return csvURL
     }
 
     // MARK: - Export

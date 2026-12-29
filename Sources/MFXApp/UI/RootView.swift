@@ -100,7 +100,7 @@ final class MFXCoachVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelega
             // A failed audio-session activation must not interrupt training.
         }
         for cue in cues {
-            let utterance = AVSpeechUtterance(string: cue.kind.spokenText)
+            let utterance = AVSpeechUtterance(string: cue.spokenText)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
             utterance.rate = AVSpeechUtteranceDefaultSpeechRate
             synthesizer.speak(utterance)

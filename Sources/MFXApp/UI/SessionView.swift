@@ -1,6 +1,10 @@
 import SwiftUI
 import MFXCore
 
+extension Notification.Name {
+    static let mfxArchiveDidChange = Notification.Name("mfxArchiveDidChange")
+}
+
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -164,7 +168,10 @@ struct SessionView: View {
             RepDetailSheet(rep: rep, isHorizontal: currentIsHorizontal)
         }
         .sheet(item: $selectedArchive) { entry in
-            ArchivedSessionDetailView(entry: entry)
+            ArchivedSessionDetailView(
+                entry: entry,
+                onArchiveChanged: { refreshHistory() }
+            )
         }
         .sheet(isPresented: $showCalibration) {
             CalibrationSheet(session: session, isHorizontal: currentIsHorizontal)
@@ -179,6 +186,9 @@ struct SessionView: View {
             }
         }
         .onChange(of: session.archiveRevision) { _, _ in refreshHistory() }
+        .onReceive(NotificationCenter.default.publisher(for: .mfxArchiveDidChange)) { _ in
+            refreshHistory()
+        }
         .onChange(of: session.reps.count) { _, count in
             // Screenshot hook: open the newest rep's trace once a second rep
             // has landed, so the review sheet can be captured headlessly.
@@ -968,12 +978,15 @@ struct RepLedgerRow: View {
 /// share action that exports exactly this session's files.
 struct ArchivedSessionDetailView: View {
     let entry: MFXSessionArchive.ArchivedSession
+    var onArchiveChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var reps: [RepSummary] = []
     @State private var capture: MFXSessionArchive.CaptureSummary?
     @State private var deviceName: String?
     @State private var isHorizontal = false
+    @State private var trainingWorkout: MFXTrainingWorkout?
+    @State private var showTrainingEditor = false
     @State private var shareItems: [Any] = []
     @State private var isSharing = false
     @State private var errorMessage: String?
@@ -1033,15 +1046,27 @@ struct ArchivedSessionDetailView: View {
         }
         .preferredColorScheme(.light)
         .task {
-            reps = MFXSessionArchive.reps(for: entry)
-            deviceName = MFXSessionArchive.deviceName(for: entry)
-            isHorizontal = SessionMotionModeProbe.isHorizontal(entry)
-            if !entry.hasReps {
-                capture = MFXSessionArchive.captureSummary(for: entry)
-            }
+            reloadFromDisk()
         }
         .sheet(isPresented: $isSharing) {
             ShareSheet(items: shareItems)
+        }
+        .sheet(isPresented: $showTrainingEditor) {
+            if let jsonURL = entry.jsonURL,
+               let trainingWorkout,
+               trainingWorkout.effectiveBoundaryMode == .automatic {
+                TrainingSetEditorView(
+                    jsonURL: jsonURL,
+                    initialWorkout: trainingWorkout
+                ) {
+                    reloadFromDisk()
+                    onArchiveChanged?()
+                    NotificationCenter.default.post(
+                        name: .mfxArchiveDidChange,
+                        object: nil
+                    )
+                }
+            }
         }
         .alert("导出失败", isPresented: Binding(
             get: { errorMessage != nil },
@@ -1062,6 +1087,15 @@ struct ArchivedSessionDetailView: View {
                     .foregroundStyle(Paper.ink)
                 if isHorizontal {
                     HorizontalModeTag()
+                }
+                if let trainingWorkout,
+                   trainingWorkout.effectiveBoundaryMode == .automatic {
+                    Button("组修正") {
+                        showTrainingEditor = true
+                    }
+                    .font(Typeface.paperChinese(10, weight: .bold))
+                    .foregroundStyle(Paper.red)
+                    .buttonStyle(.plain)
                 }
                 Spacer()
                 if entry.isCaptureOnly {
@@ -1179,6 +1213,222 @@ struct ArchivedSessionDetailView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 24)
         .padding(.top, 20)
+    }
+
+    private func reloadFromDisk() {
+        reps = MFXSessionArchive.reps(for: entry)
+        deviceName = MFXSessionArchive.deviceName(for: entry)
+        isHorizontal = SessionMotionModeProbe.isHorizontal(entry)
+        trainingWorkout = entry.jsonURL.flatMap {
+            MFXSessionArchive.trainingWorkout(in: $0)
+        }
+        capture = entry.hasReps ? nil : MFXSessionArchive.captureSummary(for: entry)
+    }
+}
+
+// MARK: - Training boundary corrections
+
+/// Post-hoc correction for automatic set boundaries. Every operation is a
+/// training-layer edit: measurements are never recomputed from modified
+/// settings, raw packets stay in the JSON, and each old set tree is appended
+/// to `boundaryRevisions` before the write.
+struct TrainingSetEditorView: View {
+    let jsonURL: URL
+    let onChanged: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var workout: MFXTrainingWorkout?
+    @State private var errorMessage: String?
+    @State private var pendingRemoval: PendingRemoval?
+
+    private enum PendingRemoval {
+        case set(UUID)
+        case rep(UUID, Int)
+    }
+
+    init(
+        jsonURL: URL,
+        initialWorkout: MFXTrainingWorkout,
+        onChanged: @escaping () -> Void
+    ) {
+        self.jsonURL = jsonURL
+        self.onChanged = onChanged
+        _workout = State(initialValue: initialWorkout)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("只修正自动切分。原始 raw 与测量波形保留；每次修正前会把完整组树写入 boundaryRevisions，可审计。")
+                        .font(.footnote)
+                        .foregroundStyle(Paper.dim)
+                    if let workout {
+                        Text("当前 \(workout.sets.count) 组 · 已做 \(workout.boundaryRevisions?.count ?? 0) 次边界修正")
+                            .font(.footnote)
+                            .foregroundStyle(Paper.ink2)
+                    }
+                }
+
+                if let workout {
+                    ForEach(Array(workout.sets.enumerated()), id: \.element.id) { setOffset, set in
+                        Section {
+                            ForEach(Array(set.reps.enumerated()), id: \.element.repIndex) {
+                                repOffset, rep in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("组内第 \(repOffset + 1) 次 · 原始 #\(rep.repIndex)")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(Paper.ink)
+                                        Text(String(
+                                            format: "MCV %.3f m/s%@",
+                                            rep.mcv ?? 0,
+                                            rep.voiceEligible ? "" : " · VL 仅显示"
+                                        ))
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.dim)
+                                    }
+                                    Spacer()
+                                    Button("剔除") {
+                                        pendingRemoval = .rep(set.id, rep.repIndex)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Paper.red)
+                                    .buttonStyle(.plain)
+                                    .disabled(set.reps.count <= 1)
+                                    .opacity(set.reps.count <= 1 ? 0.35 : 1)
+                                }
+                            }
+
+                            HStack(spacing: 14) {
+                                if setOffset > 0 {
+                                    Button("并入上一组") {
+                                        apply { workout in
+                                            let previousID = workout.sets[setOffset - 1].id
+                                            let currentID = workout.sets[setOffset].id
+                                            try workout.mergeSet(currentID, into: previousID)
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Paper.ink)
+                                    .buttonStyle(.plain)
+                                }
+
+                                if set.reps.count >= 2 {
+                                    Menu("拆分") {
+                                        ForEach(1..<set.reps.count, id: \.self) { position in
+                                            Button("在第 \(position) 次后拆成两组") {
+                                                apply { workout in
+                                                    try workout.splitSet(
+                                                        set.id,
+                                                        afterRepPosition: position
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Paper.ink)
+                                }
+
+                                Spacer()
+
+                                Button("删除整组") {
+                                    pendingRemoval = .set(set.id)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Paper.red)
+                                .buttonStyle(.plain)
+                                .disabled(workout.sets.count <= 1)
+                                .opacity(workout.sets.count <= 1 ? 0.35 : 1)
+                            }
+                            .padding(.top, 2)
+                        } header: {
+                            Text("第 \(set.setIndex) 组 · \(set.completedReps) 次\(boundaryTag(set))")
+                        }
+                    }
+                }
+
+                Section {
+                    Text("只移除当前的可见组/次，并在 CSV 和 JSON 中同步；要恢复到修正前，请使用审计记录或上一版导出备份。单次组允许；最后一组、组内最后一次不能移除，直接删除整组或保留。")
+                        .font(.footnote)
+                        .foregroundStyle(Paper.dim)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Paper.bg.ignoresSafeArea())
+            .navigationTitle("修正自动分组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(Paper.red)
+                }
+            }
+            .alert("修正失败", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .confirmationDialog(
+                "确认移除？",
+                isPresented: Binding(
+                    get: { pendingRemoval != nil },
+                    set: { if !$0 { pendingRemoval = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("确认移除", role: .destructive) {
+                    performPendingRemoval()
+                }
+                Button("取消", role: .cancel) {
+                    pendingRemoval = nil
+                }
+            } message: {
+                Text("只改变分组和可见次数；raw 保留，修正前后写入 boundaryRevisions。")
+            }
+        }
+        .preferredColorScheme(.light)
+        .onAppear {
+            if workout == nil {
+                workout = MFXSessionArchive.trainingWorkout(in: jsonURL)
+            }
+        }
+    }
+
+    private func boundaryTag(_ set: MFXTrainingSet) -> String {
+        set.boundarySource == .corrected ? " · 已修正" : ""
+    }
+
+    private func apply(_ change: (inout MFXTrainingWorkout) throws -> Void) {
+        guard var copy = workout else { return }
+        do {
+            try change(&copy)
+            _ = try MFXSessionArchive.saveCorrectedTraining(copy, in: jsonURL)
+            workout = copy
+            errorMessage = nil
+            onChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func performPendingRemoval() {
+        guard let pendingRemoval else { return }
+        self.pendingRemoval = nil
+        switch pendingRemoval {
+        case .set(let setID):
+            apply { workout in
+                try workout.excludeSet(setID)
+            }
+        case .rep(let setID, let repIndex):
+            apply { workout in
+                try workout.excludeRep(repIndex: repIndex, inSetID: setID)
+            }
+        }
     }
 }
 

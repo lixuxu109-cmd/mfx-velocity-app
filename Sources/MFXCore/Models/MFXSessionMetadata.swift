@@ -390,22 +390,21 @@ public struct MFXVLPolicy: Codable, Equatable, Sendable {
 /// A voice cue is generated only at a rep completion or a state change.
 /// Nothing here reads the live instantaneous velocity.
 public enum MFXVoiceCueKind: String, Codable, Equatable, Sendable {
-    case repCompleted
     case nearThreshold
     case suggestEndSet
-    case setEnded
+    /// A completed set's count, spoken only after the archive write succeeds.
+    case setSummary
 
     public var spokenText: String {
         switch self {
-        case .repCompleted: return "本次完成"
         case .nearThreshold: return "接近阈值"
         case .suggestEndSet: return "建议结束本组"
-        case .setEnded: return "本组结束"
+        case .setSummary: return "本组已记录"
         }
     }
 
     /// These two cues depend on the VL gate and the still-pending validation
-    /// gate; rep count and end-of-set announcements do not.
+    /// gate; set summaries do not.
     public var isVLAdvice: Bool {
         self == .nearThreshold || self == .suggestEndSet
     }
@@ -417,6 +416,35 @@ public struct MFXVoiceCue: Codable, Equatable, Sendable {
     public let repIndex: Int?
     public let velocityLossPercent: Double?
     public let thresholdPercent: Double?
+    public let setIndex: Int?
+    public let repCount: Int?
+
+    public init(
+        kind: MFXVoiceCueKind,
+        setID: UUID,
+        repIndex: Int? = nil,
+        velocityLossPercent: Double? = nil,
+        thresholdPercent: Double? = nil,
+        setIndex: Int? = nil,
+        repCount: Int? = nil
+    ) {
+        self.kind = kind
+        self.setID = setID
+        self.repIndex = repIndex
+        self.velocityLossPercent = velocityLossPercent
+        self.thresholdPercent = thresholdPercent
+        self.setIndex = setIndex
+        self.repCount = repCount
+    }
+
+    /// Dynamic text for a set summary; the older VL cues use their fixed kind
+    /// text. A summary without a count is never spoken by the recorder.
+    public var spokenText: String {
+        guard kind == .setSummary, let setIndex, let repCount else {
+            return kind.spokenText
+        }
+        return "第\(setIndex)组，已记录\(repCount)次"
+    }
 }
 
 public struct MFXVoiceCueBatch: Codable, Equatable, Sendable {
@@ -443,11 +471,15 @@ public struct MFXTrainingRep: Codable, Equatable, Sendable {
 }
 
 public struct MFXTrainingSet: Codable, Equatable, Sendable {
-    public let id: UUID
+    public var id: UUID
     public let workoutID: UUID
-    public let setIndex: Int
-    public let startedAt: String
+    public var setIndex: Int
+    public var startedAt: String
     public var endedAt: String?
+    public var boundarySource: MFXTrainingSetBoundarySource?
+    public var closeReason: MFXTrainingSetCloseReason?
+    public var closedAt: String?
+    public var autoCloseGapSeconds: Double?
     public let exercise: String?
     public let targetReps: Int?
     public let policy: MFXVLPolicy
@@ -474,7 +506,76 @@ public struct MFXTrainingSet: Codable, Equatable, Sendable {
     public var isVLAdviceSuspended: Bool { !gateReasons.isEmpty }
     public var startedAtDate: Date? { trainingDate(from: startedAt) }
     public var endedAtDate: Date? { endedAt.flatMap(trainingDate(from:)) }
+    public var closedAtDate: Date? { closedAt.flatMap(trainingDate(from:)) }
     public var lastRep: MFXTrainingRep? { reps.last }
+    public var lastRepDate: Date? {
+        lastRep.flatMap { trainingDate(from: $0.completedAt) }
+    }
+}
+
+public enum MFXTrainingBoundaryMode: String, Codable, Equatable, Sendable {
+    case automatic
+    case manual
+}
+
+public enum MFXTrainingSetBoundarySource: String, Codable, Equatable, Sendable {
+    case automatic
+    case manual
+    case corrected
+}
+
+public enum MFXTrainingSetCloseReason: String, Codable, Equatable, Sendable {
+    case inactivity
+    case manual
+    case workoutBoundary
+    case corrected
+}
+
+public enum MFXTrainingBoundaryCorrectionKind: String, Codable, Equatable, Sendable {
+    case merge
+    case split
+    case excludeSet
+    case excludeRep
+}
+
+/// Append-only audit record. `beforeSets` is the complete visible set tree
+/// immediately before the correction, so the automatic grouping and each
+/// subsequent edit remain recoverable without touching raw packets.
+public struct MFXTrainingBoundaryRevision: Codable, Equatable, Sendable {
+    public let sequence: Int
+    public let at: String
+    public let kind: MFXTrainingBoundaryCorrectionKind
+    public let note: String?
+    public let beforeSets: [MFXTrainingSet]
+}
+
+public enum MFXTrainingCorrectionError: Error, LocalizedError, Equatable {
+    case notAutomaticWorkout
+    case setNotFound
+    case setStillOpen
+    case setsNotAdjacent
+    case invalidSplitPosition
+    case lastRepOfSet
+    case wouldRemoveAllTraining
+
+    public var errorDescription: String? {
+        switch self {
+        case .notAutomaticWorkout:
+            return "只有自动切组的训练才能修正组边界"
+        case .setNotFound:
+            return "找不到这一组"
+        case .setStillOpen:
+            return "这一组还在进行中，结束后才能修正"
+        case .setsNotAdjacent:
+            return "只能合并相邻的两组"
+        case .invalidSplitPosition:
+            return "拆分点必须让两侧都至少保留一次动作"
+        case .lastRepOfSet:
+            return "这一组只剩一次动作，请直接删除整组"
+        case .wouldRemoveAllTraining:
+            return "至少要保留一次动作；不能把训练清空"
+        }
+    }
 }
 
 public struct MFXTrainingWorkout: Codable, Equatable, Sendable {
@@ -484,6 +585,11 @@ public struct MFXTrainingWorkout: Codable, Equatable, Sendable {
     public let id: UUID
     public let startedAt: String
     public var endedAt: String?
+    public var boundaryMode: MFXTrainingBoundaryMode?
+    public var autoSetGapSeconds: Double?
+    public var autoWorkoutEndGapSeconds: Double?
+    /// Append-only correction audit. Old 1B archives have no revisions.
+    public var boundaryRevisions: [MFXTrainingBoundaryRevision]?
     public var sets: [MFXTrainingSet]
 
     public var activeSet: MFXTrainingSet? {
@@ -494,6 +600,181 @@ public struct MFXTrainingWorkout: Codable, Equatable, Sendable {
     }
     public var startedAtDate: Date? { trainingDate(from: startedAt) }
     public var endedAtDate: Date? { endedAt.flatMap(trainingDate(from:)) }
+    public var effectiveBoundaryMode: MFXTrainingBoundaryMode {
+        boundaryMode ?? .manual
+    }
+    public var latestReviewRevision: Int? {
+        boundaryRevisions?.last?.sequence
+    }
+    public var allTrainingRepIndices: [Int] {
+        sets.flatMap { $0.reps.map(\.repIndex) }
+    }
+    public var lastRepDate: Date? {
+        sets.compactMap(\.lastRepDate).max()
+    }
+}
+
+extension MFXTrainingWorkout {
+    /// Merge the adjacent `laterSetID` into the preceding `earlierSetID`.
+    /// All numbers come from existing rep records; raw packets are untouched.
+    public mutating func mergeSet(
+        _ laterSetID: UUID,
+        into earlierSetID: UUID,
+        at date: Date = Date(),
+        note: String? = nil
+    ) throws {
+        try requireAutomaticEditing()
+        guard let firstIndex = sets.firstIndex(where: { $0.id == earlierSetID }) else {
+            throw MFXTrainingCorrectionError.setNotFound
+        }
+        guard let secondIndex = sets.firstIndex(where: { $0.id == laterSetID }),
+              secondIndex == firstIndex + 1 else {
+            throw MFXTrainingCorrectionError.setsNotAdjacent
+        }
+        guard sets[firstIndex].isEnded, sets[secondIndex].isEnded else {
+            throw MFXTrainingCorrectionError.setStillOpen
+        }
+
+        appendRevision(.merge, at: date, note: note)
+        var merged = sets[firstIndex]
+        let later = sets[secondIndex]
+        merged.reps.append(contentsOf: later.reps)
+        merged.endedAt = later.endedAt ?? merged.endedAt
+        merged.closedAt = later.closedAt ?? merged.closedAt
+        merged.closeReason = later.closeReason ?? merged.closeReason
+        merged.boundarySource = .corrected
+        merged.bestValidMCV = nil
+        merged.bestValidRepIndex = nil
+        merged.nearThresholdAnnounced = false
+        merged.endSetSuggested = false
+        sets[firstIndex] = merged
+        sets.remove(at: secondIndex)
+        renumberSets()
+    }
+
+    /// Split a closed automatic set after the first `position` reps.
+    public mutating func splitSet(
+        _ setID: UUID,
+        afterRepPosition position: Int,
+        at date: Date = Date(),
+        note: String? = nil
+    ) throws {
+        try requireAutomaticEditing()
+        guard let index = sets.firstIndex(where: { $0.id == setID }) else {
+            throw MFXTrainingCorrectionError.setNotFound
+        }
+        guard sets[index].isEnded else {
+            throw MFXTrainingCorrectionError.setStillOpen
+        }
+        let original = sets[index]
+        guard position > 0, position < original.reps.count else {
+            throw MFXTrainingCorrectionError.invalidSplitPosition
+        }
+
+        appendRevision(.split, at: date, note: note)
+        var first = original
+        var second = original
+        let prefix = Array(original.reps.prefix(position))
+        let suffix = Array(original.reps.dropFirst(position))
+        first.reps = prefix
+        first.endedAt = prefix.last?.completedAt
+        first.closedAt = prefix.last?.completedAt
+        first.closeReason = .corrected
+        first.boundarySource = .corrected
+        first.bestValidMCV = nil
+        first.bestValidRepIndex = nil
+        first.nearThresholdAnnounced = false
+        first.endSetSuggested = false
+
+        second.id = UUID()
+        second.reps = suffix
+        second.startedAt = suffix.first?.completedAt ?? original.startedAt
+        second.boundarySource = .corrected
+        second.closeReason = .corrected
+        second.bestValidMCV = nil
+        second.bestValidRepIndex = nil
+        second.nearThresholdAnnounced = false
+        second.endSetSuggested = false
+
+        sets.replaceSubrange(index...index, with: [first, second])
+        renumberSets()
+    }
+
+    public mutating func excludeSet(
+        _ setID: UUID,
+        at date: Date = Date(),
+        note: String? = nil
+    ) throws {
+        try requireAutomaticEditing()
+        guard let index = sets.firstIndex(where: { $0.id == setID }) else {
+            throw MFXTrainingCorrectionError.setNotFound
+        }
+        guard sets[index].isEnded else {
+            throw MFXTrainingCorrectionError.setStillOpen
+        }
+        guard sets.count > 1 else {
+            throw MFXTrainingCorrectionError.wouldRemoveAllTraining
+        }
+        appendRevision(.excludeSet, at: date, note: note)
+        sets.remove(at: index)
+        renumberSets()
+    }
+
+    public mutating func excludeRep(
+        repIndex: Int,
+        inSetID setID: UUID,
+        at date: Date = Date(),
+        note: String? = nil
+    ) throws {
+        try requireAutomaticEditing()
+        guard let index = sets.firstIndex(where: { $0.id == setID }) else {
+            throw MFXTrainingCorrectionError.setNotFound
+        }
+        guard sets[index].isEnded else {
+            throw MFXTrainingCorrectionError.setStillOpen
+        }
+        guard sets[index].reps.count > 1 else {
+            throw MFXTrainingCorrectionError.lastRepOfSet
+        }
+        guard let repPosition = sets[index].reps.firstIndex(where: { $0.repIndex == repIndex }) else {
+            throw MFXTrainingCorrectionError.setNotFound
+        }
+        appendRevision(.excludeRep, at: date, note: note)
+        sets[index].reps.remove(at: repPosition)
+        sets[index].boundarySource = .corrected
+        sets[index].bestValidMCV = nil
+        sets[index].bestValidRepIndex = nil
+        sets[index].nearThresholdAnnounced = false
+        sets[index].endSetSuggested = false
+    }
+
+    private mutating func requireAutomaticEditing() throws {
+        guard effectiveBoundaryMode == .automatic else {
+            throw MFXTrainingCorrectionError.notAutomaticWorkout
+        }
+    }
+
+    private mutating func appendRevision(
+        _ kind: MFXTrainingBoundaryCorrectionKind,
+        at date: Date,
+        note: String?
+    ) {
+        let history = boundaryRevisions ?? []
+        let revision = MFXTrainingBoundaryRevision(
+            sequence: (history.last?.sequence ?? 0) + 1,
+            at: trainingTimestamp(date),
+            kind: kind,
+            note: note,
+            beforeSets: sets
+        )
+        boundaryRevisions = history + [revision]
+    }
+
+    private mutating func renumberSets() {
+        for index in sets.indices {
+            sets[index].setIndex = index + 1
+        }
+    }
 }
 
 public struct MFXTrainingRepReading: Equatable, Sendable {
@@ -542,7 +823,10 @@ public final class MFXTrainingWorkoutTracker {
         configuration: MFXMeasurementConfiguration?,
         attitudeBaseline: [Double]?,
         streamGapCount: Int,
-        policy: MFXVLPolicy = MFXVLPolicy()
+        policy: MFXVLPolicy = MFXVLPolicy(),
+        boundaryMode: MFXTrainingBoundaryMode = .manual,
+        autoSetGapSeconds: Double? = nil,
+        autoWorkoutEndGapSeconds: Double? = nil
     ) -> Bool {
         guard activeSetID == nil else { return false }
         if workout == nil {
@@ -551,6 +835,10 @@ public final class MFXTrainingWorkoutTracker {
                 id: UUID(),
                 startedAt: trainingTimestamp(date),
                 endedAt: nil,
+                boundaryMode: boundaryMode,
+                autoSetGapSeconds: autoSetGapSeconds,
+                autoWorkoutEndGapSeconds: autoWorkoutEndGapSeconds,
+                boundaryRevisions: nil,
                 sets: []
             )
         }
@@ -589,6 +877,10 @@ public final class MFXTrainingWorkoutTracker {
             setIndex: (workout?.sets.count ?? 0) + 1,
             startedAt: trainingTimestamp(date),
             endedAt: nil,
+            boundarySource: boundaryMode == .automatic ? .automatic : .manual,
+            closeReason: nil,
+            closedAt: nil,
+            autoCloseGapSeconds: boundaryMode == .automatic ? autoSetGapSeconds : nil,
             exercise: exercise,
             targetReps: targetReps.flatMap { $0 > 0 ? $0 : nil },
             policy: policy,
@@ -608,19 +900,29 @@ public final class MFXTrainingWorkoutTracker {
         return true
     }
 
-    /// Explicitly end the active set. Returns the single "本组结束" cue.
+    /// Close the active set. The returned summary cue must only be spoken by
+    /// the recorder after the archive write succeeds.
     @discardableResult
-    public func endSet(at date: Date = Date()) -> [MFXVoiceCue] {
+    public func endSet(
+        at date: Date = Date(),
+        detectedAt: Date? = nil,
+        reason: MFXTrainingSetCloseReason = .manual
+    ) -> [MFXVoiceCue] {
         guard let index = activeSetIndex() else { return [] }
         workout?.sets[index].endedAt = trainingTimestamp(date)
-        let setID = workout!.sets[index].id
+        workout?.sets[index].closedAt = trainingTimestamp(detectedAt ?? date)
+        workout?.sets[index].closeReason = reason
+        let set = workout!.sets[index]
         activeSetID = nil
+        guard !set.reps.isEmpty else { return [] }
         return [MFXVoiceCue(
-            kind: .setEnded,
-            setID: setID,
+            kind: .setSummary,
+            setID: set.id,
             repIndex: nil,
             velocityLossPercent: nil,
-            thresholdPercent: nil
+            thresholdPercent: nil,
+            setIndex: set.setIndex,
+            repCount: set.reps.count
         )]
     }
 
@@ -631,6 +933,8 @@ public final class MFXTrainingWorkoutTracker {
         guard var workout else { return }
         if let index = workout.sets.lastIndex(where: { $0.endedAt == nil }) {
             workout.sets[index].endedAt = trainingTimestamp(date)
+            workout.sets[index].closedAt = trainingTimestamp(date)
+            workout.sets[index].closeReason = .workoutBoundary
         }
         if workout.endedAt == nil {
             workout.endedAt = trainingTimestamp(date)
@@ -724,15 +1028,9 @@ public final class MFXTrainingWorkoutTracker {
             }
         }
 
-        var cues: [MFXVoiceCue] = [
-            MFXVoiceCue(
-                kind: .repCompleted,
-                setID: set.id,
-                repIndex: reading.repIndex,
-                velocityLossPercent: velocityLoss,
-                thresholdPercent: set.policy.thresholdPercent
-            )
-        ]
+        // Group-internal training is silent. Only the VL gate's advice cues
+        // remain here, and the app's evidence gate keeps those off by default.
+        var cues: [MFXVoiceCue] = []
 
         if valid, let velocityLoss {
             let threshold = set.policy.thresholdPercent

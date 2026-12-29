@@ -141,12 +141,20 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   "id": "workout UUID",
   "startedAt": "2026-12-28T09:00:00.000Z",
   "endedAt": "2026-12-28T09:30:00.000Z",
+  "boundaryMode": "automatic",
+  "autoSetGapSeconds": 20,
+  "autoWorkoutEndGapSeconds": 900,
+  "boundaryRevisions": [],
   "sets": [{
     "id": "set UUID",
     "workoutID": "workout UUID",
     "setIndex": 1,
     "startedAt": "2026-12-28T09:00:10.000Z",
     "endedAt": "2026-12-28T09:01:10.000Z",
+    "boundarySource": "automatic",
+    "closeReason": "inactivity",
+    "closedAt": "2026-12-28T09:01:30.000Z",
+    "autoCloseGapSeconds": 20,
     "exercise": "squat",
     "targetReps": 5,
     "policy": {
@@ -179,9 +187,14 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
 }
 ```
 
-- **显式边界**：`setIndex` 由「开始本组」自动按 1、2…编号；组只在「结束本组」
-  或整场训练被重置/归档时写入 `endedAt`。达到 `targetReps` 或 VL 阈值只显示/
-  播报建议，**不自动结束组**，不加锁、不自动加减负荷。
+- **自动边界（默认）**：App 打开且设备连接后无需按开始/结束；首个有效 rep 自动开
+  workout 和组。**20 秒无新 rep** 自动关组（`closeReason=inactivity`）；**15 分钟**
+  无动作、设备断开、App 进后台/终止自动收尾 workout；下一动作开新 workout。
+  组关闭时 `endedAt` 取该组最后一次 rep 的完成时间（休息计时从那时起算），
+  `closedAt` 是检测到超时的时刻。`setIndex` 自动按可见顺序编号。达到 `targetReps`
+  或 VL 阈值不结束组；时间阈值才会结束。单次组允许。热身/误触发只能事后修正。
+- **高级手动模式**：`boundaryMode=manual` 时才用显式开始/结束；
+  UI 默认不显示开始/结束按钮，高级设置里可切换，只影响之后新的 workout。
 - **VL**：`velocityLossPercent = (baselineMCV − mcv) / baselineMCV × 100`，
   基线是本组**此前**最好的通过门限的 MCV；首个有效 rep 为 `null`。负值是新高
   （显示为“较此前最好 +x%”），不触发阈值。门限默认 20%，可在「本场信息」配
@@ -195,15 +208,22 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   `qualityReasons` 都带 `setAdviceSuspended`，且 `voiceEligible=false`。
   门限失败后基线冻结、之后不再播报 `接近阈值` / `建议结束本组`；本组不自动恢复，
   只能显式结束并开下一组。
-- **只记状态变化**：`nearThresholdAnnounced` 与 `endSetSuggested` 各只从 false
-  变为 true 一次（各自每组最多一次），重复 rep 不会重复播报。语音事件由
-  `MFXVoiceCue`（本次完成、接近阈值、建议结束本组、本组结束）实时产生，不读
-  实时瞬时速度；不保存到 JSON。静音只影响 App 播声音量，不改变这些状态。
+- **组内零语音**：没有逐 rep 的「本次完成」。`nearThresholdAnnounced` 与
+  `endSetSuggested` 各只从 false 变为 true 一次（各自每组最多一次）；VL 语音仍默认关。
+  自动关组并且归档写入成功后，才播报一次“第N组，已记录X次”（`setSummary`）；
+  保存失败不播报；新的 rep 已经出现或后台恢复不补报。不读实时瞬时速度。静音只影响
+  App 播声音量，不改变这些状态。
+- **人工修正与审计**：历史详情可对自动 workout 合并相邻组、在 rep 边界拆分、
+  删除整组或剔除单个 rep。修正只改训练层；top-level `reps`/CSV 按当前可见组重建
+  （用于显示/导出），raw 包不删。每次修正把修正前的完整组树追加到
+  `boundaryRevisions[].beforeSets`，含 `sequence/at/kind/note`；`boundarySource`
+  标 `corrected`。删除整组/剔除单 rep 不删原始包。当前实现不允许清空整个训练
+  或组内最后一条 rep；单次组保留。
 - `mcv` 在水平等不产生 MCV 的路径可为 `null`；当前运行质量门只给**标准深蹲
   竖直模式**通过，其余动作仍记录/显示事实，但不开放 VL 语音建议。
 - **验证门**：按既定顺序，`接近阈值`/`建议结束本组` 的 VL 语音仍要等薄验证
   判定后才正式开放；`MFXVLVoiceRelease.isVLAdviceVoiceEnabled` 默认关闭，仅
-  `-mfx-enable-vl-voice` 启动参数用于验证期内部试用。`本次完成`/`本组结束`
+  `-mfx-enable-vl-voice` 启动参数用于验证期内部试用。收组次数总结（`setSummary`）
   不受这个证据门影响。
 - 1A 的 `configID` 仍在 provenance；1B 的每个 set 也保留开始时的
   `measurementConfigID`/快照，因此同一场 workout 跨组换配置时仍能按组追溯。
