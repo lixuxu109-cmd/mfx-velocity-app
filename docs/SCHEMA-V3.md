@@ -144,6 +144,7 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   "boundaryMode": "automatic",
   "autoSetGapSeconds": 20,
   "autoWorkoutEndGapSeconds": 900,
+  "exerciseLabeledAt": "2026-12-28T09:31:00.000Z",
   "boundaryRevisions": [],
   "sets": [{
     "id": "set UUID",
@@ -156,18 +157,19 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
     "closedAt": "2026-12-28T09:01:30.000Z",
     "autoCloseGapSeconds": 20,
     "exercise": "squat",
+    "loadKg": 100,
     "exerciseRecognition": {
       "exercise": "squat",
       "confidence": "medium",
-      "status": "pendingConfirmation",
-      "needsConfirmation": true,
-      "basis": "首个竖直 rep 起始运动方向 向下（先下后上）；起始位移 0.790 m",
+      "status": "confirmed",
+      "needsConfirmation": false,
+      "basis": "用户事后标注为 squat；按所选动作配置重放 raw 重算/重分段",
       "initialDirection": "down",
       "initialDisplacementM": -0.790,
       "repDistanceM": 0.708,
       "peakVelocityMps": 0.93,
-      "source": "automatic",
-      "recognizedAt": "2026-12-28T09:00:20.000Z",
+      "source": "postHocCorrection",
+      "recognizedAt": "2026-12-28T09:31:00.000Z",
       "ruleVersion": 1
     },
     "targetReps": 5,
@@ -209,12 +211,17 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   或 VL 阈值不结束组；时间阈值才会结束。单次组允许。热身/误触发只能事后修正。
 - **高级手动模式**：`boundaryMode=manual` 时才用显式开始/结束；
   UI 默认不显示开始/结束按钮，高级设置里可切换，只影响之后新的 workout。
-- **自动动作识别（2026-12-29）**：每个自动组的首个 rep 按方向/位移识别后写入
-  `exercise` + `exerciseRecognition`；`confidence=high` 只出现在人工确认/改类型后
-  （组级 `status=confirmed`、`needsConfirmation=false`）。自动结果
-  `pendingConfirmation/needsConfirmation=true`。顶层 `metadata.exercise`、
-  `metadata.exerciseRecognition` 与 `provenance.exerciseRecognition` 跟随最新组；
-  混合动作 workout 以组级字段为准。规则、族映射与 configID 影响见
+- **自动动作识别只是建议（2026-12-29 起）**：每个自动组的首个 rep 按方向/位移
+  生成建议写入 `exerciseRecognition`（`status=pendingConfirmation`、
+  `needsConfirmation=true`，`source=automatic/manualOverride`）。**标注前**
+  set 的最终 `exercise` 为空、`metadata.exercise` 为空；`loadKg` 可选；
+  顶层 `metadata.exerciseRecognition` 与 `provenance.exerciseRecognition` 保存
+  最新建议。用户通过待标注卡片/记录页完成后，组级 `exercise`、`loadKg`、
+  `exerciseRecognition` 改为 `status=confirmed`、`needsConfirmation=false`、
+  `confidence=high`、`source=postHocCorrection`。`workout.exerciseLabeledAt`
+  仅在全部组已标注时写入；`metadata.exercise` 也仅在全部标注后写最后一组
+  动作；混合动作 workout 以组级字段为准。未标注/部分标注场次不进动作维度统计。
+  规则、族映射与 configID 影响见
   [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
 - **VL**：`velocityLossPercent = (baselineMCV − mcv) / baselineMCV × 100`，
   基线是本组**此前**最好的通过门限的 MCV；首个有效 rep 为 `null`。负值是新高
@@ -237,6 +244,9 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
 - **人工修正与审计**：历史详情可对自动 workout 合并相邻组、在 rep 边界拆分、
   删除整组、剔除单个 rep，或确认/修改某组动作类型。改动作类型用保存的 raw 按
   新类型配置重放并重算/重分段该组（其余组保持原测量，rep 编号重排）；raw 不删。
+  待标注卡片的批量 `applyExerciseLabels` 对每个成功组做同样重算，并逐组追加
+  `exerciseChange` 审计；重放失败的组保留原记录并通过结果返回提示，不影响
+  其他组落盘。
   修正只改训练层；top-level `reps`/CSV 按当前可见组重建
   （用于显示/导出），raw 包不删。每次修正把修正前的完整组树追加到
   `boundaryRevisions[].beforeSets`，含 `sequence/at/kind/note`；动作修正另写

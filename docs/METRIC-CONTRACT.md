@@ -81,15 +81,19 @@
   自动模式的标准深蹲在记录路径启用既有 `continuousRepsEnabled`；该配置在 VL
   运行门里仍标为未验证，VL 数字/语音不会因此获得合格身份。人工修正只改组结构、
   不重算测量；修正前组树写入 `boundaryRevisions`，raw 保留。
-- **自动动作识别（2026-12-29）**：每个自动组首个 rep 按起始方向/位移写入
-  `exercise` 与 `exerciseRecognition`（族、置信度、待确认状态、依据），顶层
-  `metadata`/`provenance` 跟随最新组。自动识别结果一律待确认，同族内器械
-  （深蹲/卧推/推举、硬拉/高翻等）不硬猜。每组开始前用 vertical + continuous +
-  concentricFirst 双方向识别配置；首 rep 后按族切到对应配置，`configID` 随组合
-  变化，组级 `measurementConfiguration` 为准（水平族为 horizontal +
-  continuous=false + concentricFirst=false）。历史里修改某组动作类型会用 raw
-  按新族配置**重放重算并重分段该组**（其余组保持原测量，rep 编号重排），追加
-  `exerciseChange` 审计并保留旧组树；raw 不变。重放不出 rep 时取消且文件不动。
+- **自动动作识别只是建议 / 事后标注（2026-12-29 更新）**：每个自动组首个 rep
+  只把方向/位移结果写入 `exerciseRecognition`（建议族、置信度、待确认状态、
+  依据），**不写最终 `exercise`、不写 `metadata.exercise`**；顶层 `metadata`/
+  `provenance.exerciseRecognition` 保存最新建议。同族内器械（深蹲/卧推/推举、
+  硬拉/高翻等）不硬猜。每组开始前用 vertical + continuous + concentricFirst
+  双方向识别配置；首 rep 后按建议族切到对应配置，`configID` 随组合变化，组级
+  `measurementConfiguration` 为准（水平族为 horizontal + continuous=false +
+  concentricFirst=false）。workout 收尾后/下次打开 App 弹待标注卡片（训练中不
+  打断、组关闭不弹），记录页也可随时标注；卡片按组列出并支持范围动作/负荷
+  归类与一键确认建议。标注后用 raw 按所选族配置**重放重算并重分段对应组**
+  （其余组保持原测量，rep 编号重排），追加 `exerciseChange` 审计并保留旧组树；
+  raw 不变；重放失败的组保留原记录并提示，不影响其他组。未标注/部分标注场次
+  `metadata.exercise=nil`，**不进动作维度统计**。
   详见 [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
 - **VL 基线**：仅通过运行质量门的 rep 可更新本组最好 MCV；首个有效 rep 不计算
   VL。门失败后本组 VL 语音暂停、基线冻结，后续 rep 记录

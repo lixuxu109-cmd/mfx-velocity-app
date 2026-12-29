@@ -95,10 +95,14 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   + **2026-12-29 自动动作识别**：每个 set 写 `exercise` + `exerciseRecognition`
   （confidence/status/needsConfirmation/basis/initialDirection/source）；顶层
   `metadata.exerciseRecognition` 与 `provenance.exerciseRecognition` 跟随最新组。
-  自动结果一律 `pendingConfirmation`；历史改类型按 raw 重放重算/重分段，
+  自动结果一律只是 `pendingConfirmation` 的**建议预填**：标注前 set 的最终
+  `exercise` 为空、`metadata.exercise` 为空；每个 set 可选 `loadKg`；workout 有
+  `exerciseLabeledAt`。训练收尾后/下次打开 App 弹待标注卡片（按组列出并可范围
+  标注/一键确认建议），记录页随时可「标注」。标注后按 raw 重放重算/重分段该组，
   `boundaryRevisions` 追加 `kind=exerciseChange/exerciseConfirm` 及
   `previousExercise/newExercise/previousRecognition/newRecognition/
-  previousMeasurementConfigID/newMeasurementConfigID`。详见
+  previousMeasurementConfigID/newMeasurementConfigID`。单组失败保留原记录并提示；
+  未全部标注时 `metadata.exercise` 为 nil，未标注场次不进动作维度统计。详见
   `docs/AUTO-EXERCISE-RECOGNITION.md`
   + `device/startedAt/savedAt/reps[{samples:{t,v,a}, meanPropulsiveVelocity?, propulsiveTime?, concentricFirst?}]/raw[]`
 - `mfx_<ts>_capture.json`：`schema:3`、`kind:"capture"` + `packetCount` + `raw[]` + 可选
@@ -155,19 +159,25 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 
 **v0.4（2026-12-23，10 个盲点修复）**
 
-- **2026-12-29 自动动作识别（已实现，待真机验收）**：默认不再选动作；每个
-  自动组的首个 rep 按方向/位移识别为深蹲族（先下后上）、硬拉族（先上后下）或
-  水平族（影子水平引擎 + 竖直活动互斥）；识别结果、置信度/待确认写
-  set/`metadata`/`provenance`。同 workout 组间可换动作，组级记 `exercise`；
-  组关闭后回双方向识别。高级设置保留手动动作/方向覆盖；训练页默认不显示动作
-  选择/方向条。历史「组修正 / 动作」可确认或改类型：改类型用 raw 按新类型重放
-  重算/重分段该组，旧组树入 `boundaryRevisions`，raw 不变；重放不出 rep 则
-  取消且文件不动。自动每组开始前是 vertical+continuous+concentricFirst 双方向
-  识别配置，首 rep 后按族切换（深蹲族 concentricFirst=false、硬拉族 true、
+- **2026-12-29 自动动作识别 → 事后标注流程（已实现，待真机验收）**：App 只负责
+  录数据；默认不再训练中选动作/不打断。每个自动组首个 rep 仍按方向/位移生成
+  深蹲族/硬拉族/水平族**建议**（影子水平引擎 + 竖直活动互斥），只写
+  `exerciseRecognition`（pending/待标注）与 metadata/provenance 建议；
+  `set.exercise` 标注前为空。workout 收尾后（或下次打开 App）弹待标注卡片：
+  按组列出组号/次数/时间/建议，支持范围归类（如 1–3 组=深蹲+负荷、4–6 组=硬拉+
+  负荷）、逐组选动作/负荷、一键确认全部建议；记录页随时可标注并显示待标注徽标。
+  保存后按所选动作配置用 raw 重放重算/重分段对应组（其余组保持原测量，rep 编号
+  重排）；成功组写 `exercise`/`loadKg` 与 confirmed，追加 `exerciseChange` 审计
+  （旧组树入 `boundaryRevisions`），raw 不变；重放失败的组保留原记录并提示，
+  不影响其他组落盘。未标注/部分标注场次 `metadata.exercise=nil`，不进动作维度
+  统计；全部标注后写 `workout.exerciseLabeledAt`。同 workout 组间可换动作，
+  组关闭后回双方向识别。高级设置动作只作预填建议/手动方向；训练页默认不显示
+  选择/方向条。自动每组开始前是 vertical+continuous+concentricFirst 双方向
+  识别配置，首 rep 后按建议族切换（深蹲族 concentricFirst=false、硬拉族 true、
   水平族 horizontal+continuous=false），`configID` 随组合变化；VL 门/语音仍默认
   关、组内零语音、20 s/15 min 自动边界不变。测量内核源码未改。无法只靠单 IMU
   区分的动作（卧推/推举/CMJ/MJ/其他 vs 深蹲；高拉/高翻/高抓/划船/引体 vs
-  硬拉；折返/6m 折返 vs 水平直推）只按最近族记录并标待确认，不硬猜。
+  硬拉；折返/6m 折返 vs 水平直推）只按最近族给建议，最终以用户标注为准。
   详见 `docs/AUTO-EXERCISE-RECOGNITION.md`。
 
 - **2026-12-29 自动组录制（已实现，待真机验收）**：App 打开且设备连接后无需开始/结束；

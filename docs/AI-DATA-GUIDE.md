@@ -73,7 +73,12 @@ index/sync.log           同步日志（每次一行）
 initialDirection/source`），顶层 `metadata.exerciseRecognition` /
 `provenance.exerciseRecognition` 跟随最新组；`boundaryRevisions[]` 的新
 `kind=exerciseChange/exerciseConfirm` 带旧/新动作、识别与 configID；
-历史改类型会用 raw 按新族配置重算/重分段该组并重排 rep 编号；raw 不变）、
+**自动识别只是建议预填**：标注前 set.`exercise` 与 `metadata.exercise` 为空，
+`exerciseRecognition.status=pendingConfirmation`；用户经待标注卡片/记录页标注后
+才写最终 `exercise`、可选 set.`loadKg`、`exerciseRecognition=confirmed`，
+全部标注才写 `workout.exerciseLabeledAt` 与 `metadata.exercise`。改类型/标注会用
+raw 按所选族配置重算/重分段该组并重排 rep 编号；raw 不变；重放失败的组保留原
+记录并在结果里报告）、
 `raw_packets`、`raw_by_kind`、
 `session_key`、`versions`、`source_file`、`sha256`。`reps.csv` 仍是旧的平铺
 rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后续再扁平化。
@@ -96,13 +101,15 @@ rep 表，暂不含 VL/门限列；需要这些字段时从本字段读取或后
    - 注意：schema 3 的 provenance 里 `continuousRepsEnabled` 默认是 false（12-24 起）；
      **v0.4 有短片时段默认 true**，若看到 `continuousRepsEnabled: true` 的旧记录，
      要当心它的 rep 可能被错误切分（2026-12-15b 回放 5→12）。
-4. **`exercise` 为空 = 不知道是什么动作**；不要把同一 session 的 reps 当成统一动作分析。
-   12-29 起动作识别是**族级最可能值**，自动结果一律 `pendingConfirmation`；
-   `exercise=squat` 不代表已区分卧推/推举，`deadlift` 也不代表已区分高翻/高拉/
-   划船/引体；做跨动作统计前先看组级 `exercise`/`exerciseRecognition` 与
-   `confirmed`，混合 workout 不要用顶层单一 `metadata.exercise` 覆盖所有组。
-   配置按组级 `measurementConfiguration`/`measurementConfigID` 分组，自动识别
-   会随动作族改变 `configID`（双方向识别→深蹲/硬拉/水平族配置）。
+4. **`exercise` 为空 = 未标注/不知道是什么动作**；不要把同一 session 的 reps 当成
+   统一动作分析。12-29 起自动识别只是**建议预填**，`exerciseRecognition.exercise`
+   不是最终动作；**动作维度统计只使用组级已确认 `exercise`（`isExerciseLabeled`），
+   未标注/部分标注场次必须排除**。`exercise=squat` 也不代表已区分卧推/推举，
+   `deadlift` 也不代表已区分高翻/高拉/划船/引体；跨动作统计前看组级
+   `exercise`/`loadKg`/`exerciseRecognition.status=confirmed` 与 `exerciseLabeledAt`，
+   混合 workout 不要用顶层单一 `metadata.exercise` 覆盖所有组。配置按组级
+   `measurementConfiguration`/`measurementConfigID` 分组，自动识别会随建议族
+   改变 `configID`（双方向识别→深蹲/硬拉/水平族配置）。
 5. **`concentricFirst`/`mpv` 只看有值的行**；旧文件这些列是空的，不要当 0。
 6. **不要重编号/删组**；漏抓多抓按 index 报（见 L1 验收）。
 7. **统计**：n=5 的 CV 抽样误差 ~35%；用 `Tools/metric_stats.py` 做 bias/MAE/Deming/Bland–Altman/

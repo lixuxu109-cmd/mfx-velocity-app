@@ -37,7 +37,8 @@
 产品上二选一：**竖直（默认，深蹲/推举）/ 水平（单向推）**。
 **2026-12-29 更新**：App 默认改为自动动作识别，不再要求人选方向；录制层并行跑一个
 水平影子引擎，只有在竖直引擎同窗无活动时才接受水平 rep 并把主引擎切到水平配置
-（组级 `exercise=sledPush` 标待确认，历史可确认/改类型）。手动切换与离线
+（组级只写建议 `exerciseRecognition=sledPush`、待标注；最终动作由训练收尾后的
+标注卡片或记录页标注确认）。手动切换与离线
 `MFXReplay --mode horizontal` 仍保留；影子识别不改变本节 v1 支持范围，也仍不能
 主张水平精度已验证。详见 [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
 

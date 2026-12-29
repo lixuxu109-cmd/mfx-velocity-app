@@ -104,8 +104,17 @@ public final class MFXSessionRecorder: ObservableObject {
     /// Bumped after every archive write / reset so the record page can reload
     /// the on-disk session list even when `lastArchiveURL` ends up unchanged.
     @Published public private(set) var archiveRevision: Int = 0
+    /// JSON archive URL of a workout that just ended and still needs the
+    /// post-hoc exercise labeling card. `nil` until a workout with sets ends;
+    /// the UI acknowledges it after queueing/presenting the card.
+    @Published public private(set) var lastClosedWorkoutArchiveURL: URL?
+    @Published public private(set) var labelPromptRevision: Int = 0
     /// Wall-clock start of the current session (first packet or reset).
     public var sessionStartDate: Date { sessionStartedAt }
+
+    public func acknowledgeClosedWorkoutArchiveURL() {
+        lastClosedWorkoutArchiveURL = nil
+    }
 
     // MARK: Private state
 
@@ -464,10 +473,10 @@ public final class MFXSessionRecorder: ObservableObject {
                 recognition = recognitionOverride
                 exerciseForSet = recognitionOverride.exercise
             } else if let override = manualExerciseOverride {
-                let manual = MFXExerciseRecognitionRule.manual(
+                let manual = MFXExerciseRecognitionRule.suggestion(
                     exercise: override,
                     source: .manualOverride,
-                    basis: "高级设置手动指定动作（自动识别关闭）",
+                    basis: "高级设置预填建议（自动识别关闭，待用户标注确认）",
                     at: eventDate
                 )
                 recognition = manual
@@ -484,22 +493,22 @@ public final class MFXSessionRecorder: ObservableObject {
             if let exerciseForSet {
                 configureEngineForProfile(exerciseForSet)
             }
-        } else if let active = trainingTracker.activeSet {
-            exerciseForSet = active.exercise
-        } else {
+        } else if trainingTracker.activeSet == nil {
             exerciseForSet = metadata.exercise
         }
         if boundaryModeForCurrentWorkout == .automatic,
            trainingTracker.activeSet == nil {
             openAutomaticSetIfNeeded(
                 at: eventDate,
-                exercise: exerciseForSet,
+                exercise: isAutomaticRecognition ? nil : exerciseForSet,
                 recognition: recognition
             )
         }
         if isAutomaticRecognition, let recognition {
             var newMetadata = metadata
-            newMetadata.exercise = recognition.exercise
+            // Suggestion only: the final action label arrives from the
+            // post-hoc labeling card, never from live recognition.
+            newMetadata.exercise = nil
             newMetadata.exerciseRecognition = recognition
             metadata = newMetadata
             exerciseRecognition = recognition
@@ -822,7 +831,14 @@ public final class MFXSessionRecorder: ObservableObject {
                 metadata.exercise = active.exercise
                 metadata.exerciseRecognition = active.exerciseRecognition
             } else if let override = manualExerciseOverride {
-                metadata.exercise = override
+                let suggestion = MFXExerciseRecognitionRule.suggestion(
+                    exercise: override,
+                    source: .manualOverride,
+                    basis: "高级设置预填建议（自动识别关闭，待用户标注确认）"
+                )
+                metadata.exercise = nil
+                metadata.exerciseRecognition = suggestion
+                exerciseRecognition = suggestion
             } else if changesExercise {
                 metadata.exercise = nil
                 metadata.exerciseRecognition = nil
@@ -859,7 +875,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// the caller decides the next set number). reps target usually stays.
     private func carryMetadataToNewSet() {
         let exercise = automaticExerciseRecognitionEnabled
-            ? manualExerciseOverride
+            ? nil
             : metadata.exercise
         let recognition = automaticExerciseRecognitionEnabled
             ? nil
@@ -870,7 +886,7 @@ public final class MFXSessionRecorder: ObservableObject {
             exerciseRecognition: recognition,
             repsTarget: metadata.repsTarget
         )
-        if automaticExerciseRecognitionEnabled, manualExerciseOverride == nil {
+        if automaticExerciseRecognitionEnabled {
             exerciseRecognition = nil
         }
     }
@@ -1142,11 +1158,11 @@ public final class MFXSessionRecorder: ObservableObject {
         guard trainingTracker.activeSet == nil else { return }
         var newMetadata = metadata
         if let value {
-            newMetadata.exercise = value
-            newMetadata.exerciseRecognition = MFXExerciseRecognitionRule.manual(
+            newMetadata.exercise = nil
+            newMetadata.exerciseRecognition = MFXExerciseRecognitionRule.suggestion(
                 exercise: value,
                 source: .manualOverride,
-                basis: "高级设置手动指定动作（自动识别关闭）"
+                basis: "高级设置预填建议（自动识别关闭，待用户标注确认）"
             )
         } else {
             newMetadata.exercise = nil
@@ -1170,7 +1186,7 @@ public final class MFXSessionRecorder: ObservableObject {
                 return
             }
             if let active = trainingTracker.activeSet,
-               let exercise = active.exercise {
+               let exercise = active.exercise ?? active.exerciseRecognition?.exercise {
                 configureEngineForProfile(exercise)
                 return
             }
@@ -1409,6 +1425,7 @@ public final class MFXSessionRecorder: ObservableObject {
         preserveTrainingMetadata: Bool,
         requireSuccessfulArchive: Bool
     ) -> Bool {
+        let endedWorkoutHasSets = !(trainingTracker.workout?.sets.isEmpty ?? true)
         // Archiving a workout boundary: close an active set in the record but
         // do not speak a set-end cue.
         if trainingTracker.workout != nil {
@@ -1422,6 +1439,7 @@ public final class MFXSessionRecorder: ObservableObject {
             // than clearing archived data on a failed write.
             return false
         }
+        let outgoingArchiveURL = saved ? lastArchiveURL : nil
         stopSimulation()
         gyroCalibrator.cancel()
         engine.reset()
@@ -1461,6 +1479,12 @@ public final class MFXSessionRecorder: ObservableObject {
         lastVerticalRepWindow = nil
         pendingHorizontalCandidate = nil
         exerciseRecognition = nil
+        if endedWorkoutHasSets, let outgoingArchiveURL {
+            lastClosedWorkoutArchiveURL = outgoingArchiveURL.pathExtension.lowercased() == "json"
+                ? outgoingArchiveURL
+                : outgoingArchiveURL.deletingPathExtension().appendingPathExtension("json")
+            labelPromptRevision &+= 1
+        }
         applyExerciseConfiguration()
         return saved
     }
