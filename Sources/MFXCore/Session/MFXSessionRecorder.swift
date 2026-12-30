@@ -122,6 +122,13 @@ public final class MFXSessionRecorder: ObservableObject {
     @Published public private(set) var armingState: MFXArmingState = .calibrating
     /// Number of automatic rolling calibration retries in this session.
     @Published public private(set) var calibrationRetryCount: Int = 0
+    /// Number of in-flight captures forcibly aborted because the capture
+    /// state itself became implausible (too long, velocity/displacement
+    /// runaway, or a large attitude change). Diagnostic only; recovery goes
+    /// through the same quiet re-calibration + raw backfill path.
+    @Published public private(set) var captureAbortCount: Int = 0
+    /// Machine-readable reason of the most recent abnormal-capture abort.
+    public private(set) var lastCaptureAbortReason: String?
     /// Set when large posture/mount changes or calibration retries may make
     /// measurements less trustworthy. Also written into provenance.
     @Published public private(set) var installationWarning: String?
@@ -207,7 +214,8 @@ public final class MFXSessionRecorder: ObservableObject {
     /// engine was unarmed (normal bar axial rotation before a set).
     private var recoveryAccelBuffer: [BufferedAccelSample] = []
     private var recoveryGyroBuffer: [BufferedGyroSample] = []
-    private static let recoveryBufferWindow: TimeInterval = 8.0
+    private static let recoveryBufferWindow: TimeInterval = 10.0
+    private static let normalRecoveryWindow: TimeInterval = 8.0
     /// Latest stable gravity direction seen while armed and before a set has
     /// opened. This is the per-set baseline; it never uses the session opening
     /// orientation as a warning reference.
@@ -219,6 +227,30 @@ public final class MFXSessionRecorder: ObservableObject {
     private var backfillPending = false
     private var hasArmedOnce = false
     private var unarmedRecoveryStart: TimeInterval?
+    /// True when the pending recovery window was opened by an abnormal-capture
+    /// abort (which needs the longer ring window + gyro-anchored replay).
+    private var recoveryOriginWasAbnormal = false
+    /// In-flight capture anomaly tracking (only while the engine is capturing).
+    private var captureStartedAt: TimeInterval?
+    private var captureAttitudeStart: [Double]?
+    private var captureAnomalySampleTime: TimeInterval?
+    private var captureVelocityOverLimit = 0.0
+    private var captureDisplacementOverLimit = 0.0
+    private var captureAttitudeOverLimit = 0.0
+    /// Runaway thresholds are deliberately far outside human barbell motion:
+    /// observed real reps peak at ~2.3 m/s and stay under ~5 m of transient
+    /// integrated displacement, while a drifting capture accelerates without
+    /// bound. A condition must persist for the confirmation window so a single
+    /// noisy sample/impact cannot abort a usable rep.
+    private static let captureVelocityRunawayLimit = 5.0
+    private static let captureDisplacementRunawayLimit = 8.0
+    private static let captureAttitudeChangeLimitDegrees = 60.0
+    private static let captureAnomalyConfirmTime: TimeInterval = 0.10
+    /// An accepted rep may still be in the 1.2 s settle tail when its measured
+    /// window is shorter than `maximumRepDuration`. Abort only after that
+    /// valid rep could already have settled; the engine would discard any
+    /// window longer than `maximumRepDuration` anyway.
+    private static let captureDurationGrace: TimeInterval = 0.50
     private var voiceCueSequence = 0
     private var autoBoundaryTimer: DispatchSourceTimer?
     /// VL threshold used for automatically opened sets. The UI mirrors its
@@ -620,8 +652,12 @@ public final class MFXSessionRecorder: ObservableObject {
         if engine.isCapturingRep {
             armingState = .recording
             unarmedSince = nil
+            if let reason = abnormalCaptureReason(at: relative) {
+                abortAbnormalCapture(at: relative, reason: reason)
+            }
             return
         }
+        clearCaptureAnomalyTracking()
         if !engine.isCalibrated {
             armingState = .calibrating
         } else if engine.isArmed {
@@ -644,8 +680,13 @@ public final class MFXSessionRecorder: ObservableObject {
             unarmedRecoveryStart = nil
             if backfillPending, hasArmedOnce, let recoveryStart {
                 backfillPending = false
-                recoverUnarmedWindow(armedAt: relative, from: recoveryStart)
+                recoverUnarmedWindow(
+                    armedAt: relative,
+                    from: recoveryStart,
+                    abnormalCapture: recoveryOriginWasAbnormal
+                )
             }
+            recoveryOriginWasAbnormal = false
             hasArmedOnce = true
             backfillPending = false
             return
@@ -653,6 +694,7 @@ public final class MFXSessionRecorder: ObservableObject {
         if hasArmedOnce {
             if unarmedRecoveryStart == nil {
                 unarmedRecoveryStart = relative
+                recoveryOriginWasAbnormal = false
             }
             backfillPending = true
         }
@@ -668,6 +710,117 @@ public final class MFXSessionRecorder: ObservableObject {
         calibrationRetryCount += 1
         unarmedSince = relative
         armingState = .calibrating
+        verticalVelocityMonitor.removeAll()
+        lastVerticalRepWindow = nil
+        pendingHorizontalCandidate = nil
+        tentativeHorizontalFirst = nil
+    }
+
+    // MARK: - Abnormal capture guard
+
+    /// Detect a capture that can no longer settle into a plausible rep. The
+    /// 2026-12-30 13:26 capture kept `isCapturingRep=true` from 5.3 s to the
+    /// end of the take (57.7 s) while velocity drifted to -107 m/s; because the
+    /// old retry path skipped capturing states, rolling re-calibration and
+    /// raw backfill never ran. Returns a reason once a condition has held for
+    /// the confirmation window.
+    private func abnormalCaptureReason(at relative: TimeInterval) -> String? {
+        if captureStartedAt == nil {
+            captureStartedAt = relative
+            captureAttitudeStart = engine.gravityDirection
+            captureAnomalySampleTime = relative
+            captureVelocityOverLimit = 0
+            captureDisplacementOverLimit = 0
+            captureAttitudeOverLimit = 0
+        }
+        let last = captureAnomalySampleTime ?? relative
+        let dt = max(0.002, relative - last)
+        captureAnomalySampleTime = relative
+
+        let captureDuration = relative - (captureStartedAt ?? relative)
+        let maximumUprightCapture = engine.maximumRepDuration
+            + engine.settleQuietTime
+            + Self.captureDurationGrace
+        if captureDuration > maximumUprightCapture {
+            return "capture-too-long"
+        }
+
+        let velocityOver = abs(engine.velocity) >= Self.captureVelocityRunawayLimit
+        captureVelocityOverLimit = velocityOver
+            ? captureVelocityOverLimit + dt
+            : 0
+        if captureVelocityOverLimit >= Self.captureAnomalyConfirmTime {
+            return "velocity-runaway"
+        }
+
+        let displacementOver =
+            abs(engine.displacement) >= Self.captureDisplacementRunawayLimit
+        captureDisplacementOverLimit = displacementOver
+            ? captureDisplacementOverLimit + dt
+            : 0
+        if captureDisplacementOverLimit >= Self.captureAnomalyConfirmTime {
+            return "displacement-runaway"
+        }
+
+        if let startAttitude = captureAttitudeStart,
+           let current = engine.gravityDirection {
+            let dot = min(max(
+                startAttitude[0] * current[0]
+                    + startAttitude[1] * current[1]
+                    + startAttitude[2] * current[2],
+                -1
+            ), 1)
+            let changeDegrees = acos(dot) * 180 / Double.pi
+            captureAttitudeOverLimit =
+                changeDegrees >= Self.captureAttitudeChangeLimitDegrees
+                ? captureAttitudeOverLimit + dt
+                : 0
+            if captureAttitudeOverLimit >= Self.captureAnomalyConfirmTime {
+                return "attitude-change"
+            }
+        }
+        return nil
+    }
+
+    private func clearCaptureAnomalyTracking() {
+        captureStartedAt = nil
+        captureAttitudeStart = nil
+        captureAnomalySampleTime = nil
+        captureVelocityOverLimit = 0
+        captureDisplacementOverLimit = 0
+        captureAttitudeOverLimit = 0
+    }
+
+    /// Force the measurement engine out of an implausible in-flight capture.
+    /// This uses the same state reset as a stream gap / rolling re-calibration
+    /// (gravity, capture and arming state cleared; rep numbering and every
+    /// measurement parameter kept), then marks the original capture window as
+    /// pending raw backfill so the quiet re-arm can replay it.
+    private func abortAbnormalCapture(at relative: TimeInterval, reason: String) {
+        let recoveryStart = captureStartedAt ?? relative
+        Self.engineLog.notice(
+            "abort abnormal capture reason=\(reason, privacy: .public) at=\(relative, privacy: .public)"
+        )
+        lastCaptureAbortReason = reason
+        captureAbortCount += 1
+        calibrationRetryCount += 1
+        engine.resumeAfterStreamGap()
+        if shouldFeedHorizontalShadow {
+            horizontalShadowEngine.resumeAfterStreamGap()
+            horizontalShadowEngine.motionMode = .horizontal
+        }
+        clearCaptureAnomalyTracking()
+        unarmedSince = relative
+        armingState = .calibrating
+        if hasArmedOnce {
+            if let existing = unarmedRecoveryStart {
+                unarmedRecoveryStart = min(existing, recoveryStart)
+            } else {
+                unarmedRecoveryStart = recoveryStart
+            }
+            recoveryOriginWasAbnormal = true
+            backfillPending = true
+        }
         verticalVelocityMonitor.removeAll()
         lastVerticalRepWindow = nil
         pendingHorizontalCandidate = nil
@@ -705,11 +858,58 @@ public final class MFXSessionRecorder: ObservableObject {
     /// configuration ID are untouched.
     private func recoverUnarmedWindow(
         armedAt: TimeInterval,
-        from recoveryStart: TimeInterval
+        from recoveryStart: TimeInterval,
+        abnormalCapture: Bool
     ) {
         guard let bufferStart = recoveryAccelBuffer.first?.t,
-              let anchor = recoveryAccelBuffer.last?.axes else { return }
-        let windowStart = max(bufferStart, recoveryStart)
+              let anchorRaw = recoveryAccelBuffer.last?.axes else { return }
+        let windowStart = abnormalCapture
+            ? max(bufferStart, recoveryStart)
+            : max(bufferStart, recoveryStart, armedAt - Self.normalRecoveryWindow)
+        // The live engine has just re-armed in the post-movement attitude.
+        // Replay starts at `windowStart`, which may be seconds earlier and in
+        // a different (bar-roll) orientation. Starting the replay with the
+        // final attitude made every earlier sample project against a rotated
+        // gravity (2026-12-30 13:26: ~14° error after re-racking, drifting the
+        // replayed reps). Rotate the final anchor back through the same gyro
+        // rotation the engine will apply during the replay, and seed the
+        // replay's gyro bias from the quiet tail so it matches the live pass.
+        let gains = engine.accelerometerAxisGains.count == 3
+            ? engine.accelerometerAxisGains
+            : [1, 1, 1]
+        let anchorCorrected = [
+            anchorRaw[0] * gains[0],
+            anchorRaw[1] * gains[1],
+            anchorRaw[2] * gains[2]
+        ]
+        let anchorMagnitude = vectorMagnitude(anchorCorrected)
+        let anchorUnit = engine.gravityDirection
+            ?? (anchorMagnitude > 1e-9
+                ? anchorCorrected.map { $0 / anchorMagnitude }
+                : [0, 0, 1])
+        let gyroBias = recoveryGyroBiasEstimate(until: armedAt)
+        let gyroEvents = recoveryGyroBuffer.filter {
+            $0.t >= windowStart && $0.t <= armedAt + 0.05
+        }
+        let startUnit: [Double]
+        if abnormalCapture, engine.gyroscopeEnabled {
+            startUnit = recoveryStartAttitude(
+                anchor: anchorUnit,
+                gyroEvents: gyroEvents,
+                bias: gyroBias,
+                previousTime: windowStart - 0.01
+            )
+        } else {
+            startUnit = anchorUnit
+        }
+        // `recovery.ingest(axes:)` applies accelerometerAxisGains internally;
+        // undo the gains so the synthetic quiet anchor is learned as
+        // `startUnit` in corrected gravity space.
+        let syntheticAxes = [
+            startUnit[0] * anchorMagnitude / gains[0],
+            startUnit[1] * anchorMagnitude / gains[1],
+            startUnit[2] * anchorMagnitude / gains[2]
+        ]
         let configuration = MFXMeasurementConfiguration(
             engine: engine,
             calibration: gyroCalibration
@@ -730,7 +930,12 @@ public final class MFXSessionRecorder: ObservableObject {
         let prefix = max(1.8, engine.calibrationDuration + engine.armingQuietTime + 0.1)
         var syntheticTime = windowStart - prefix - 0.05
         while syntheticTime < windowStart {
-            recovery.ingest(axes: anchor, at: syntheticTime)
+            recovery.ingest(axes: syntheticAxes, at: syntheticTime)
+            if abnormalCapture, engine.gyroscopeEnabled {
+                // Seeds `gyroBias` on the first quiet sample and keeps the
+                // synthetic prefix itself rotation-free.
+                recovery.ingestGyro(axes: gyroBias, at: syntheticTime)
+            }
             syntheticTime += 0.01
         }
         struct RecoveryEvent {
@@ -779,6 +984,96 @@ public final class MFXSessionRecorder: ObservableObject {
             )
             handleRep(record, eventDateOverride: eventDate)
         }
+    }
+
+    private func vectorMagnitude(_ vector: [Double]) -> Double {
+        vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
+    }
+
+    private func rotateVector(_ vector: [Double], by rotation: [Double]) -> [Double] {
+        guard vector.count == 3, rotation.count == 3 else { return vector }
+        let angle = vectorMagnitude(rotation)
+        guard angle > 1e-12 else { return vector }
+        let axis = rotation.map { $0 / angle }
+        let c = cos(angle)
+        let s = sin(angle)
+        let dot = axis[0] * vector[0] + axis[1] * vector[1] + axis[2] * vector[2]
+        let cross = [
+            axis[1] * vector[2] - axis[2] * vector[1],
+            axis[2] * vector[0] - axis[0] * vector[2],
+            axis[0] * vector[1] - axis[1] * vector[0]
+        ]
+        return [
+            vector[0] * c + cross[0] * s + axis[0] * dot * (1 - c),
+            vector[1] * c + cross[1] * s + axis[1] * dot * (1 - c),
+            vector[2] * c + cross[2] * s + axis[2] * dot * (1 - c)
+        ]
+    }
+
+    /// Starting gravity for the recovery replay: rotate the final anchor
+    /// backwards through the gyro rotation that the replay will integrate.
+    /// `rotate(gravity, by: r)` is an orthogonal rotation R, so Rᵀ·anchor is
+    /// built from the rotated basis vectors' dot products with the anchor.
+    private func recoveryStartAttitude(
+        anchor: [Double],
+        gyroEvents: [BufferedGyroSample],
+        bias: [Double],
+        previousTime: TimeInterval
+    ) -> [Double] {
+        let scale = engine.gyroscopeScale * Double.pi / 180
+        let signs = engine.gyroscopeAxisSigns.count == 3
+            ? engine.gyroscopeAxisSigns
+            : [1, 1, 1]
+        var basis: [[Double]] = [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1]
+        ]
+        var previous = previousTime
+        for sample in gyroEvents {
+            let dt = min(max(sample.t - previous, 0.002), 0.1)
+            previous = sample.t
+            let corrected = [
+                (sample.axes[0] - bias[0]) * signs[0],
+                (sample.axes[1] - bias[1]) * signs[1],
+                (sample.axes[2] - bias[2]) * signs[2]
+            ]
+            let rotation = [
+                -corrected[0] * scale * dt,
+                -corrected[1] * scale * dt,
+                -corrected[2] * scale * dt
+            ]
+            for index in 0..<3 {
+                basis[index] = rotateVector(basis[index], by: rotation)
+            }
+        }
+        return [
+            basis[0][0] * anchor[0] + basis[0][1] * anchor[1] + basis[0][2] * anchor[2],
+            basis[1][0] * anchor[0] + basis[1][1] * anchor[1] + basis[1][2] * anchor[2],
+            basis[2][0] * anchor[0] + basis[2][1] * anchor[1] + basis[2][2] * anchor[2]
+        ]
+    }
+
+    private func recoveryGyroBiasEstimate(until armedAt: TimeInterval) -> [Double] {
+        let stillGate = engine.gyroscopeStillGate
+        let recent = recoveryGyroBuffer.filter {
+            $0.t >= armedAt - 1.5 && $0.t <= armedAt + 0.05
+                && vectorMagnitude($0.axes) < stillGate
+        }
+        if recent.count >= 3 {
+            var sum = [0.0, 0.0, 0.0]
+            for sample in recent {
+                sum[0] += sample.axes[0]
+                sum[1] += sample.axes[1]
+                sum[2] += sample.axes[2]
+            }
+            let count = Double(recent.count)
+            return sum.map { $0 / count }
+        }
+        if let bias = gyroCalibration?.biasLSB, bias.count == 3 {
+            return bias
+        }
+        return [0, 0, 0]
     }
 
     private var shouldFeedHorizontalShadow: Bool {
@@ -1016,6 +1311,8 @@ public final class MFXSessionRecorder: ObservableObject {
         preSetStableAttitude = nil
         backfillPending = false
         unarmedRecoveryStart = nil
+        recoveryOriginWasAbnormal = false
+        clearCaptureAnomalyTracking()
     }
 
     /// Write the current session to `<Documents>/sessions/` (no-op before the
@@ -1214,6 +1511,7 @@ public final class MFXSessionRecorder: ObservableObject {
                 ?? trainingWorkout?.sets.last?.exerciseRecognition,
             installationWarning: installationWarning,
             calibrationRetryCount: calibrationRetryCount,
+            captureAbortCount: captureAbortCount,
             measurementConfig: MFXMeasurementConfiguration(
                 engine: engine,
                 calibration: gyroCalibration
@@ -1778,11 +2076,15 @@ public final class MFXSessionRecorder: ObservableObject {
         currentStableAttitude = nil
         hasArmedOnce = false
         unarmedRecoveryStart = nil
+        recoveryOriginWasAbnormal = false
         backfillPending = false
         recoveryAccelBuffer.removeAll()
         recoveryGyroBuffer.removeAll()
+        clearCaptureAnomalyTracking()
         armingState = .calibrating
         calibrationRetryCount = 0
+        captureAbortCount = 0
+        lastCaptureAbortReason = nil
         installationWarning = nil
         tentativeHorizontalFirst = nil
         if endedWorkoutHasSets, let outgoingArchiveURL {

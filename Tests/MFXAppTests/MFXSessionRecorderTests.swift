@@ -1926,6 +1926,115 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         let sequence: Int
     }
 
+    /// Minimal deterministic synthetic squats/deadlifts/runaways using the
+    /// same resting gravity and movement profile as the demo stream.
+    private final class SyntheticFeed {
+        let recorder: MFXSessionRecorder
+        var time: TimeInterval = 0
+        var counter: UInt16 = 0
+        let gravity = MFXDemoPlayback.restingGravity
+        let unit: [Double]
+
+        init(_ recorder: MFXSessionRecorder) {
+            self.recorder = recorder
+            let g = MFXDemoPlayback.restingGravity
+            let length = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).squareRoot()
+            self.unit = g.map { $0 / length }
+            recorder.clock = { [weak self] in self?.time ?? 0 }
+        }
+
+        func send(_ vertical: Double, at time: TimeInterval) {
+            self.time = time
+            counter &+= 1
+            recorder.simulate(MFXProtocol.encodeAccelerometer(
+                counter: counter,
+                x: gravity[0] + vertical * unit[0],
+                y: gravity[1] + vertical * unit[1],
+                z: gravity[2] + vertical * unit[2]
+            ))
+        }
+
+        func quiet(seconds: TimeInterval) {
+            let start = time
+            var offset = 0.0
+            while offset < seconds {
+                send(0, at: start + offset)
+                offset += 0.04
+            }
+            time = start + seconds
+        }
+
+        func squat(
+            amplitude: Double = 1.0,
+            timeScale: Double = 1.0
+        ) {
+            let start = time
+            let movement = 1.6 * timeScale
+            let settle = 1.8
+            var offset = 0.0
+            while offset < movement + settle {
+                var vertical = 40 * sin((start + offset) * 30)
+                if offset < movement {
+                    vertical += amplitude
+                        * MFXDemoPlayback.movementProfile(at: offset / timeScale)
+                }
+                send(vertical, at: start + offset)
+                offset += 0.04
+            }
+            time = start + movement + settle
+        }
+
+        func deadlift(amplitude: Double = 1.0) {
+            quiet(seconds: 2.2)
+            let start = time
+            let movement = 2.4
+            let settle = 1.8
+            var offset = 0.0
+            while offset < movement + settle {
+                var vertical = 30 * sin((start + offset) * 27)
+                if offset < movement {
+                    vertical += pulse(offset, start: 0.00, duration: 0.27, amplitude: 15000 * amplitude)
+                        + pulse(offset, start: 0.60, duration: 0.32, amplitude: -14000 * amplitude)
+                        + pulse(offset, start: 1.45, duration: 0.27, amplitude: -12000 * amplitude)
+                        + pulse(offset, start: 1.85, duration: 0.30, amplitude: 12000 * amplitude)
+                }
+                send(vertical, at: start + offset)
+                offset += 0.04
+            }
+            time = start + movement + settle
+        }
+
+        /// A rep promotion followed by a sustained negative acceleration
+        /// (about −1.76 m/s²) that drives velocity past the runaway limit
+        /// without ever settling.
+        func runaway(seconds: TimeInterval = 2.4) {
+            let start = time
+            var offset = 0.0
+            while offset < 0.22 {
+                send(
+                    -15000 * sin(Double.pi * offset / 0.22),
+                    at: start + offset
+                )
+                offset += 0.04
+            }
+            while offset < seconds {
+                send(-2500, at: start + offset)
+                offset += 0.04
+            }
+            time = start + seconds
+        }
+
+        private func pulse(
+            _ u: Double,
+            start: Double,
+            duration: Double,
+            amplitude: Double
+        ) -> Double {
+            guard u >= start, u < start + duration else { return 0 }
+            return amplitude * sin((u - start) / duration * Double.pi)
+        }
+    }
+
     private var repoRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -2014,11 +2123,11 @@ final class MFXRecoveryRegressionTests: XCTestCase {
             "initial motion must trigger rolling calibration instead of zeroing the session"
         )
         XCTAssertEqual(
-            recorder.reps.count, 15,
-            "rolling calibration restores the 15 valid reps in the real capture"
+            recorder.reps.count, 18,
+            "rolling calibration restores the valid reps in the real capture"
         )
         let workout = try XCTUnwrap(recorder.trainingWorkout)
-        XCTAssertEqual(workout.sets.map(\.completedReps), [8, 4, 3])
+        XCTAssertEqual(workout.sets.map(\.completedReps), [8, 4, 6])
         XCTAssertEqual(
             workout.sets.compactMap { $0.exerciseRecognition?.exercise },
             ["squat", "squat", "deadlift"]
@@ -2053,6 +2162,143 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         XCTAssertFalse(set.gateReasons.contains(.attitudeExceeded))
         XCTAssertEqual(set.closeReason, .inactivity)
         XCTAssertNotNil(set.closedAt)
+    }
+
+    func testRealPrecheck1326RecoversThreeSquatsAfterCaptureAbort() throws {
+        let result = try replay(
+            "bench/data/2026-12-30-precheck/mfx_20261230_132636_capture.json"
+        )
+        defer { try? FileManager.default.removeItem(at: result.archiveBase) }
+        let recorder = result.recorder
+        XCTAssertGreaterThanOrEqual(
+            recorder.captureAbortCount, 1,
+            "the runaway in-flight capture must be aborted instead of locking the session"
+        )
+        XCTAssertNotNil(recorder.lastCaptureAbortReason)
+        XCTAssertGreaterThanOrEqual(recorder.calibrationRetryCount, 1)
+        XCTAssertEqual(recorder.reps.count, 3)
+        for rep in recorder.reps {
+            let start = rep.startTime.timeIntervalSince(recorder.sessionStartDate)
+            let end = rep.endTime.timeIntervalSince(recorder.sessionStartDate)
+            XCTAssertGreaterThanOrEqual(start, 9.0, "unrack/bar-roll motion must not be counted")
+            XCTAssertLessThanOrEqual(end, 16.5, "rerack must not be counted")
+            XCTAssertGreaterThan(rep.distance, 0.45)
+            XCTAssertLessThan(rep.distance, 1.0)
+            XCTAssertLessThan(rep.peakVelocity, 2.5)
+        }
+        let workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.count, 1)
+        let set = try XCTUnwrap(workout.sets.first)
+        XCTAssertEqual(set.completedReps, 3)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "squat")
+        XCTAssertNil(set.exercise)
+        XCTAssertNil(recorder.installationWarning)
+        XCTAssertNil(set.installationWarning)
+        XCTAssertFalse(set.gateReasons.contains(.attitudeExceeded))
+        XCTAssertEqual(set.closeReason, .inactivity)
+        XCTAssertNotNil(set.closedAt)
+    }
+
+    func testSyntheticRunawayCaptureAbortsAndSessionContinues() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-runaway-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        let feed = SyntheticFeed(recorder)
+        feed.quiet(seconds: 2.5)
+        feed.runaway(seconds: 2.4)
+        XCTAssertGreaterThanOrEqual(
+            recorder.captureAbortCount, 1,
+            "velocity runaway must abort the implausible capture"
+        )
+        XCTAssertEqual(recorder.lastCaptureAbortReason, "velocity-runaway")
+        XCTAssertFalse(recorder.isCapturingRep)
+        XCTAssertTrue(recorder.reps.isEmpty, "the runaway must not become a rep")
+
+        feed.quiet(seconds: 5.0)
+        XCTAssertTrue(recorder.isCalibrated)
+        XCTAssertTrue(recorder.isArmed, "quiet re-calibration must re-arm the session")
+        XCTAssertTrue(recorder.reps.isEmpty, "the runaway backfill must not fabricate a rep")
+
+        feed.squat()
+        XCTAssertEqual(recorder.reps.count, 1, "a normal squat after recovery must be recorded")
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.first?.completedReps, 1)
+        XCTAssertNil(recorder.installationWarning)
+    }
+
+    func testSyntheticSlowSquatAndDeadliftDoNotTriggerCaptureAbort() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-slow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        let feed = SyntheticFeed(recorder)
+        feed.quiet(seconds: 2.5)
+        feed.squat(amplitude: 0.55, timeScale: 1.4)
+        XCTAssertEqual(recorder.reps.count, 1)
+        XCTAssertEqual(
+            recorder.trainingWorkout?.sets.first?.exerciseRecognition?.exercise,
+            "squat"
+        )
+        XCTAssertEqual(recorder.captureAbortCount, 0)
+        XCTAssertNil(recorder.installationWarning)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+
+        let deadliftBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-deadlift-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: deadliftBase, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: deadliftBase) }
+        let deadliftRecorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        deadliftRecorder.archiveBaseDirectory = deadliftBase
+        deadliftRecorder.archiveWritesSuppressed = true
+        deadliftRecorder.setAutomaticExerciseRecognitionEnabled(true)
+        let deadliftFeed = SyntheticFeed(deadliftRecorder)
+        deadliftFeed.quiet(seconds: 1.0)
+        deadliftFeed.deadlift()
+        XCTAssertEqual(deadliftRecorder.reps.count, 1)
+        XCTAssertEqual(
+            deadliftRecorder.trainingWorkout?.sets.first?.exerciseRecognition?.exercise,
+            "deadlift"
+        )
+        XCTAssertEqual(deadliftRecorder.captureAbortCount, 0)
+        XCTAssertNil(deadliftRecorder.installationWarning)
+        XCTAssertEqual(deadliftRecorder.trainingWorkout?.sets.count, 1)
+    }
+
+    func testSyntheticTenSecondPauseInsideSetDoesNotSplitOrAbort() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-pause-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        let feed = SyntheticFeed(recorder)
+        feed.quiet(seconds: 2.5)
+        feed.squat()
+        feed.quiet(seconds: 10.0)
+        feed.squat()
+        feed.quiet(seconds: 2.0)
+        XCTAssertEqual(recorder.reps.count, 2)
+        XCTAssertEqual(recorder.captureAbortCount, 0)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+        let set = try XCTUnwrap(recorder.trainingWorkout?.sets.first)
+        XCTAssertEqual(set.completedReps, 2)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "squat")
+        XCTAssertNil(recorder.installationWarning)
+        XCTAssertFalse(set.gateReasons.contains(.attitudeExceeded))
+        recorder.evaluateAutoBoundaries(at: try XCTUnwrap(recorder.trainingWorkout?.lastRepDate).addingTimeInterval(21))
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.first?.closeReason, .inactivity)
     }
 
     func testImmediateSquatBeforeRearmIsBackfilledWithFirstRep() throws {

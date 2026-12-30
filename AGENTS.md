@@ -1,7 +1,7 @@
 # AGENTS.md · MFX Velocity App
 
 > 这份文件是新对话的**入口**。先读它，再读它指向的专项文档；不要凭印象改代码。
-> 最后核对：2026-12-29。
+> 最后核对：2026-12-30。
 
 ## 1. 这是什么
 
@@ -86,7 +86,9 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   设备型号/固件/序列号、travelScale、陀螺/引擎参数、recordedAt）均可选（旧文件缺省）；
   **1A 起** `provenance.measurementConfig` 是完整生效配置快照（含 `configID`、
   `measurementProfileID`、`accelerometerAxisGains`、标定描述、rollover 与全部引擎参数），
-  缺失=配置未知，不能用版本/旧字段补算
+  缺失=配置未知，不能用版本/旧字段补算；0.5.3 起 `provenance.captureAbortCount`
+  （可选 int）记录捕获态异常强制中止次数，旧档/未写为 nil，与
+  `installationWarning`/`calibrationRetryCount` 一样只作诊断
   + **1B 起**顶层可选 `training`：`workout → sets[] → reps[]`（显式组边界/目标/冻结
   VL 策略、逐 rep MCV/VL、质量门原因与 `voiceEligible`）；旧档缺失为 `nil`。CSV 六列不变。
   自动切组（默认）另写 `boundaryMode=automatic`、`autoSetGapSeconds=20`、
@@ -155,9 +157,27 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
    1% 的判据在小目标上做不到——尺度**只认尺**（±0.2%），圆盘只做交叉参考（≤3%）。
 5. **对齐点**：不是空中击掌——**拍一下杆/台面**，让视频（手+1–2 px 微动）、音频（瞬态）、IMU（冲击尖峰）三处都有事件。
 
-## 9. 当前状态（2026-12-29 最新）
+## 9. 当前状态（2026-12-30 最新）
 
 **v0.4（2026-12-23，10 个盲点修复）**
+
+- **2026-12-30 捕获态异常强制中止（0.5.3 / build 14，已实现，待真机复测）**：
+  13:26:36 真机预检 capture（3,844 raw 包，0 rep，`calibrationRetryCount=1`）在
+  5.3 s 进入 capturing 后因出杠整杆轴向转动，冻结参考积分漂移、速度一路到
+  −107 m/s 并卡到 57.7 s；旧录制层在 `isCapturingRep=true` 时跳过滚动重标定
+  /补切。0.5.3 录制层新增捕获态异常检测（仍不改 `MFXMotionEngine.swift`）：
+  捕获墙钟 > `maximumRepDuration + settleQuietTime + 0.5 s`（默认 7.7 s）、
+  `|velocity| ≥ 5.0 m/s` / `|displacement| ≥ 8.0 m` / 姿态相对进入捕获时
+  转动 ≥ 60°，后三者需持续 ≥ 0.10 s；命中即调用既有
+  `resumeAfterStreamGap()` 强制中止，记 `captureAbortCount` /
+  `lastCaptureAbortReason`，转入安静重标定 + 10 s raw 环形缓冲补切；异常补切
+  用 re-arm 稳定姿态作为终点锚点，按同段陀螺把起始姿态反向旋转并注入安静
+  尾部估计的陀螺偏置（普通未武装补切仍走原 8 s 窗口/旧锚点）。13:26 capture
+  回归：约 7.3 s 中止、19.2 s re-arm、补切 1 组 3 次（0.642/0.698/0.681 m，
+  峰值 1.12/0.96/0.58 m/s），建议 squat 待标注，无 installationWarning /
+  attitudeExceeded，出杠/回杠不计 rep；合成回归覆盖 runaway、慢速深蹲/硬拉、
+  组内停 10 s、未武装首 rep 补切、组内姿态超限 warning。详见
+  `docs/CALIBRATION-RECOVERY.md` §6。
 
 - **2026-12-29 标定失锁恢复/姿态提示/热身误触发收紧（已实现，待真机复测）**：
   16:30:12 真机 capture 因开局 0–4 s 运动污染 1.2 s 重力标定，额外残差 >800 LSB
@@ -175,11 +195,12 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   将 armingQuietTime 设 0，测量内核/配置ID 不变。水平影子候选收紧：幅度/峰值 ≥0.20、水平优势 ≥0.70、竖直速度受限，并要求
   **两连次确认**（首个仅 tentative，25 s 内同方向第二个才开正式 sledPush 组；
   热身 16:28 场小动作不再产生正式组）。真实 16:30 capture 回归样本在
-  `bench/data/2026-12-29-mixed-workout/`：恢复 15 个有效 rep，自动关组 3 个正式组
-  （8/4/3，全部待标注建议）；目标 5 组中深蹲快/正常 0（重力方向 ~180°/90° 翻转
-  毁坏信号）、深蹲慢+10 s 停顿 8（16 s 间隔 <20 s 未切组）、硬拉快 4、硬拉慢+
-  停顿 3（13 s 间隔 <20 s 未切组），其余为姿态积分失控/漏切，恢复不全原因见
-  `docs/CALIBRATION-RECOVERY.md`。既有 12-15b/12-25/12-28 回放 9/9 保持。
+  `bench/data/2026-12-29-mixed-workout/`：0.5.3 恢复 18 个有效 rep，自动关组 3 个
+  正式组（8/4/6，全部待标注建议）；目标 5 组中深蹲快/正常 0（重力方向
+  ~180°/90° 翻转毁坏信号）、深蹲慢+10 s 停顿 8（16 s 间隔 <20 s 未切组）、
+  硬拉快 4、硬拉慢+停顿 6（299–305 s 3 次 + 318–326 s 3 次，~13 s 间隔 <20 s
+  未切组），恢复不全原因见 `docs/CALIBRATION-RECOVERY.md`。既有
+  12-15b/12-25/12-28 回放 9/9 保持。
 
 - **2026-12-29 自动动作识别 → 事后标注流程 + 标定恢复/补切（0.5.2 / build 13，已实现，待真机验收）**：App 只负责
   录数据；默认不再训练中选动作/不打断。每个自动组首个 rep 仍按方向/位移生成
@@ -248,7 +269,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.5.2 / build 13**（warning 基准改为组前稳定朝向、未武装窗口 raw 补切；此前 0.5.1/12 标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.5.3 / build 14**（捕获态异常强制中止 + 10 s 异常窗口补切 + 反向姿态锚定；此前 0.5.2/13 warning 基准改为组前稳定朝向、未武装窗口 raw 补切；此前 0.5.1/12 标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（负荷/运动员/目标次数/备注；
   动作选择降为高级设置默认不显示，由首个 rep 自动识别；
   1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），
