@@ -195,7 +195,30 @@ public final class MFXSessionRecorder: ObservableObject {
     /// polluted or stale gravity calibration while idle.
     private var unarmedSince: TimeInterval?
     private static let armingRetryInterval: TimeInterval = 2.5
-    private var sessionReferenceAttitude: [Double]?
+    private struct BufferedAccelSample {
+        let t: TimeInterval
+        let axes: [Double]
+    }
+    private struct BufferedGyroSample {
+        let t: TimeInterval
+        let axes: [Double]
+    }
+    /// Rolling raw/decode window used to backfill reps that started while the
+    /// engine was unarmed (normal bar axial rotation before a set).
+    private var recoveryAccelBuffer: [BufferedAccelSample] = []
+    private var recoveryGyroBuffer: [BufferedGyroSample] = []
+    private static let recoveryBufferWindow: TimeInterval = 8.0
+    /// Latest stable gravity direction seen while armed and before a set has
+    /// opened. This is the per-set baseline; it never uses the session opening
+    /// orientation as a warning reference.
+    private var preSetStableAttitude: [Double]?
+    /// Stable attitude used for per-rep quality checks. It only advances after
+    /// a real re-arm (unarmed/calibrating → armed), not on transient motion
+    /// inside a rep.
+    private var currentStableAttitude: [Double]?
+    private var backfillPending = false
+    private var hasArmedOnce = false
+    private var unarmedRecoveryStart: TimeInterval?
     private var voiceCueSequence = 0
     private var autoBoundaryTimer: DispatchSourceTimer?
     /// VL threshold used for automatically opened sets. The UI mirrors its
@@ -337,11 +360,14 @@ public final class MFXSessionRecorder: ObservableObject {
             let spacing = gyroscopeClock.packetInterval / Double(max(samples.count, 1))
             for (index, sample) in samples.enumerated() {
                 let offset = spacing * Double(samples.count - 1 - index)
-                engine.ingestGyro(axes: sample.axes, at: relative - offset)
+                let sampleTime = relative - offset
+                appendRecoveryGyro(axes: sample.axes, at: sampleTime)
+                engine.ingestGyro(axes: sample.axes, at: sampleTime)
                 if shouldFeedHorizontalShadow {
-                    horizontalShadowEngine.ingestGyro(axes: sample.axes, at: relative - offset)
+                    horizontalShadowEngine.ingestGyro(axes: sample.axes, at: sampleTime)
                 }
             }
+            trimRecoveryBuffer(relative: relative)
             return
         }
         guard MFXProtocol.isAccelerometer(uuid) else { return }
@@ -385,11 +411,14 @@ public final class MFXSessionRecorder: ObservableObject {
         }
         for (index, sample) in samples.enumerated() {
             let offset = sampleSpacing * Double(samples.count - 1 - index)
-            engine.ingest(sample, at: relative - offset)
+            let sampleTime = relative - offset
+            appendRecoveryAccel(axes: sample.axes, at: sampleTime)
+            engine.ingest(sample, at: sampleTime)
             if shouldFeedHorizontalShadow {
-                horizontalShadowEngine.ingest(sample, at: relative - offset)
+                horizontalShadowEngine.ingest(sample, at: sampleTime)
             }
         }
+        trimRecoveryBuffer(relative: relative)
         recordVerticalActivity(relative: relative)
         advancePendingHorizontalCandidate(now: relative)
         updateArmingStateAndRetry(relative: relative)
@@ -465,7 +494,8 @@ public final class MFXSessionRecorder: ObservableObject {
 
     private func handleRep(
         _ rawRecord: MFXRepRecord,
-        recognitionOverride: MFXExerciseRecognition? = nil
+        recognitionOverride: MFXExerciseRecognition? = nil,
+        eventDateOverride: Date? = nil
     ) {
         let record = normalizedRecord(rawRecord, index: reps.count + 1)
         let mode = engine.motionMode
@@ -501,7 +531,7 @@ public final class MFXSessionRecorder: ObservableObject {
             concentricFirst: record.concentricFirst
         )
         reps.append(summary)
-        let eventDate = trainingWallDate()
+        let eventDate = eventDateOverride ?? trainingWallDate()
         var recognition: MFXExerciseRecognition?
         var exerciseForSet: String?
         let isAutomaticRecognition = automaticExerciseRecognitionEnabled
@@ -540,8 +570,7 @@ public final class MFXSessionRecorder: ObservableObject {
             openAutomaticSetIfNeeded(
                 at: eventDate,
                 exercise: isAutomaticRecognition ? nil : exerciseForSet,
-                recognition: recognition,
-                installationWarning: installationWarningForNewSet()
+                recognition: recognition
             )
         }
         if isAutomaticRecognition, let recognition {
@@ -559,11 +588,15 @@ public final class MFXSessionRecorder: ObservableObject {
                 completedAt: eventDate,
                 mcv: mode == .vertical ? record.meanVelocity : nil,
                 configuration: measurementConfiguration,
-                attitudeDirection: engine.isCalibrated ? engine.gravityDirection : nil,
+                attitudeDirection: currentStableAttitude
+                    ?? (engine.isCalibrated ? engine.gravityDirection : nil),
                 streamGapCount: streamGapCount
             )
             let cues = trainingTracker.recordRep(reading)
             syncTrainingState()
+            if let warning = trainingTracker.activeSet?.installationWarning {
+                installationWarning = warning
+            }
             emitVoiceCues(cues)
         }
         Self.engineLog.notice("rep \(record.index, privacy: .public) dist \(record.distance, privacy: .public) mean \(record.meanVelocity, privacy: .public) peak \(record.peakVelocity, privacy: .public) n \(record.sampleCount, privacy: .public)")
@@ -583,6 +616,7 @@ public final class MFXSessionRecorder: ObservableObject {
     /// rep numbering are preserved, raw packets are already retained, and the
     /// next quiet window re-learns gravity and arms.
     private func updateArmingStateAndRetry(relative: TimeInterval) {
+        let previousState = armingState
         if engine.isCapturingRep {
             armingState = .recording
             unarmedSince = nil
@@ -596,24 +630,31 @@ public final class MFXSessionRecorder: ObservableObject {
             armingState = .unarmed
         }
 
-        if engine.isCalibrated, engine.isArmed,
-           sessionReferenceAttitude == nil {
-            sessionReferenceAttitude = engine.gravityDirection
-        } else if engine.isCalibrated,
-                  let reference = sessionReferenceAttitude,
-                  let current = engine.gravityDirection {
-            let change = angleDegrees(from: reference, to: current)
-            if change >= 30 {
-                installationWarning = String(
-                    format: "姿态/装夹相对开场变化约 %.0f°，已自动重标定并继续记录；本场数据质量可能受影响",
-                    change
-                )
-            }
-        }
-
-        guard !engine.isArmed, !engine.isCapturingRep else {
+        if engine.isCalibrated, engine.isArmed, !engine.isCapturingRep {
             unarmedSince = nil
+            if let stable = engine.gravityDirection {
+                if trainingTracker.activeSet == nil {
+                    preSetStableAttitude = stable
+                    currentStableAttitude = stable
+                } else if previousState == .unarmed || previousState == .calibrating {
+                    currentStableAttitude = stable
+                }
+            }
+            let recoveryStart = unarmedRecoveryStart
+            unarmedRecoveryStart = nil
+            if backfillPending, hasArmedOnce, let recoveryStart {
+                backfillPending = false
+                recoverUnarmedWindow(armedAt: relative, from: recoveryStart)
+            }
+            hasArmedOnce = true
+            backfillPending = false
             return
+        }
+        if hasArmedOnce {
+            if unarmedRecoveryStart == nil {
+                unarmedRecoveryStart = relative
+            }
+            backfillPending = true
         }
         let start = unarmedSince ?? relative
         unarmedSince = start
@@ -631,40 +672,113 @@ public final class MFXSessionRecorder: ObservableObject {
         lastVerticalRepWindow = nil
         pendingHorizontalCandidate = nil
         tentativeHorizontalFirst = nil
-        if installationWarning == nil {
-            installationWarning = "检测到未武装/姿态变化，已自动重新标定 \(calibrationRetryCount) 次并继续记录；此前原始包保留可回放"
-        } else {
-            installationWarning = "检测到未武装/姿态变化，已自动重新标定 \(calibrationRetryCount) 次并继续记录；此前原始包保留可回放"
+    }
+
+    private func appendRecoveryAccel(axes: [Double], at time: TimeInterval) {
+        recoveryAccelBuffer.append(BufferedAccelSample(t: time, axes: axes))
+        if recoveryAccelBuffer.count > 2_400 {
+            recoveryAccelBuffer.removeFirst(recoveryAccelBuffer.count - 2_400)
         }
     }
 
-    private func angleDegrees(from lhs: [Double], to rhs: [Double]) -> Double {
-        guard lhs.count == 3, rhs.count == 3 else { return 0 }
-        let leftLength = (lhs[0] * lhs[0] + lhs[1] * lhs[1] + lhs[2] * lhs[2]).squareRoot()
-        let rightLength = (rhs[0] * rhs[0] + rhs[1] * rhs[1] + rhs[2] * rhs[2]).squareRoot()
-        guard leftLength > 1e-9, rightLength > 1e-9 else { return 0 }
-        let dot = (lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2])
-            / (leftLength * rightLength)
-        return acos(min(max(dot, -1), 1)) * 180 / Double.pi
+    private func appendRecoveryGyro(axes: [Double], at time: TimeInterval) {
+        recoveryGyroBuffer.append(BufferedGyroSample(t: time, axes: axes))
+        if recoveryGyroBuffer.count > 2_400 {
+            recoveryGyroBuffer.removeFirst(recoveryGyroBuffer.count - 2_400)
+        }
     }
 
-    private func installationWarningForNewSet() -> String? {
-        guard engine.isCalibrated,
-              let current = engine.gravityDirection else {
-            return installationWarning
+    private func trimRecoveryBuffer(relative: TimeInterval) {
+        let cutoff = relative - Self.recoveryBufferWindow
+        while let first = recoveryAccelBuffer.first, first.t < cutoff {
+            recoveryAccelBuffer.removeFirst()
         }
-        if let previous = trainingWorkout?.lastEndedSet?.attitudeBaseline {
-            let change = angleDegrees(from: previous, to: current)
-            if change >= 15 {
-                let message = String(
-                    format: "姿态/装夹相对上一组变化约 %.0f°；已重新标定并继续记录，本组质量可能受影响",
-                    change
-                )
-                installationWarning = message
-                return message
+        while let first = recoveryGyroBuffer.first, first.t < cutoff {
+            recoveryGyroBuffer.removeFirst()
+        }
+    }
+
+    /// When the engine re-arms after an unarmed window, replay the retained
+    /// raw window (prepended with a short quiet anchor in the newly learned
+    /// orientation) to recover reps that began before the live engine was
+    /// armed. This is recorder-level backfill; the measurement kernel and its
+    /// configuration ID are untouched.
+    private func recoverUnarmedWindow(
+        armedAt: TimeInterval,
+        from recoveryStart: TimeInterval
+    ) {
+        guard let bufferStart = recoveryAccelBuffer.first?.t,
+              let anchor = recoveryAccelBuffer.last?.axes else { return }
+        let windowStart = max(bufferStart, recoveryStart)
+        let configuration = MFXMeasurementConfiguration(
+            engine: engine,
+            calibration: gyroCalibration
+        )
+        let recovery = MFXMotionEngine()
+        do {
+            try recovery.apply(configuration)
+        } catch {
+            return
+        }
+        // Recovery replay may begin right after an unarmed disturbance with
+        // less than the live 0.6 s arming quiet. Keep the same calibration and
+        // rep gates, but let the recovery pass re-arm as soon as it is quiet
+        // again; live measurements always keep the configured arming time.
+        recovery.armingQuietTime = 0.0
+        var recovered: [MFXRepRecord] = []
+        recovery.onRep = { record in recovered.append(record) }
+        let prefix = max(1.8, engine.calibrationDuration + engine.armingQuietTime + 0.1)
+        var syntheticTime = windowStart - prefix - 0.05
+        while syntheticTime < windowStart {
+            recovery.ingest(axes: anchor, at: syntheticTime)
+            syntheticTime += 0.01
+        }
+        struct RecoveryEvent {
+            let t: TimeInterval
+            let axes: [Double]
+            let isGyro: Bool
+        }
+        var events: [RecoveryEvent] = []
+        events.reserveCapacity(recoveryAccelBuffer.count + recoveryGyroBuffer.count)
+        for sample in recoveryAccelBuffer
+        where sample.t >= windowStart && sample.t <= armedAt + 0.05 {
+            events.append(RecoveryEvent(t: sample.t, axes: sample.axes, isGyro: false))
+        }
+        for sample in recoveryGyroBuffer
+        where sample.t >= windowStart && sample.t <= armedAt + 0.05 {
+            events.append(RecoveryEvent(t: sample.t, axes: sample.axes, isGyro: true))
+        }
+        events.sort {
+            if $0.t != $1.t { return $0.t < $1.t }
+            return !$0.isGyro && $1.isGyro
+        }
+        for event in events {
+            if event.isGyro {
+                recovery.ingestGyro(axes: event.axes, at: event.t)
+            } else {
+                recovery.ingest(axes: event.axes, at: event.t)
             }
         }
-        return installationWarning
+        let existingRanges: [(start: TimeInterval, end: TimeInterval)] = reps.map {
+            (
+                start: $0.startTime.timeIntervalSince(originDate),
+                end: $0.endTime.timeIntervalSince(originDate)
+            )
+        }
+        var lastExistingEnd = existingRanges.map(\.end).max() ?? -Double.infinity
+        for record in recovered.sorted(by: { $0.startTime < $1.startTime }) {
+            guard record.startTime < armedAt - 0.02 else { continue }
+            guard record.startTime >= lastExistingEnd - 0.05 else { continue }
+            let overlapsExisting = existingRanges.contains { range in
+                record.startTime <= range.end && range.start <= record.endTime
+            }
+            guard !overlapsExisting else { continue }
+            lastExistingEnd = max(lastExistingEnd, record.endTime)
+            let eventDate = originDate.addingTimeInterval(
+                record.endTime + engine.settleQuietTime
+            )
+            handleRep(record, eventDateOverride: eventDate)
+        }
     }
 
     private var shouldFeedHorizontalShadow: Bool {
@@ -897,6 +1011,11 @@ public final class MFXSessionRecorder: ObservableObject {
         verticalVelocityMonitor.removeAll()
         lastVerticalRepWindow = nil
         pendingHorizontalCandidate = nil
+        tentativeHorizontalFirst = nil
+        installationWarning = nil
+        preSetStableAttitude = nil
+        backfillPending = false
+        unarmedRecoveryStart = nil
     }
 
     /// Write the current session to `<Documents>/sessions/` (no-op before the
@@ -1457,8 +1576,7 @@ public final class MFXSessionRecorder: ObservableObject {
     private func openAutomaticSetIfNeeded(
         at date: Date,
         exercise: String?,
-        recognition: MFXExerciseRecognition?,
-        installationWarning: String? = nil
+        recognition: MFXExerciseRecognition?
     ) {
         guard boundaryModeForCurrentWorkout == .automatic,
               trainingTracker.activeSet == nil,
@@ -1467,10 +1585,10 @@ public final class MFXSessionRecorder: ObservableObject {
             at: date,
             exercise: exercise,
             recognition: recognition,
-            installationWarning: installationWarning,
             targetReps: metadata.repsTarget,
             configuration: measurementConfiguration,
-            attitudeBaseline: engine.isCalibrated ? engine.gravityDirection : nil,
+            attitudeBaseline: preSetStableAttitude
+                ?? (engine.isCalibrated ? engine.gravityDirection : nil),
             streamGapCount: streamGapCount,
             policy: MFXVLPolicy(thresholdPercent: vlThresholdPercent),
             boundaryMode: .automatic,
@@ -1478,6 +1596,8 @@ public final class MFXSessionRecorder: ObservableObject {
             autoWorkoutEndGapSeconds: autoWorkoutEndGapSeconds
         )
         syncTrainingState()
+        preSetStableAttitude = nil
+        installationWarning = nil
     }
 
     /// Called once per second by the foreground timer and callable directly by
@@ -1654,7 +1774,13 @@ public final class MFXSessionRecorder: ObservableObject {
         pendingHorizontalCandidate = nil
         exerciseRecognition = nil
         unarmedSince = nil
-        sessionReferenceAttitude = nil
+        preSetStableAttitude = nil
+        currentStableAttitude = nil
+        hasArmedOnce = false
+        unarmedRecoveryStart = nil
+        backfillPending = false
+        recoveryAccelBuffer.removeAll()
+        recoveryGyroBuffer.removeAll()
         armingState = .calibrating
         calibrationRetryCount = 0
         installationWarning = nil

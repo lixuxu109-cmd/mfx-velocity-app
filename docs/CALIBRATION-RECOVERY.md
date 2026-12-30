@@ -36,19 +36,45 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 - “未武装 · 静置后自动重标定并开始记录 — 已自动重标定 N 次；此前原始包保留可回放。”
 
 未连接/没有数据时不显示，避免误导。武装/录制后提示消失；安装/姿态质量警告单独
-显示为“⚠ 姿态/装夹相对开场变化约 X°…”并在本 session 内保留。
+显示为“⚠ 组内姿态相对基线变化约 X°…”且只在组内超限时出现。
 
-### 3. 姿态/装夹大幅变化不再静默
+### 3. 组内姿态超限才警告（0.5.2 修正）
 
-- 每包比较当前重力方向与本 session 首次武装时参考；变化 ≥ **30°** 时设置
-  `installationWarning` 并在训练页显示，同时写入 `provenance.installationWarning`
-  （新写档带 `calibrationRetryCount`）。
-- 每次开新组时比较当前重力方向与上一组 `attitudeBaseline`；变化 ≥ **15°** 时
-  在该 set 的 `installationWarning` 写明确原因（新字段，旧档解码为 nil），训练页
-  显示，历史/数据湖可读到；组内既有 `attitudeChangeDegrees`/`attitudeExceeded`
-  质量门保持不变。
-- 这些标记只说明测量可能受影响，不改变 VL 门、不删数据、不自动把 rep 当垃圾；
-  是否采纳由用户标注/验收判断。
+- **删除以开场朝向为基准的全局 ≥30° `installationWarning`**；出杠、架内转杆、
+  回杠时整根杆轴向转动是正常使用姿态，不告警、不当装夹松动。
+- 每组以**首 rep 前、引擎 armed 稳定时的重力方向**作为 `attitudeBaseline`
+  （`preSetStableAttitude`）；稳定姿态只在真正 re-arm（unarmed/calibrating→armed）
+  时更新，避免把 rep 期间的瞬时加速度/陀螺积分当作姿态变化。
+- 组内 rep 相对该基线超过现有质量门限（10°）→ 写 `attitudeExceeded` 与 set 级
+  `installationWarning`（附明确度数）；低于门限不告警；新组不继承旧组/开场 warning。
+- `calibrationRetryCount` 仅作 provenance 诊断，不作为失败/告警条件。
+- 这些标记只说明组内测量可能受影响，不改变 VL 门、不删数据、不自动把 rep 当垃圾。
+
+### 4. 未武装窗口 raw 补切（0.5.2）
+
+- 录制层保留最近约 **8 s** 的解码加速度+陀螺环形缓冲（200 Hz 上限 2400 样本）。
+- 在已完成过至少一次 armed 后，任何 unarmed/calibrating 窗口会记录
+  `unarmedRecoveryStart`；当引擎重新 armed 时，用当前稳定安静样本作为 synthetic
+  quiet anchor，新建临时 `MFXMotionEngine` 配置记录配置，回放该窗口，把
+  **startTime < armedAt** 的 rep 按时间戳补入当前组，并和已有 live rep 按时间窗口
+  去重、只接受晚于已有最后 rep 的记录；不重复计数。
+- 补切引擎仍在原配置下运行，仅该 recovery pass 把 `armingQuietTime` 设为 0，
+  使短安静后重新武装、便于补切刚过去的窗口；live 测量引擎的配置/行为不变。
+- 初始连接、尚未首次 armed 的装卸动作不触发补切，避免把出杠/装卸片当首 rep。
+- `MFXMotionEngine.swift`、配置 ID 计算不变；回放基线 9/9 不变。
+
+### 5. 2026-12-30 10:58 预检回归（1 组 3 次，无 warning）
+
+- 预检 raw fixture：`bench/data/2026-12-30-precheck/mfx_20261230_105818.json`
+  （1,448 a + 1,446 g，43.44 s）。
+- 出杠转杆发生在首个 rep 前（约 5–9 s），首个 rep 12.63 s 开始；组内姿态
+  `attitudeChangeDegrees` 0 / 2.4 / 5.8°；旧 0.5.1 warning 是开场基准误报。
+- 0.5.2 新逻辑：开场武装后转杆触发自动重标定（`calibrationRetryCount ≥1`），
+  重新 armed 后再开组，组前稳定基线生效；1 组 3 次、建议 `squat`、**无
+  `installationWarning`**、无 `attitudeExceeded`、20 s 后 `inactivity` 关组、
+  断开后 workout 收尾。
+- 另加合成“未武装时首 rep 已经开始”样本（非 rep 扰动使引擎失武装、随后立即深蹲），
+  补切后完整包含首 rep；以及组内姿态 20° 越限的 tracker 测试确保仍会警告。
 
 ### 4. 热身水平误触发收紧
 
@@ -66,7 +92,7 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 （测试 `testRealWarmupSessionDoesNotCreateFormalSledPushSet`）。真实水平训练
 仍可用，只是第一个 rep 延迟到第二个 rep 确认后入账。
 
-## 5. 2026-12-29 16:30:12 capture 回归结果
+## 6. 2026-12-29 16:30:12 capture 回归结果
 
 样本：`bench/data/2026-12-29-mixed-workout/mfx_20261229_163012_capture.json`
 （原始文件逐字节复制；详见同目录 SOURCE.md）。
@@ -92,7 +118,7 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 离线人工分析是后续选项。停 10 秒的两组在时间窗上都 < 20 s 自动关组阈值，未被
 切成两组。
 
-## 6. 回归与兼容性
+## 7. 回归与兼容性
 
 - `MFXMotionEngine.swift` **零改动**；`measurementProfileVersion`、
   `measurementConfigID` 的计算字段不变，旧档 `--recorded-config` 仍可回放。
