@@ -210,12 +210,35 @@ public final class MFXSessionRecorder: ObservableObject {
         let t: TimeInterval
         let axes: [Double]
     }
+    private struct QuietAccelSample {
+        let t: TimeInterval
+        let axes: [Double]
+        let velocity: Double
+    }
     /// Rolling raw/decode window used to backfill reps that started while the
     /// engine was unarmed (normal bar axial rotation before a set).
     private var recoveryAccelBuffer: [BufferedAccelSample] = []
     private var recoveryGyroBuffer: [BufferedGyroSample] = []
+    /// Per-packet averaged raw accelerometer samples used only by the
+    /// recorder's still-bar/drift guard (individual in-packet samples are
+    /// too noisy for a LSB deviation threshold).
+    private var quietAccelBuffer: [QuietAccelSample] = []
     private static let recoveryBufferWindow: TimeInterval = 10.0
     private static let normalRecoveryWindow: TimeInterval = 8.0
+    /// Raw accel is "still" when the last 0.50 s of packet averages scatter
+    /// by at most 300 LSB around their mean. Observed still real traces are
+    /// ~150–285 LSB; motion/rotation is 1000s. The window spans ≥0.44 s.
+    private static let quietStillWindow: TimeInterval = 0.50
+    private static let quietStillMinimumSpan: TimeInterval = 0.44
+    private static let quietStillMaxDeviationLSB: Double = 300
+    private static let quietStillMinimumSamples = 8
+    /// While raw accel stays still, the capture-frame velocity must stay
+    /// closed. A drift of 0.30 m/s from the still-window start is ~0.5 m/s²
+    /// residual over ~0.6 s: the 2026-12-30 14:26 rerack capture drifted
+    /// +0.49 m/s² to +1.1 m/s in its quiet tail while normal slow reps keep
+    /// their coast velocity closed.
+    private static let quietStillVelocityDriftLimit: Double = 0.30
+    private var quietStillBaselineVelocity: Double?
     /// Latest stable gravity direction seen while armed and before a set has
     /// opened. This is the per-set baseline; it never uses the session opening
     /// orientation as a warning reference.
@@ -230,13 +253,20 @@ public final class MFXSessionRecorder: ObservableObject {
     /// True when the pending recovery window was opened by an abnormal-capture
     /// abort (which needs the longer ring window + gyro-anchored replay).
     private var recoveryOriginWasAbnormal = false
-    /// In-flight capture anomaly tracking (only while the engine is capturing).
+    /// In-flight motion anomaly tracking. It starts in the candidate phase
+    /// (window origin at the last quiet sample) and continues across the
+    /// candidate→capturing promotion, so a long rerack candidate cannot hide
+    /// its drift/attitude change before promotion.
+    private var motionStartedAt: TimeInterval?
+    /// Promotion time of the current capture only; used as the recovery
+    /// window start so a rerack candidate before promotion is not replayed
+    /// as a fake rep.
     private var captureStartedAt: TimeInterval?
-    private var captureAttitudeStart: [Double]?
-    private var captureAnomalySampleTime: TimeInterval?
-    private var captureVelocityOverLimit = 0.0
-    private var captureDisplacementOverLimit = 0.0
-    private var captureAttitudeOverLimit = 0.0
+    private var motionAttitudeStart: [Double]?
+    private var motionAnomalySampleTime: TimeInterval?
+    private var motionVelocityOverLimit = 0.0
+    private var motionDisplacementOverLimit = 0.0
+    private var motionAttitudeOverLimit = 0.0
     /// Runaway thresholds are deliberately far outside human barbell motion:
     /// observed real reps peak at ~2.3 m/s and stay under ~5 m of transient
     /// integrated displacement, while a drifting capture accelerates without
@@ -451,6 +481,11 @@ public final class MFXSessionRecorder: ObservableObject {
             }
         }
         trimRecoveryBuffer(relative: relative)
+        appendQuietAccelObservation(
+            axes: averagedAxes(samples),
+            at: relative,
+            velocity: engine.velocity
+        )
         recordVerticalActivity(relative: relative)
         advancePendingHorizontalCandidate(now: relative)
         updateArmingStateAndRetry(relative: relative)
@@ -636,6 +671,8 @@ public final class MFXSessionRecorder: ObservableObject {
         peakVelocity = max(peakVelocity, record.peakVelocity)
         liveDisplacement = record.distance
         liveVelocity = 0
+        clearMotionAnomalyTracking()
+        quietStillBaselineVelocity = nil
         archiveSession()
     }
 
@@ -652,12 +689,26 @@ public final class MFXSessionRecorder: ObservableObject {
         if engine.isCapturingRep {
             armingState = .recording
             unarmedSince = nil
-            if let reason = abnormalCaptureReason(at: relative) {
+            if let reason = abnormalMotionReason(at: relative, capturing: true) {
                 abortAbnormalCapture(at: relative, reason: reason)
             }
             return
         }
-        clearCaptureAnomalyTracking()
+        if captureStartedAt != nil {
+            // The previous capture ended without a rep (or was just settled);
+            // start a fresh anomaly window for any following candidate.
+            clearMotionAnomalyTracking()
+            quietStillBaselineVelocity = nil
+        }
+        if isCandidateMotion {
+            if let reason = abnormalMotionReason(at: relative, capturing: false) {
+                abortAbnormalCapture(at: relative, reason: reason)
+                return
+            }
+        } else {
+            clearMotionAnomalyTracking()
+            quietStillBaselineVelocity = nil
+        }
         if !engine.isCalibrated {
             armingState = .calibrating
         } else if engine.isArmed {
@@ -724,20 +775,31 @@ public final class MFXSessionRecorder: ObservableObject {
     /// old retry path skipped capturing states, rolling re-calibration and
     /// raw backfill never ran. Returns a reason once a condition has held for
     /// the confirmation window.
-    private func abnormalCaptureReason(at relative: TimeInterval) -> String? {
-        if captureStartedAt == nil {
+    ///
+    /// 0.5.4 also tracks the candidate phase (rep window origin) and a
+    /// raw-still/capture-drift guard: the 14:26 rerack capture looked still
+    /// to the accelerometer while the frozen capture reference accelerated
+    /// the capture velocity by ~0.5 m/s² until it emitted a fake rep.
+    private func abnormalMotionReason(
+        at relative: TimeInterval,
+        capturing: Bool
+    ) -> String? {
+        if capturing, captureStartedAt == nil {
             captureStartedAt = relative
-            captureAttitudeStart = engine.gravityDirection
-            captureAnomalySampleTime = relative
-            captureVelocityOverLimit = 0
-            captureDisplacementOverLimit = 0
-            captureAttitudeOverLimit = 0
         }
-        let last = captureAnomalySampleTime ?? relative
+        if motionStartedAt == nil {
+            motionStartedAt = relative
+            motionAttitudeStart = engine.gravityDirection
+            motionAnomalySampleTime = relative
+            motionVelocityOverLimit = 0
+            motionDisplacementOverLimit = 0
+            motionAttitudeOverLimit = 0
+        }
+        let last = motionAnomalySampleTime ?? relative
         let dt = max(0.002, relative - last)
-        captureAnomalySampleTime = relative
+        motionAnomalySampleTime = relative
 
-        let captureDuration = relative - (captureStartedAt ?? relative)
+        let captureDuration = relative - (motionStartedAt ?? relative)
         let maximumUprightCapture = engine.maximumRepDuration
             + engine.settleQuietTime
             + Self.captureDurationGrace
@@ -746,23 +808,23 @@ public final class MFXSessionRecorder: ObservableObject {
         }
 
         let velocityOver = abs(engine.velocity) >= Self.captureVelocityRunawayLimit
-        captureVelocityOverLimit = velocityOver
-            ? captureVelocityOverLimit + dt
+        motionVelocityOverLimit = velocityOver
+            ? motionVelocityOverLimit + dt
             : 0
-        if captureVelocityOverLimit >= Self.captureAnomalyConfirmTime {
+        if motionVelocityOverLimit >= Self.captureAnomalyConfirmTime {
             return "velocity-runaway"
         }
 
         let displacementOver =
             abs(engine.displacement) >= Self.captureDisplacementRunawayLimit
-        captureDisplacementOverLimit = displacementOver
-            ? captureDisplacementOverLimit + dt
+        motionDisplacementOverLimit = displacementOver
+            ? motionDisplacementOverLimit + dt
             : 0
-        if captureDisplacementOverLimit >= Self.captureAnomalyConfirmTime {
+        if motionDisplacementOverLimit >= Self.captureAnomalyConfirmTime {
             return "displacement-runaway"
         }
 
-        if let startAttitude = captureAttitudeStart,
+        if let startAttitude = motionAttitudeStart,
            let current = engine.gravityDirection {
             let dot = min(max(
                 startAttitude[0] * current[0]
@@ -771,24 +833,105 @@ public final class MFXSessionRecorder: ObservableObject {
                 -1
             ), 1)
             let changeDegrees = acos(dot) * 180 / Double.pi
-            captureAttitudeOverLimit =
+            motionAttitudeOverLimit =
                 changeDegrees >= Self.captureAttitudeChangeLimitDegrees
-                ? captureAttitudeOverLimit + dt
+                ? motionAttitudeOverLimit + dt
                 : 0
-            if captureAttitudeOverLimit >= Self.captureAnomalyConfirmTime {
+            if motionAttitudeOverLimit >= Self.captureAnomalyConfirmTime {
                 return "attitude-change"
             }
+        }
+        if updateQuietStillDrift(at: relative) {
+            return "quiet-tail-drift"
         }
         return nil
     }
 
-    private func clearCaptureAnomalyTracking() {
+    private var isCandidateMotion: Bool {
+        guard engine.isCalibrated,
+              !engine.isArmed,
+              !engine.isCapturingRep else { return false }
+        return abs(engine.velocity) > 1e-4 || abs(engine.displacement) > 1e-4
+    }
+
+    private func clearMotionAnomalyTracking() {
         captureStartedAt = nil
-        captureAttitudeStart = nil
-        captureAnomalySampleTime = nil
-        captureVelocityOverLimit = 0
-        captureDisplacementOverLimit = 0
-        captureAttitudeOverLimit = 0
+        motionStartedAt = nil
+        motionAttitudeStart = nil
+        motionAnomalySampleTime = nil
+        motionVelocityOverLimit = 0
+        motionDisplacementOverLimit = 0
+        motionAttitudeOverLimit = 0
+    }
+
+    private func appendQuietAccelObservation(
+        axes: [Double],
+        at time: TimeInterval,
+        velocity: Double
+    ) {
+        quietAccelBuffer.append(
+            QuietAccelSample(t: time, axes: axes, velocity: velocity)
+        )
+        let cutoff = time - 2.0
+        while let first = quietAccelBuffer.first, first.t < cutoff {
+            quietAccelBuffer.removeFirst()
+        }
+    }
+
+    private func averagedAxes(
+        _ samples: [MFXProtocol.AccelerometerPacket]
+    ) -> [Double] {
+        guard !samples.isEmpty else { return [0, 0, 0] }
+        var sum = [0.0, 0.0, 0.0]
+        for sample in samples {
+            for i in 0..<3 { sum[i] += sample.axes[i] }
+        }
+        let count = Double(samples.count)
+        return sum.map { $0 / count }
+    }
+
+    /// The accelerometer sees the bar as still when the recent packet-average
+    /// acceleration vector is stable in the sensor frame. While still, a
+    /// frozen capture reference that no longer matches live gravity shows up
+    /// as a continuing capture-frame velocity drift, which is what makes the
+    /// rerack/quiet tail absurd. Requiring the drift from the still-window
+    /// baseline (not merely a high velocity) keeps a normal slow rep's
+    /// constant-velocity coast safe.
+    private func updateQuietStillDrift(at relative: TimeInterval) -> Bool {
+        let windowStart = relative - Self.quietStillWindow
+        let window = quietAccelBuffer.filter {
+            $0.t >= windowStart && $0.t <= relative + 1e-6
+        }
+        guard window.count >= Self.quietStillMinimumSamples,
+              let first = window.first,
+              let last = window.last,
+              last.t - first.t >= Self.quietStillMinimumSpan else {
+            quietStillBaselineVelocity = nil
+            return false
+        }
+        var mean = [0.0, 0.0, 0.0]
+        for sample in window {
+            for i in 0..<3 { mean[i] += sample.axes[i] }
+        }
+        mean = mean.map { $0 / Double(window.count) }
+        var maxDeviation = 0.0
+        for sample in window {
+            let dx = sample.axes[0] - mean[0]
+            let dy = sample.axes[1] - mean[1]
+            let dz = sample.axes[2] - mean[2]
+            let deviation = (dx * dx + dy * dy + dz * dz).squareRoot()
+            if deviation > maxDeviation { maxDeviation = deviation }
+        }
+        guard maxDeviation <= Self.quietStillMaxDeviationLSB else {
+            quietStillBaselineVelocity = nil
+            return false
+        }
+        if quietStillBaselineVelocity == nil {
+            quietStillBaselineVelocity = engine.velocity
+        }
+        let baseline = quietStillBaselineVelocity ?? engine.velocity
+        return abs(engine.velocity - baseline)
+            >= Self.quietStillVelocityDriftLimit
     }
 
     /// Force the measurement engine out of an implausible in-flight capture.
@@ -809,11 +952,17 @@ public final class MFXSessionRecorder: ObservableObject {
             horizontalShadowEngine.resumeAfterStreamGap()
             horizontalShadowEngine.motionMode = .horizontal
         }
-        clearCaptureAnomalyTracking()
+        clearMotionAnomalyTracking()
+        quietStillBaselineVelocity = nil
         unarmedSince = relative
         armingState = .calibrating
         if hasArmedOnce {
-            if let existing = unarmedRecoveryStart {
+            if reason == "quiet-tail-drift" {
+                // Start the backfill at the capture promotion (or the abort
+                // time for a candidate-only anomaly), not at a candidate
+                // window origin that contains the rerack handling itself.
+                unarmedRecoveryStart = recoveryStart
+            } else if let existing = unarmedRecoveryStart {
                 unarmedRecoveryStart = min(existing, recoveryStart)
             } else {
                 unarmedRecoveryStart = recoveryStart
@@ -1312,7 +1461,8 @@ public final class MFXSessionRecorder: ObservableObject {
         backfillPending = false
         unarmedRecoveryStart = nil
         recoveryOriginWasAbnormal = false
-        clearCaptureAnomalyTracking()
+        clearMotionAnomalyTracking()
+        quietStillBaselineVelocity = nil
     }
 
     /// Write the current session to `<Documents>/sessions/` (no-op before the
@@ -1512,6 +1662,7 @@ public final class MFXSessionRecorder: ObservableObject {
             installationWarning: installationWarning,
             calibrationRetryCount: calibrationRetryCount,
             captureAbortCount: captureAbortCount,
+            lastCaptureAbortReason: lastCaptureAbortReason,
             measurementConfig: MFXMeasurementConfiguration(
                 engine: engine,
                 calibration: gyroCalibration
@@ -2080,7 +2231,9 @@ public final class MFXSessionRecorder: ObservableObject {
         backfillPending = false
         recoveryAccelBuffer.removeAll()
         recoveryGyroBuffer.removeAll()
-        clearCaptureAnomalyTracking()
+        quietAccelBuffer.removeAll()
+        clearMotionAnomalyTracking()
+        quietStillBaselineVelocity = nil
         armingState = .calibrating
         calibrationRetryCount = 0
         captureAbortCount = 0

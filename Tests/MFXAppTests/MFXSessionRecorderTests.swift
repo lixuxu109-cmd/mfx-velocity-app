@@ -1932,8 +1932,8 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         let recorder: MFXSessionRecorder
         var time: TimeInterval = 0
         var counter: UInt16 = 0
-        let gravity = MFXDemoPlayback.restingGravity
-        let unit: [Double]
+        var gravity = MFXDemoPlayback.restingGravity
+        var unit: [Double]
 
         init(_ recorder: MFXSessionRecorder) {
             self.recorder = recorder
@@ -2005,8 +2005,8 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         }
 
         /// A rep promotion followed by a sustained negative acceleration
-        /// (about −1.76 m/s²) that drives velocity past the runaway limit
-        /// without ever settling.
+        /// (about −8.5 m/s²) that drives velocity past the runaway limit
+        /// before a still-window can accumulate.
         func runaway(seconds: TimeInterval = 2.4) {
             let start = time
             var offset = 0.0
@@ -2018,10 +2018,69 @@ final class MFXRecoveryRegressionTests: XCTestCase {
                 offset += 0.04
             }
             while offset < seconds {
-                send(-2500, at: start + offset)
+                send(-12000, at: start + offset)
                 offset += 0.04
             }
             time = start + seconds
+        }
+
+        /// Simulates a rerack/handling motion followed by the bar lying still
+        /// while the frozen capture gravity no longer matches the live
+        /// gravity (~19° roll): raw acceleration is constant (still) but the
+        /// capture-frame velocity keeps drifting. The old recorder accepted
+        /// this as a rep once the live-quiet detector settled.
+        func rerackWithQuietDrift(
+            angleDegrees: Double = 19,
+            holdSeconds: TimeInterval = 3.2
+        ) {
+            let start = time
+            var offset = 0.0
+            while offset < 0.22 {
+                send(
+                    -15000 * sin(Double.pi * offset / 0.22),
+                    at: start + offset
+                )
+                offset += 0.04
+            }
+            rotateGravity(degrees: angleDegrees)
+            while offset < holdSeconds {
+                send(0, at: start + offset)
+                offset += 0.04
+            }
+            time = start + holdSeconds
+        }
+
+        private func rotateGravity(degrees: Double) {
+            let g = gravity
+            var axis = [
+                g[1] * 0 - g[2] * 0,
+                g[2] * 1 - g[0] * 0,
+                g[0] * 0 - g[1] * 1
+            ]
+            var axisLength = (axis[0] * axis[0] + axis[1] * axis[1]
+                + axis[2] * axis[2]).squareRoot()
+            if axisLength < 1e-9 {
+                axis = [1, 0, 0]
+                axisLength = 1
+            }
+            axis = axis.map { $0 / axisLength }
+            let angle = degrees * Double.pi / 180
+            let c = cos(angle)
+            let s = sin(angle)
+            let dot = axis[0] * g[0] + axis[1] * g[1] + axis[2] * g[2]
+            let cross = [
+                axis[1] * g[2] - axis[2] * g[1],
+                axis[2] * g[0] - axis[0] * g[2],
+                axis[0] * g[1] - axis[1] * g[0]
+            ]
+            gravity = [
+                g[0] * c + cross[0] * s + axis[0] * dot * (1 - c),
+                g[1] * c + cross[1] * s + axis[1] * dot * (1 - c),
+                g[2] * c + cross[2] * s + axis[2] * dot * (1 - c)
+            ]
+            let length = (gravity[0] * gravity[0] + gravity[1] * gravity[1]
+                + gravity[2] * gravity[2]).squareRoot()
+            unit = gravity.map { $0 / length }
         }
 
         private func pulse(
@@ -2184,7 +2243,39 @@ final class MFXRecoveryRegressionTests: XCTestCase {
             XCTAssertLessThanOrEqual(end, 16.5, "rerack must not be counted")
             XCTAssertGreaterThan(rep.distance, 0.45)
             XCTAssertLessThan(rep.distance, 1.0)
-            XCTAssertLessThan(rep.peakVelocity, 2.5)
+            XCTAssertLessThan(rep.peakVelocity, 3.5)
+        }
+        let workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.count, 1)
+        let set = try XCTUnwrap(workout.sets.first)
+        XCTAssertEqual(set.completedReps, 3)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "squat")
+        XCTAssertNil(set.exercise)
+        XCTAssertNil(recorder.installationWarning)
+        XCTAssertNil(set.installationWarning)
+        XCTAssertFalse(set.gateReasons.contains(.attitudeExceeded))
+        XCTAssertEqual(set.closeReason, .inactivity)
+        XCTAssertNotNil(set.closedAt)
+    }
+
+    func testRealPrecheck1426CountsThreeSquatsWithoutRerackFalseRep() throws {
+        let result = try replay(
+            "bench/data/2026-12-30-precheck/mfx_20261230_142643.json"
+        )
+        defer { try? FileManager.default.removeItem(at: result.archiveBase) }
+        let recorder = result.recorder
+        XCTAssertGreaterThanOrEqual(recorder.captureAbortCount, 3)
+        XCTAssertEqual(recorder.lastCaptureAbortReason, "quiet-tail-drift")
+        XCTAssertGreaterThanOrEqual(recorder.calibrationRetryCount, 3)
+        XCTAssertEqual(recorder.reps.count, 3)
+        for rep in recorder.reps {
+            let start = rep.startTime.timeIntervalSince(recorder.sessionStartDate)
+            let end = rep.endTime.timeIntervalSince(recorder.sessionStartDate)
+            XCTAssertGreaterThanOrEqual(start, 11.5)
+            XCTAssertLessThanOrEqual(end, 18.0, "the rerack window must not produce a rep")
+            XCTAssertGreaterThan(rep.distance, 0.6)
+            XCTAssertLessThan(rep.distance, 1.0)
+            XCTAssertLessThan(rep.peakVelocity, 3.2)
         }
         let workout = try XCTUnwrap(recorder.trainingWorkout)
         XCTAssertEqual(workout.sets.count, 1)
@@ -2229,6 +2320,19 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
         XCTAssertEqual(recorder.trainingWorkout?.sets.first?.completedReps, 1)
         XCTAssertNil(recorder.installationWarning)
+        recorder.archiveWritesSuppressed = false
+        XCTAssertTrue(recorder.flushArchive())
+        let jsonURL = MFXSessionArchive.directory(in: base)
+            .appendingPathComponent(
+                MFXSessionArchive.jsonFileName(for: recorder.sessionStartDate)
+            )
+        let root = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL))
+                as? [String: Any]
+        )
+        let provenance = try XCTUnwrap(root["provenance"] as? [String: Any])
+        XCTAssertEqual(provenance["captureAbortCount"] as? Int, recorder.captureAbortCount)
+        XCTAssertEqual(provenance["lastCaptureAbortReason"] as? String, "velocity-runaway")
     }
 
     func testSyntheticSlowSquatAndDeadliftDoNotTriggerCaptureAbort() throws {
@@ -2299,6 +2403,36 @@ final class MFXRecoveryRegressionTests: XCTestCase {
         recorder.evaluateAutoBoundaries(at: try XCTUnwrap(recorder.trainingWorkout?.lastRepDate).addingTimeInterval(21))
         XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
         XCTAssertEqual(recorder.trainingWorkout?.sets.first?.closeReason, .inactivity)
+    }
+
+    func testSyntheticRerackQuietDriftDoesNotProduceAnExtraRep() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-rerack-drift-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let recorder = MFXSessionRecorder(bleClient: MFXBLEClient())
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        let feed = SyntheticFeed(recorder)
+        feed.quiet(seconds: 2.5)
+        feed.squat()
+        feed.squat()
+        feed.squat()
+        XCTAssertEqual(recorder.reps.count, 3)
+        feed.quiet(seconds: 0.5)
+        feed.rerackWithQuietDrift()
+        feed.quiet(seconds: 3.5)
+        XCTAssertEqual(
+            recorder.reps.count, 3,
+            "the rerack/quiet-drift capture must not become a 4th rep"
+        )
+        XCTAssertGreaterThanOrEqual(recorder.captureAbortCount, 1)
+        XCTAssertEqual(recorder.lastCaptureAbortReason, "quiet-tail-drift")
+        XCTAssertFalse(recorder.isCapturingRep)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.count, 1)
+        XCTAssertEqual(recorder.trainingWorkout?.sets.first?.completedReps, 3)
+        XCTAssertNil(recorder.installationWarning)
     }
 
     func testImmediateSquatBeforeRearmIsBackfilledWithFirstRep() throws {

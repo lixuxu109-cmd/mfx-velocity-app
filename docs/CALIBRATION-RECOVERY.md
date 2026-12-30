@@ -125,8 +125,9 @@ re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 
 
 - 回放约 7.3 s 因 `attitude-change` 中止异常捕获（`captureAbortCount ≥ 1`），
   不再卡死；
-- 约 19.2 s 安静 re-arm，从 10 s raw 缓冲补切 3 次深蹲：
-  约 0.642 / 0.698 / 0.681 m，峰值 1.12 / 0.96 / 0.58 m/s；
+- 约 19.2 s 安静 re-arm，从 10 s raw 缓冲补切 3 次深蹲（0.5.3 回放约
+  0.642 / 0.698 / 0.681 m，峰值 1.12 / 0.96 / 0.58 m/s；0.5.4 静置尾守卫后
+  回放约 0.843 / 0.868 / 0.825 m，峰值 2.24 / 2.78 / 3.19 m/s，仍 3 次）；
 - **1 组 3 次**，建议 `squat` 待标注，无 `installationWarning`、
   无 `attitudeExceeded`，出杠（5–9 s）与回杠（15–17 s）均未计为 rep；
 - 合成回归：`testSyntheticRunawayCaptureAbortsAndSessionContinues`、
@@ -135,7 +136,54 @@ re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 
   `testImmediateSquatBeforeRearmIsBackfilledWithFirstRep`、
   `testTrackerWarnsWhenAttitudeExceedsIntraSetBaseline`。
 
-### 7. 热身水平误触发收紧
+### 7. 0.5.4 录制层静置尾漂移守卫（2026-12-30 14:26 预检，回杠假 rep）
+
+**问题**：0.5.3/14 真机重跑（14:26:43，3,240 raw 包：1,621 a + 1,619 g）实际只做
+3 次深蹲，App 记录 1 组 4 次。前 3 次为正常深蹲 live rep（约 12.0–17.5 s，位移
+0.915 / 0.890 / 0.784 m）；第 4 次窗口约 18.0–22.3 s：18.0 s 回杠动作开始候选，
+20.1 s 被 promote 成 capturing，20 s 后杆已完全静止（raw 加速度稳定），但冻结的
+capture 参考相对 live 重力残余约 +0.5 m/s²，capture 速度从 +0.03 单调漂到
++1.13 m/s，在 22.3 s 静置 1.2 s 后按 live quiet 结算成假 rep（duration 4.24 s、
+峰值 1.126 m/s、均速 0.451 m/s、位移 0.830 m）。0.5.3 的四项阈值（时长 >7.7 s、
+|v|≥5 m/s、|位移|≥8 m、姿态≥60°）均未触发；两次出杠异常中止（`attitude-change`，
+约 2.07 s / 9.66 s）均未产生 rep，第 4 次也不是补切重复（四次全部是 live）。
+
+**修复（仍不改 `MFXMotionEngine.swift`，不动 `minimumDistance`/`minimumPeakVelocity`）**：
+
+1. **raw 静止判定**：录制层保存每个加速度包的 3 样本均值（不是单样本，单样本噪声
+   约 700–1000 LSB），最近 **0.50 s**（实际跨度 ≥0.44 s、≥8 包）的均值向量围绕
+   窗口均值最大偏差 ≤ **300 LSB** 判为 raw 静止。真机静止窗实测约 150–285 LSB，
+   运动/转杆是 1000s LSB。
+2. **静置尾漂移守卫**：raw 静止窗刚成立时记录当前 capture 速度作为基线；只要
+   raw 持续静止且 `|velocity - baseline| ≥ 0.30 m/s`（约 0.5 m/s² × 0.6 s），
+   在结算前强制中止异常捕获，原因 `quiet-tail-drift`，转安静重标定/补切。
+   只要求“速度漂移量”而不是绝对速度，正常慢速 rep 的匀速coast/顶部平台不会触发；
+   合成慢速深蹲与硬拉、10 s 停顿回归均保持 0 次异常中止。
+3. **候选阶段纳入跟踪**：异常跟踪窗口从候选阶段（`isCandidateMotion`：已标定、
+   未 armed、未 capturing 但 velocity/displacement 非零）开始，`motionStartedAt`
+   跨候选→capturing 保留，姿态/速度/位移/静置尾漂移同样覆盖候选；每次 rep
+   结算与捕获结束后清空，避免 stale 计时。候选/捕获的异常中止仍走
+   `resumeAfterStreamGap()` + 20 s/安静 re-arm 回退。
+4. **补切不复产假 rep**：异常捕获中止时 `unarmedRecoveryStart` 用 capture
+   promotion 时刻（`captureStartedAt`；候选期异常用中止时刻），不把 18.0 s 回杠
+   候选窗当作 10 s 补切窗口；`recoverUnarmedWindow` 仍按 10 s 缓冲 + 反向姿态
+   锚定回放。14:26 回放中止后补切窗口只有静止尾，未再产 rep（见回归断言）。
+   普通 non-drift 异常（出杠姿态等）保持原 0.5.3 的恢复起点语义，13:26 仍 3 次。
+5. **诊断落盘**：`provenance.lastCaptureAbortReason`（可选 string）记录最近一次
+   中止原因；与 `captureAbortCount` 一起写入归档。旧档解码 nil。
+
+**14:26 真机 capture 回归**（`bench/data/2026-12-30-precheck/mfx_20261230_142643.json`）：
+
+- 回放约 22.6 s 因 `quiet-tail-drift` 中止回杠捕获（`captureAbortCount ≥ 3`，
+  前两次为出杠 `attitude-change`）；
+- 恢复 **1 组 3 次**（0.915 / 0.890 / 0.784 m），出杠/回杠不计 rep，无
+  `installationWarning`/`attitudeExceeded`；`set.closeReason=inactivity`；
+- 合成回归 `testSyntheticRerackQuietDriftDoesNotProduceAnExtraRep`（3 次正常
+  深蹲后回杠+19° 静置漂移，不产第 4 次；`quiet-tail-drift` 触发）；
+- 既有回归保持：13:26 3 次、10:58 3 次、12-29 混合 18 次（8/4/6）、合成 runaway、
+  慢速深蹲/硬拉、组内停 10 s、未武装首 rep 补切、组内姿态超限 warning 全部通过。
+
+### 8. 热身水平误触发收紧
 
 影子水平引擎候选现在必须同时满足（`handleHorizontalShadowRep` /
 `considerHorizontalCandidate`）：
@@ -151,7 +199,7 @@ re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 
 （测试 `testRealWarmupSessionDoesNotCreateFormalSledPushSet`）。真实水平训练
 仍可用，只是第一个 rep 延迟到第二个 rep 确认后入账。
 
-## 8. 2026-12-29 16:30:12 capture 回归结果
+## 9. 2026-12-29 16:30:12 capture 回归结果
 
 样本：`bench/data/2026-12-29-mixed-workout/mfx_20261229_163012_capture.json`
 （原始文件逐字节复制；详见同目录 SOURCE.md）。
@@ -178,7 +226,7 @@ re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 
 离线人工分析是后续选项。停 10 秒的两组在时间窗上都 < 20 s 自动关组阈值，未被
 切成两组。
 
-## 9. 回归与兼容性
+## 10. 回归与兼容性
 
 - `MFXMotionEngine.swift` **零改动**；`measurementProfileVersion`、
   `measurementConfigID` 的计算字段不变，旧档 `--recorded-config` 仍可回放。
@@ -188,5 +236,5 @@ re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 
   卡片、VL 门/语音默认关均未改。
 - 新增可选归档字段：`provenance.installationWarning`、
   `provenance.calibrationRetryCount`、`provenance.captureAbortCount`（0.5.3，
-  可选 int）、`training.sets[].installationWarning`；
-  旧档解码为 nil。
+  可选 int）、`provenance.lastCaptureAbortReason`（0.5.4，可选 string）、
+  `training.sets[].installationWarning`；旧档解码为 nil。

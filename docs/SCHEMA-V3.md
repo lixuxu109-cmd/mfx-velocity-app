@@ -226,7 +226,9 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
 - **标定与姿态质量（2026-12-29 / 2026-12-30）**：`provenance.installationWarning`
   （可选 string）与 `provenance.calibrationRetryCount`（可选 int）记录滚动重标定
   次数与姿态/装夹大幅变化提示；0.5.3 新增 `provenance.captureAbortCount`
-  （可选 int，异常捕获强制中止次数）；set 级可选 `installationWarning` 记录
+  （可选 int，异常捕获强制中止次数），0.5.4 新增
+  `provenance.lastCaptureAbortReason`（可选 string，最近一次中止原因）；set 级可选
+  `installationWarning` 记录
   组内 rep 相对组前稳定基线超过质量门限（默认 10°）的变化；旧档解码 nil。
   `armingState` 为录制期 UI 状态，不写档。测量内核、
   `measurementProfileVersion`、`measurementConfigID` 计算字段未变。详见
