@@ -87,8 +87,11 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   **1A 起** `provenance.measurementConfig` 是完整生效配置快照（含 `configID`、
   `measurementProfileID`、`accelerometerAxisGains`、标定描述、rollover 与全部引擎参数），
   缺失=配置未知，不能用版本/旧字段补算；0.5.3 起 `provenance.captureAbortCount`
-  （可选 int）记录捕获态异常强制中止次数，旧档/未写为 nil，与
-  `installationWarning`/`calibrationRetryCount` 一样只作诊断
+  （可选 int）记录捕获态异常强制中止次数，0.5.4 起同时写
+  `provenance.lastCaptureAbortReason`（可选 string，最近一次中止原因：
+  `capture-too-long`/`velocity-runaway`/`displacement-runaway`/`attitude-change`/
+  `quiet-tail-drift`）；旧档/未写为 nil，与 `installationWarning`/
+  `calibrationRetryCount` 一样只作诊断
   + **1B 起**顶层可选 `training`：`workout → sets[] → reps[]`（显式组边界/目标/冻结
   VL 策略、逐 rep MCV/VL、质量门原因与 `voiceEligible`）；旧档缺失为 `nil`。CSV 六列不变。
   自动切组（默认）另写 `boundaryMode=automatic`、`autoSetGapSeconds=20`、
@@ -160,6 +163,24 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
 ## 9. 当前状态（2026-12-30 最新）
 
 **v0.4（2026-12-23，10 个盲点修复）**
+
+- **2026-12-30 回杠假 rep 修复：静置尾漂移守卫（0.5.4 / build 15，已实现，待真机复测）**：
+  0.5.3/14 重跑 14:26:43 预检（3,240 raw 包）实际 3 次深蹲却记 4 次：前 3 次正常，
+  第 4 次是回杠动作 18.0–22.3 s 被截获，20 s 后杆已完全静止但冻结参考残余
+  +0.5 m/s² 持续漂到 +1.1 m/s，旧阈值（>7.7 s、≥5 m/s、≥8 m、≥60°）均未触发，
+  最终作为 live rep 结算。0.5.4 仍不改 `MFXMotionEngine.swift`：
+  录制层保留 packet 平均 raw 加速度，最近 0.50 s（跨度 ≥0.44 s）向量围绕均值
+  最大偏差 ≤300 LSB 判为“raw 静止”；静止窗基线速度到当前捕获速度漂移
+  ≥0.30 m/s（约 0.5 m/s² 持续 0.6 s）→ 结算前中止异常捕获
+  （`quiet-tail-drift`），走安静重标定/补切；异常中止的补切起点用 capture
+  promotion 时间（候选期异常用中止时刻），不把回杠候选窗重新补成 rep。
+  异常跟踪从候选阶段开始（`motionStartedAt` 含候选→capturing），每 rep 结算
+  后清空；`provenance.lastCaptureAbortReason` 落盘。14:26 真机 capture 回归：
+  3 次深蹲（0.915/0.890/0.784 m），约 22.6 s 因 `quiet-tail-drift` 中止回杠捕获，
+  无第 4 次、无 warning；13:26 仍 3 次（0.843/0.868/0.825 m），10:58 3 次，
+  12-29 混合场 18 次，合成 runaway、慢速深蹲/硬拉、组内停 10 s、未武装首 rep、
+  组内姿态超限 warning、回杠+静置漂移合成回归均通过。详见
+  `docs/CALIBRATION-RECOVERY.md` §7。
 
 - **2026-12-30 捕获态异常强制中止（0.5.3 / build 14，已实现，待真机复测）**：
   13:26:36 真机预检 capture（3,844 raw 包，0 rep，`calibrationRetryCount=1`）在
@@ -269,7 +290,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.5.3 / build 14**（捕获态异常强制中止 + 10 s 异常窗口补切 + 反向姿态锚定；此前 0.5.2/13 warning 基准改为组前稳定朝向、未武装窗口 raw 补切；此前 0.5.1/12 标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.5.4 / build 15**（录制层静置尾漂移守卫 + 候选阶段跟踪 + 回杠假 rep 回归；此前 0.5.3/14 捕获态异常强制中止 + 10 s 异常窗口补切 + 反向姿态锚定；此前 0.5.2/13 warning 基准改为组前稳定朝向、未武装窗口 raw 补切；此前 0.5.1/12 标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（负荷/运动员/目标次数/备注；
   动作选择降为高级设置默认不显示，由首个 rep 自动识别；
   1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），

@@ -271,6 +271,11 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
     /// implausible (too long, runaway velocity/displacement, large attitude
     /// change). Nil on archives written before 0.5.3.
     public var captureAbortCount: Int?
+    /// Reason of the most recent abnormal-capture abort, for post-hoc audit
+    /// (`capture-too-long`, `velocity-runaway`, `displacement-runaway`,
+    /// `attitude-change`, `quiet-tail-drift`). Nil before 0.5.4 or when no
+    /// abort occurred.
+    public var lastCaptureAbortReason: String?
     /// Complete effective measurement configuration. `nil` on archives
     /// written before this object existed: those configurations are unknown
     /// and must not be reconstructed from the legacy flat fields.
@@ -297,6 +302,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         installationWarning: String? = nil,
         calibrationRetryCount: Int? = nil,
         captureAbortCount: Int? = nil,
+        lastCaptureAbortReason: String? = nil,
         measurementConfig: MFXMeasurementConfiguration? = nil
     ) {
         self.appVersion = appVersion
@@ -319,6 +325,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         self.installationWarning = installationWarning
         self.calibrationRetryCount = calibrationRetryCount
         self.captureAbortCount = captureAbortCount
+        self.lastCaptureAbortReason = lastCaptureAbortReason
         self.measurementConfig = measurementConfig
     }
 
