@@ -14,7 +14,8 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 
 `MFXSessionRecorder.updateArmingStateAndRetry` 在每个加速度包后检查：
 
-- `isRecording`（`engine.isCapturingRep`）→ 不干预正在捕获的 rep；
+- `isRecording`（`engine.isCapturingRep`）→ 正常捕获期间不干预；
+  但捕获态本身明显异常时强制中止并回退（见 §6，0.5.3 新增）；
 - `!isCalibrated` → 显示“标定中”；
 - `isCalibrated && !isArmed` → 显示“未武装”，并累计未武装时间；
 - 未武装/未捕获持续 ≥ **2.5 s** 时调用既有 `engine.resumeAfterStreamGap()`：
@@ -52,7 +53,9 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 
 ### 4. 未武装窗口 raw 补切（0.5.2）
 
-- 录制层保留最近约 **8 s** 的解码加速度+陀螺环形缓冲（200 Hz 上限 2400 样本）。
+- 录制层保留最近 **10 s** 的解码加速度+陀螺环形缓冲（200 Hz 上限 2400 样本；
+  0.5.3 起从 8 s 扩到 10 s，覆盖 13:26 这类“捕获中止后静置数秒才 re-arm”的窗口；
+  普通未武装补切仍只用最近 8 s，避免改变既有 12-29 回归）。
 - 在已完成过至少一次 armed 后，任何 unarmed/calibrating 窗口会记录
   `unarmedRecoveryStart`；当引擎重新 armed 时，用当前稳定安静样本作为 synthetic
   quiet anchor，新建临时 `MFXMotionEngine` 配置记录配置，回放该窗口，把
@@ -62,6 +65,12 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
   使短安静后重新武装、便于补切刚过去的窗口；live 测量引擎的配置/行为不变。
 - 初始连接、尚未首次 armed 的装卸动作不触发补切，避免把出杠/装卸片当首 rep。
 - `MFXMotionEngine.swift`、配置 ID 计算不变；回放基线 9/9 不变。
+- 0.5.3 起，异常捕获中止触发的补切（`recoveryOriginWasAbnormal`）额外交代：
+  用当前 re-arm 稳定姿态作为终点锚点，按同一段陀螺数据把锚点反向旋转回窗口起点
+  作为 replay 起始姿态，并把安静尾部估计的陀螺偏置注入 synthetic 前缀。否则
+  13:26 的窗口起点比终点早了约 10 s、杆已轴向转过约 14–20°，用终点姿态直接
+  回放会让积分持续漂移，补切不到 3 次（实测 0 次）。普通未武装补切保持旧锚点
+  与 8 s 窗口不变。
 
 ### 5. 2026-12-30 10:58 预检回归（1 组 3 次，无 warning）
 
@@ -76,7 +85,57 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 - 另加合成“未武装时首 rep 已经开始”样本（非 rep 扰动使引擎失武装、随后立即深蹲），
   补切后完整包含首 rep；以及组内姿态 20° 越限的 tracker 测试确保仍会警告。
 
-### 4. 热身水平误触发收紧
+### 6. 0.5.3 录制层捕获态异常强制中止（2026-12-30 13:26 预检）
+
+**问题**：13:26:36 真机预检（0.5.2 / build 13，3,844 raw 包，0 rep / 0 set，
+`calibrationRetryCount=1`）在 5.3 s 进入 capturing 后，出杠整杆轴向转动导致
+冻结重力参考积分漂移，速度从 −0.4 m/s 一路增长到约 −107 m/s，并一直卡在
+`isCapturingRep=true` 到 57.7 s。旧录制层对所有 `isRecording` 直接 return，
+因此既不会触发安静重标定，也不会对已过的窗口做 raw 补切。
+
+**修复（仍在录制层，`MFXMotionEngine.swift` 零改动）**：
+
+`abnormalCaptureReason(at:)` 只在 `engine.isCapturingRep` 时检查，任一条件
+持续成立即调用 `abortAbnormalCapture`：
+
+1. **捕获过长**：捕获墙钟时长 > `maximumRepDuration + settleQuietTime + 0.5 s`
+   （默认 6.0 + 1.2 + 0.5 = **7.7 s**）。引擎在结算时对测量窗
+   `> maximumRepDuration` 本来就会 `tooLong` 丢弃；正常有效 rep 最晚在
+   6.0 s 运动窗 + 1.2 s 稳定尾 = 7.2 s 内就已发出，7.7 s 留 0.5 s 余量，
+   不会误伤 6 s 内的慢速 rep。实测正常真机捕获最长 4.35 s。
+2. **速度失控**：`|engine.velocity| ≥ 5.0 m/s` 持续 ≥ **0.10 s**。真机正常
+   深蹲/硬拉回放测得的捕获期峰值约 2.1–2.3 m/s（12-29 混合场最高 2.12、
+   热身场 2.25），5.0 m/s 留 >2× 余量；0.10 s 确认过滤单点冲击。
+3. **位移失控**：`|engine.displacement| ≥ 8.0 m` 持续 ≥ **0.10 s**。正常真机
+   捕获期瞬态积分位移最大 4.90 m（12-29 混合场 319 s 段，最终去趋势后
+   1.247 m，属正常 rep），8.0 m 留约 1.6× 余量；漂移 runaway 会持续增长。
+4. **姿态大幅变化**：当前重力方向相对进入捕获时转过 ≥ **60°** 持续
+   ≥ **0.10 s**。正常真机 rep 内最大 35°（12-29 混合场），10:58 预检最大
+   25°；60° 留约 1.7× 余量，只把出杠大角度翻转/积分发散判为异常。
+
+**回退流程**：中止时调用既有 `engine.resumeAfterStreamGap()`（清重力、捕获、
+武装状态，保留 rep 编号、raw、测量配置，不增 `streamGapCount`；同步重置水平
+影子引擎），递增 `calibrationRetryCount` 与新增 `captureAbortCount`，记录
+`lastCaptureAbortReason`；把该异常捕获起点记为 `unarmedRecoveryStart` 并标记
+`recoveryOriginWasAbnormal=true`。之后按既有 2.5 s 间隔安静重标定 + re-arm，
+re-arm 后用 10 s 环形缓冲回放补切窗口（起始姿态反向锚定见 §4），与 live rep
+按时间戳去重。补切在 `startTime < armedAt`、不重叠、不早于已有最后 rep 时入账。
+
+**13:26 真机 capture 回归**（`bench/data/2026-12-30-precheck/mfx_20261230_132636_capture.json`）：
+
+- 回放约 7.3 s 因 `attitude-change` 中止异常捕获（`captureAbortCount ≥ 1`），
+  不再卡死；
+- 约 19.2 s 安静 re-arm，从 10 s raw 缓冲补切 3 次深蹲：
+  约 0.642 / 0.698 / 0.681 m，峰值 1.12 / 0.96 / 0.58 m/s；
+- **1 组 3 次**，建议 `squat` 待标注，无 `installationWarning`、
+  无 `attitudeExceeded`，出杠（5–9 s）与回杠（15–17 s）均未计为 rep；
+- 合成回归：`testSyntheticRunawayCaptureAbortsAndSessionContinues`、
+  `testSyntheticSlowSquatAndDeadliftDoNotTriggerCaptureAbort`、
+  `testSyntheticTenSecondPauseInsideSetDoesNotSplitOrAbort`、
+  `testImmediateSquatBeforeRearmIsBackfilledWithFirstRep`、
+  `testTrackerWarnsWhenAttitudeExceedsIntraSetBaseline`。
+
+### 7. 热身水平误触发收紧
 
 影子水平引擎候选现在必须同时满足（`handleHorizontalShadowRep` /
 `considerHorizontalCandidate`）：
@@ -92,15 +151,16 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 （测试 `testRealWarmupSessionDoesNotCreateFormalSledPushSet`）。真实水平训练
 仍可用，只是第一个 rep 延迟到第二个 rep 确认后入账。
 
-## 6. 2026-12-29 16:30:12 capture 回归结果
+## 8. 2026-12-29 16:30:12 capture 回归结果
 
 样本：`bench/data/2026-12-29-mixed-workout/mfx_20261229_163012_capture.json`
 （原始文件逐字节复制；详见同目录 SOURCE.md）。
 
 修复后 `MFXReplay --recorded-config` / `MFXRecoveryRegressionTests`：
 
-- 自动重标定触发（`calibrationRetryCount ≥ 1`），从 0 rep 恢复 **15 个有效 rep**；
-- 自动关组（20 s）得到 **3 个正式组：8 / 4 / 3 次**，建议为
+- 0.5.2（PR #20）从 0 rep 恢复 15 个有效 rep / 3 组（8/4/3）；
+  0.5.3 新增异常捕获中止 + 反向姿态锚定后，从 0 rep 恢复 **18 个有效 rep**；
+- 自动关组（20 s）得到 **3 个正式组：8 / 4 / 6 次**，建议为
   `squat / squat / deadlift`，全部保持待标注（`exercise = nil`，未最终定动作）；
 - 目标 5 组按用户实际顺序（深蹲快、深蹲慢+停 10s、深蹲正常、硬拉快、硬拉慢+停
   10s）的恢复程度：
@@ -111,14 +171,14 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 | 深蹲 2 慢 + 约 10 s 停顿 | 98–128 s | 8（5+3） | 两段相隔 ~16 s < 20 s 关组阈值 → 同组，**未切开**；已恢复完整-ish |
 | 深蹲 3 正常 | 149–155 s | 0 | 窗内 ~90° 翻转 + 陀螺尖峰，仅 `tooSmall`/不完整丢弃 |
 | 硬拉 1 快 | 196–219 s | 4 | 200–208 s 4 次可测；209 s 后姿态/武装漂移漏切，目标 5–8 次不全 |
-| 硬拉 2 慢 + 约 10 s 停顿 | 284–328 s | 3 | 284–305 s 姿态积分失控（velocity 冲到十几 m/s 丢弃），318–325 s 恢复 3 次；两段相隔 ~13 s < 20 s → 同组，**未切开**；目标 5–8 次不全 |
+| 硬拉 2 慢 + 约 10 s 停顿 | 284–328 s | 6 | 0.5.3 异常捕获中止后补切出 299–305 s 3 次 + 318–326 s 3 次；两段相隔 ~13 s < 20 s → 同组，**未切开**；接近 5–8 次目标 |
 
-因此：**结构上能恢复 3/5 正式组、15 个有效 rep；两组因传感器/装夹大幅旋转完全
-无法可靠测量，两组硬拉只恢复部分**。未恢复组不从 raw 伪造 rep；换装夹/重测或
+因此：**结构上能恢复 3/5 正式组、18 个有效 rep；两组深蹲（快/正常）因传感器/
+装夹大幅旋转完全无法可靠测量**。未恢复组不从 raw 伪造 rep；换装夹/重测或
 离线人工分析是后续选项。停 10 秒的两组在时间窗上都 < 20 s 自动关组阈值，未被
 切成两组。
 
-## 7. 回归与兼容性
+## 9. 回归与兼容性
 
 - `MFXMotionEngine.swift` **零改动**；`measurementProfileVersion`、
   `measurementConfigID` 的计算字段不变，旧档 `--recorded-config` 仍可回放。
@@ -127,5 +187,6 @@ live linear 残差仍有约 −1.5k…−2.5k LSB（> quietThreshold 800），�
 - 打开就记、20 s 自动关组、15 min/断连收尾、组内零语音、收组报次、事后待标注
   卡片、VL 门/语音默认关均未改。
 - 新增可选归档字段：`provenance.installationWarning`、
-  `provenance.calibrationRetryCount`、`training.sets[].installationWarning`；
+  `provenance.calibrationRetryCount`、`provenance.captureAbortCount`（0.5.3，
+  可选 int）、`training.sets[].installationWarning`；
   旧档解码为 nil。

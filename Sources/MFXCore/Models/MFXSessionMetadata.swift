@@ -267,6 +267,10 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
     public var installationWarning: String?
     /// Automatic rolling calibration retries performed in this session.
     public var calibrationRetryCount: Int?
+    /// In-flight captures forcibly aborted because the capture state became
+    /// implausible (too long, runaway velocity/displacement, large attitude
+    /// change). Nil on archives written before 0.5.3.
+    public var captureAbortCount: Int?
     /// Complete effective measurement configuration. `nil` on archives
     /// written before this object existed: those configurations are unknown
     /// and must not be reconstructed from the legacy flat fields.
@@ -292,6 +296,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         exerciseRecognition: MFXExerciseRecognition? = nil,
         installationWarning: String? = nil,
         calibrationRetryCount: Int? = nil,
+        captureAbortCount: Int? = nil,
         measurementConfig: MFXMeasurementConfiguration? = nil
     ) {
         self.appVersion = appVersion
@@ -313,6 +318,7 @@ public struct MFXSessionProvenance: Codable, Equatable, Sendable {
         self.exerciseRecognition = exerciseRecognition
         self.installationWarning = installationWarning
         self.calibrationRetryCount = calibrationRetryCount
+        self.captureAbortCount = captureAbortCount
         self.measurementConfig = measurementConfig
     }
 

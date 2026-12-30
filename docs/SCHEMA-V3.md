@@ -223,10 +223,12 @@ duration,descentDriveCycles,samples:[{t,v,a}]`）上新增 **可选** 字段：
   动作；混合动作 workout 以组级字段为准。未标注/部分标注场次不进动作维度统计。
   规则、族映射与 configID 影响见
   [AUTO-EXERCISE-RECOGNITION.md](AUTO-EXERCISE-RECOGNITION.md)。
-- **标定与姿态质量（2026-12-29）**：`provenance.installationWarning`（可选
-  string）与 `provenance.calibrationRetryCount`（可选 int）记录滚动重标定次数与
-  姿态/装夹大幅变化提示；set 级可选 `installationWarning` 记录相对上一组 ≥15°
-  的变化；旧档解码 nil。`armingState` 为录制期 UI 状态，不写档。测量内核、
+- **标定与姿态质量（2026-12-29 / 2026-12-30）**：`provenance.installationWarning`
+  （可选 string）与 `provenance.calibrationRetryCount`（可选 int）记录滚动重标定
+  次数与姿态/装夹大幅变化提示；0.5.3 新增 `provenance.captureAbortCount`
+  （可选 int，异常捕获强制中止次数）；set 级可选 `installationWarning` 记录
+  组内 rep 相对组前稳定基线超过质量门限（默认 10°）的变化；旧档解码 nil。
+  `armingState` 为录制期 UI 状态，不写档。测量内核、
   `measurementProfileVersion`、`measurementConfigID` 计算字段未变。详见
   [CALIBRATION-RECOVERY.md](CALIBRATION-RECOVERY.md)。
 - **VL**：`velocityLossPercent = (baselineMCV − mcv) / baselineMCV × 100`，
