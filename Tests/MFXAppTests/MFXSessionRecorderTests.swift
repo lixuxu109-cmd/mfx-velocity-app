@@ -2027,8 +2027,129 @@ final class MFXRecoveryRegressionTests: XCTestCase {
             workout.sets.allSatisfy { $0.exercise == nil },
             "replay suggestions stay pending until the labeling card"
         )
-        XCTAssertNotNil(recorder.installationWarning)
+        XCTAssertNil(recorder.installationWarning)
         XCTAssertNil(workout.exerciseLabeledAt)
+    }
+
+    func testRealPrecheckSessionIsOneSetThreeSquatRepsWithoutWarning() throws {
+        let result = try replay(
+            "bench/data/2026-12-30-precheck/mfx_20261230_105818.json"
+        )
+        defer { try? FileManager.default.removeItem(at: result.archiveBase) }
+        let recorder = result.recorder
+        XCTAssertGreaterThanOrEqual(recorder.calibrationRetryCount, 1)
+        XCTAssertNil(
+            recorder.installationWarning,
+            "normal bar axial rotation before the set must not produce a global warning"
+        )
+        XCTAssertEqual(recorder.reps.count, 3)
+        let workout = try XCTUnwrap(recorder.trainingWorkout)
+        XCTAssertEqual(workout.sets.count, 1)
+        let set = try XCTUnwrap(workout.sets.first)
+        XCTAssertEqual(set.completedReps, 3)
+        XCTAssertEqual(set.exerciseRecognition?.exercise, "squat")
+        XCTAssertNil(set.exercise)
+        XCTAssertNil(set.installationWarning)
+        XCTAssertFalse(set.gateReasons.contains(.attitudeExceeded))
+        XCTAssertEqual(set.closeReason, .inactivity)
+        XCTAssertNotNil(set.closedAt)
+    }
+
+    func testImmediateSquatBeforeRearmIsBackfilledWithFirstRep() throws {
+        let ble = MFXBLEClient()
+        let recorder = MFXSessionRecorder(bleClient: ble)
+        var fakeTime: TimeInterval = 0
+        recorder.clock = { fakeTime }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mfx-immediate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        recorder.archiveBaseDirectory = base
+        recorder.archiveWritesSuppressed = true
+        recorder.setAutomaticExerciseRecognitionEnabled(true)
+        var counter: UInt16 = 0
+        let gravity = MFXDemoPlayback.restingGravity
+        let norm = (gravity[0] * gravity[0] + gravity[1] * gravity[1]
+            + gravity[2] * gravity[2]).squareRoot()
+        let up = gravity.map { $0 / norm }
+        var t = 0.0
+        while t < 8.6 {
+            let sample: (x: Double, y: Double, z: Double)
+            if t < 2.2 {
+                sample = (gravity[0], gravity[1], gravity[2])
+            } else if t < 2.30 {
+                // Short non-rep disturbance: arms -> candidate, then the
+                // candidate times out with too little quiet to re-arm.
+                let nudge = 2000 * sin(Double.pi * (t - 2.2) / 0.10)
+                sample = (
+                    gravity[0] + nudge * up[0],
+                    gravity[1] + nudge * up[1],
+                    gravity[2] + nudge * up[2]
+                )
+            } else if t < 2.65 {
+                sample = (gravity[0], gravity[1], gravity[2])
+            } else {
+                var vertical = 0.0
+                let u = t - 2.65
+                if u >= 0, u < 2.0 {
+                    vertical = MFXDemoPlayback.movementProfile(at: u)
+                }
+                sample = (
+                    gravity[0] + vertical * up[0],
+                    gravity[1] + vertical * up[1],
+                    gravity[2] + vertical * up[2]
+                )
+            }
+            fakeTime = t
+            counter &+= 1
+            let packet = MFXProtocol.encodeAccelerometer(
+                counter: counter,
+                x: sample.x,
+                y: sample.y,
+                z: sample.z
+            )
+            recorder.simulate(packet)
+            t += 0.04
+        }
+        XCTAssertGreaterThanOrEqual(
+            recorder.reps.count, 1,
+            "the first rep starting while unarmed must be backfilled from the raw ring buffer"
+        )
+        XCTAssertEqual(
+            recorder.trainingWorkout?.sets.first?.exerciseRecognition?.exercise,
+            "squat"
+        )
+        XCTAssertNil(recorder.installationWarning)
+    }
+
+    func testTrackerWarnsWhenAttitudeExceedsIntraSetBaseline() throws {
+        let tracker = MFXTrainingWorkoutTracker()
+        let engine = MFXMotionEngine()
+        engine.continuousRepsEnabled = false
+        engine.concentricFirstAllowed = false
+        let configuration = MFXMeasurementConfiguration(engine: engine)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(tracker.beginSet(
+            at: date,
+            exercise: "squat",
+            targetReps: 3,
+            configuration: configuration,
+            attitudeBaseline: [0, 0, 1],
+            streamGapCount: 0,
+            boundaryMode: .manual
+        ))
+        let tilted: [Double] = [sin(20 * Double.pi / 180), 0, cos(20 * Double.pi / 180)]
+        _ = tracker.recordRep(MFXTrainingRepReading(
+            repIndex: 1,
+            completedAt: date,
+            mcv: 1.0,
+            configuration: configuration,
+            attitudeDirection: tilted,
+            streamGapCount: 0
+        ))
+        let set = try XCTUnwrap(tracker.activeSet)
+        XCTAssertTrue(set.gateReasons.contains(.attitudeExceeded))
+        XCTAssertNotNil(set.installationWarning)
     }
 
     func testRealWarmupSessionDoesNotCreateFormalSledPushSet() throws {

@@ -1088,6 +1088,14 @@ public final class MFXTrainingWorkoutTracker {
                 currentReasons.append(.invalidMeasurement)
             }
         }
+        if let attitudeChange,
+           attitudeChange > set.policy.maxAttitudeChangeDegrees,
+           set.installationWarning == nil {
+            set.installationWarning = String(
+                format: "组内姿态相对基线变化约 %.0f°；本组质量可能受影响",
+                attitudeChange
+            )
+        }
 
         let valid = currentReasons.isEmpty && !wasSuspended
         if !currentReasons.isEmpty {

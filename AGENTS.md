@@ -166,9 +166,13 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   既有 `resumeAfterStreamGap()` 重启标定（保留 repCount/配置/raw，不增 streamGap），
   并同步重置水平影子引擎；`armingState=calibrating/unarmed/armed/recording` 与
   `calibrationRetryCount` 训练页醒目标出“标定中/未武装”，不再让用户误以为在记。
-  重力方向相对开场 ≥30° → 训练页警告并写 `provenance.installationWarning` /
-  `calibrationRetryCount`；相对上一组 ≥15° 写 set 级 `installationWarning`。
-  水平影子候选收紧：幅度/峰值 ≥0.20、水平优势 ≥0.70、竖直速度受限，并要求
+  **0.5.2 起 warning 不再以开场朝向为基准**：每场在首 rep 前、引擎 armed/稳定时的
+  重力方向作为 set 基线；组内 rep 稳定姿态相对基线超限才写 `attitudeExceeded` /
+  set `installationWarning`；组前/出杠/回杠整杆轴向转动不告警，新组不继承旧
+  warning；`calibrationRetryCount` 只作 provenance 诊断。录制层保留最近 8 s 解码
+  加速度/陀螺环形缓冲，未武装窗口后重新 armed 时用稳定朝向锚定回放该窗口，把
+  武装前开始的首 rep 按时间戳补入并与 live rep 去重；补切引擎仅在 recovery pass
+  将 armingQuietTime 设 0，测量内核/配置ID 不变。水平影子候选收紧：幅度/峰值 ≥0.20、水平优势 ≥0.70、竖直速度受限，并要求
   **两连次确认**（首个仅 tentative，25 s 内同方向第二个才开正式 sledPush 组；
   热身 16:28 场小动作不再产生正式组）。真实 16:30 capture 回归样本在
   `bench/data/2026-12-29-mixed-workout/`：恢复 15 个有效 rep，自动关组 3 个正式组
@@ -177,7 +181,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   停顿 3（13 s 间隔 <20 s 未切组），其余为姿态积分失控/漏切，恢复不全原因见
   `docs/CALIBRATION-RECOVERY.md`。既有 12-15b/12-25/12-28 回放 9/9 保持。
 
-- **2026-12-29 自动动作识别 → 事后标注流程 + 标定恢复（0.5.1 / build 12，已实现，待真机验收）**：App 只负责
+- **2026-12-29 自动动作识别 → 事后标注流程 + 标定恢复/补切（0.5.2 / build 13，已实现，待真机验收）**：App 只负责
   录数据；默认不再训练中选动作/不打断。每个自动组首个 rep 仍按方向/位移生成
   深蹲族/硬拉族/水平族**建议**（影子水平引擎 + 竖直活动互斥），只写
   `exerciseRecognition`（pending/待标注）与 metadata/provenance 建议；
@@ -244,7 +248,7 @@ Tools/install_sync_agent.sh status     # install | status | uninstall
   `docs/AI-DATA-GUIDE.md`；`Tools/mfx_sync.py` + `install_sync_agent.sh`（手机连上电脑自动同步
   到 `~/Library/Application Support/mfx-lake`，已装并验证）；0.4.2 / build 5。
 
-- App：**0.5.1 / build 12**（标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
+- App：**0.5.2 / build 13**（warning 基准改为组前稳定朝向、未武装窗口 raw 补切；此前 0.5.1/12 标定恢复/姿态提示/热身误触发收紧；此前 0.5.0/11 对应 12-29 自动组/自动识别建议/事后标注流程；此前 0.4.7/10 是 12-28 连续组静置顶部兜底/断流修复；0.4.6/9 首版连续组/断流修复并装机；0.4.5/8 是标准深蹲 5/5 回归版；0.4.2/5 是 12-24 回归修复版；0.4.0/3 是连续组默认开的错版）。schema 3（`metadata` + `provenance`，逐 rep 可选 MPV/推进时间/
   `concentricFirst`）；记录/训练页「本场信息」sheet（负荷/运动员/目标次数/备注；
   动作选择降为高级设置默认不显示，由首个 rep 自动识别；
   1B 起组号自动生成（默认随首个有效 rep 开组；手动模式由「开始本组」生成），
