@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "name": "l0-dry-run-YYYYMMDD",
+  "notes": "Replace every value marked TODO; paths may be absolute or relative to the repository root.",
+  "video": "TODO:path/to/original-video.mov",
+  "sourceFps": 240,
+  "minSourceFps": 240,
+  "requireProtocolScale": true,
+  "minScaleSpanMm": 900,
+  "requireValidation": false,
+  "expectReps": 0,
+  "session": null,
+  "tracking": {
+    "tracker": "circle",
+    "targetCenter": "TODO:x,y of the circle centre in the first tracked frame",
+    "targetRadius": "TODO:circle radius in pixels",
+    "search": 30,
+    "crop": null,
+    "template": null,
+    "templateFrame": 0
+  },
+  "scale": {
+    "points": "TODO:x1,y1,x2,y2 on a static frame (vertical span of the rigid scale)",
+    "spanMm": 1000.0,
+    "edgePx": 0.25,
+    "depthDeltaMm": 0.0,
+    "cameraDistanceMm": 2800.0,
+    "uniformity": null
+  },
+  "timing": {
+    "offset": 0.0,
+    "sgWindow": 13,
+    "sgOrder": 2,
+    "endpoint": "extremum"
+  },
+  "extraction": {
+    "minRest": 0.6,
+    "vRest": 0.06,
+    "aRest": 0.6,
+    "minDistance": 0.1,
+    "minPeak": 0.12
+  },
+  "timeoutSeconds": 1800
+}
