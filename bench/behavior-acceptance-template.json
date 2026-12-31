@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "",
+  "date": "",
+  "appVersion": "0.5.4",
+  "appBuild": "15",
+  "commit": "",
+  "device": "",
+  "sensor": "",
+  "operator": "",
+  "cases": {
+    "B1-open-and-count": {"status": "pending", "observed": "", "evidence": []},
+    "B2-auto-close-archive": {"status": "pending", "observed": "", "evidence": []},
+    "B3-rerack-no-false-rep": {"status": "pending", "observed": "", "evidence": []},
+    "B4-pause-10s": {"status": "pending", "observed": "", "evidence": []},
+    "B5-warmup-small-moves": {"status": "pending", "observed": "", "evidence": []},
+    "B6-slow-squat": {"status": "pending", "observed": "", "evidence": []},
+    "B7-labeling-card": {"status": "pending", "observed": "", "evidence": []},
+    "B8-auto-finalize": {"status": "pending", "observed": "", "evidence": []},
+    "N1-deadlift-continuous": {"status": "pending", "observed": "", "evidence": []},
+    "N2-horizontal-sled-push": {"status": "pending", "observed": "", "evidence": []},
+    "N3-manual-set-corrections": {"status": "pending", "observed": "", "evidence": []}
+  },
+  "regression": {
+    "swiftTest": {"status": "pending", "evidence": ""},
+    "toolsTests": {"status": "pending", "evidence": ""},
+    "benchTests": {"status": "pending", "evidence": ""},
+    "iosSimulatorBuild": {"status": "pending", "evidence": ""}
+  },
+  "notes": "Fill status with pass/fail/pending. Evidence paths and observed results belong in the case entries. Missing blocking cases or required regressions keep the record pending."
+}

@@ -116,6 +116,6 @@ L3+L4 联合后的目标区间（待验证，不是承诺）：
 
 ## 7. 当前执行状态（2026-12-31）
 
-- 本 PR 新增：本计划、L0 拍摄卡与真值资格流水线、L1 行为验收清单与回归入口、L2 台架协议。
+- 本 PR 新增：本计划、[L0-SHOOT-CARD.md](L0-SHOOT-CARD.md) 与 `Tools/l0_truth_pipeline.py`（含合成视频端到端测试）、[BEHAVIOR-ACCEPTANCE.md](BEHAVIOR-ACCEPTANCE.md) 与 `Tools/behavior_acceptance.py` / `Tools/behavior_regression.py`、[HARDWARE-BENCH.md](HARDWARE-BENCH.md) 与台架记录模板。
 - **未改**：`MFXMotionEngine`、测量配置、App 版本、PR #23（薄验证协议仍未合并）。
-- 待用户配合项见 [L0-SHOOT-CARD.md](L0-SHOOT-CARD.md#需要用户配合的动作)、[BEHAVIOR-ACCEPTANCE.md](BEHAVIOR-ACCEPTANCE.md#需要用户配合的动作)、[HARDWARE-BENCH.md](HARDWARE-BENCH.md#用户执行步骤)；不等待，先推进不需要用户的准备与离线回归。
+- 待用户配合项见 [L0-SHOOT-CARD.md](L0-SHOOT-CARD.md)、[BEHAVIOR-ACCEPTANCE.md](BEHAVIOR-ACCEPTANCE.md)、[HARDWARE-BENCH.md](HARDWARE-BENCH.md)；不等待，先推进不需要用户的准备与离线回归。
